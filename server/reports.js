@@ -209,7 +209,8 @@ function tableHtml(data, tpl, S) {
   const head = cols.map(c => `<th style="text-align:${defs[c].align}">${defs[c].label}</th>`).join('');
   const body = data.rows.map(r => '<tr>' + cols.map(c => {
     const v = c === 'date' ? fmtDate(r.date) : (defs[c].money || defs[c].number) ? money(r[c]) : esc(r[c]);
-    return `<td style="text-align:${defs[c].align}">${v}</td>`;
+    const ws = (c === 'description' || c === 'item_name') ? ';white-space:pre-line' : '';
+    return `<td style="text-align:${defs[c].align}${ws}">${v}</td>`;
   }).join('') + '</tr>').join('');
   const sumCols = data.item_detail ? ['item_total'] : ['total', 'vat', 'paid', 'remaining'];
   const first = cols.findIndex(c => sumCols.includes(c));
@@ -416,23 +417,104 @@ router.get('/payment-request', (req, res) => {
 });
 
 // ---------- Theo dõi hóa đơn VAT ----------
+// Nếu đơn hàng đã thuộc một Bảng Kê (chưa hủy), gom hiển thị 1 dòng theo Bảng Kê và ẩn các đơn lẻ bên trong
 router.get('/vat', (req, res) => {
   const { status = 'all', customer_id } = req.query;
-  let sql = `SELECT o.id, o.code, o.customer_id, o.vat_invoice_id, o.created_at, o.vat_rate, o.vat_amount, o.total_selling, o.vat_invoice_no,
-      o.vat_invoiced_at, c.name AS customer_name
-    FROM orders o JOIN customers c ON c.id = o.customer_id
-    WHERE o.type = 'ORDER' AND o.vat_rate > 0 AND o.status != 'CANCELLED'`;
+
+  // 1. Lấy tất cả đơn hàng có VAT (kèm thông tin bảng kê active mới nhất nếu có)
+  let sql = `
+    SELECT o.id, o.code, o.customer_id, o.vat_invoice_id, o.created_at, o.vat_rate,
+      o.vat_amount, o.total_selling, o.vat_invoice_no, o.vat_invoiced_at,
+      c.name AS customer_name,
+      (SELECT s.id FROM statement_orders so
+       JOIN statements s ON s.id = so.statement_id
+       WHERE so.order_id = o.id AND s.status != 'CANCELLED'
+       ORDER BY s.created_at DESC LIMIT 1) AS statement_id
+    FROM orders o
+    JOIN customers c ON c.id = o.customer_id
+    WHERE o.type = 'ORDER' AND o.vat_rate > 0 AND o.status != 'CANCELLED'
+  `;
   const params = [];
   if (customer_id) { sql += ' AND o.customer_id = ?'; params.push(customer_id); }
-  if (status === 'invoiced') sql += " AND COALESCE(o.vat_invoice_no, '') != ''";
-  if (status === 'pending') sql += " AND COALESCE(o.vat_invoice_no, '') = ''";
-  sql += ' ORDER BY o.created_at DESC LIMIT 300';
-  const rows = db.prepare(sql).all(...params);
-  const sum = db.prepare(`SELECT
-      COUNT(CASE WHEN COALESCE(vat_invoice_no,'') != '' THEN 1 END) AS invoiced,
-      COUNT(CASE WHEN COALESCE(vat_invoice_no,'') = '' THEN 1 END) AS pending
-    FROM orders WHERE type='ORDER' AND vat_rate > 0 AND status != 'CANCELLED'${customer_id ? ' AND customer_id = ?' : ''}`).get(...(customer_id ? [customer_id] : []));
-  res.json({ rows, summary: sum });
+  sql += ' ORDER BY o.created_at DESC LIMIT 500';
+  const allOrders = db.prepare(sql).all(...params);
+
+  // 2. Tách đơn lẻ (chưa vào bảng kê) và đơn đã vào bảng kê
+  const standaloneOrders = [];
+  const byStatement = new Map();
+
+  for (const o of allOrders) {
+    if (o.statement_id) {
+      if (!byStatement.has(o.statement_id)) byStatement.set(o.statement_id, []);
+      byStatement.get(o.statement_id).push(o);
+    } else {
+      standaloneOrders.push({
+        row_type: 'ORDER',
+        ...o
+      });
+    }
+  }
+
+  // 3. Tạo dòng đại diện cho mỗi Bảng Kê có chứa ít nhất 1 đơn VAT
+  const statementRows = [];
+  if (byStatement.size > 0) {
+    const stStmt = db.prepare(`
+      SELECT s.id, s.code, s.title, s.customer_id, s.created_at, c.name AS customer_name
+      FROM statements s
+      JOIN customers c ON c.id = s.customer_id
+      WHERE s.id = ?
+    `);
+    for (const [stId, orders] of byStatement.entries()) {
+      const st = stStmt.get(stId);
+      if (!st) continue;
+      const pendingOrders = orders.filter(o => !o.vat_invoice_no);
+      const invoicedOrders = orders.filter(o => !!o.vat_invoice_no);
+      const allInvoiced = pendingOrders.length === 0 && invoicedOrders.length > 0;
+      const invoiceNos = [...new Set(invoicedOrders.map(o => o.vat_invoice_no).filter(Boolean))];
+      const firstInv = invoicedOrders[0];
+      const vatTotal = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
+      const sellingTotal = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+      const rates = [...new Set(orders.map(o => o.vat_rate).filter(Boolean))];
+
+      statementRows.push({
+        row_type: 'STATEMENT',
+        id: st.id,
+        statement_id: st.id,
+        code: st.code,
+        title: st.title,
+        customer_id: st.customer_id,
+        customer_name: st.customer_name,
+        created_at: st.created_at,
+        orders_count: orders.length,
+        order_codes: orders.map(o => o.code),
+        pending_order_ids: pendingOrders.map(o => o.id),
+        vat_rate: rates.length === 1 ? rates[0] : rates.join('/'),
+        vat_amount: vatTotal,
+        total_selling: sellingTotal,
+        vat_invoice_no: allInvoiced ? invoiceNos.join(', ') : (invoicedOrders.length > 0 ? `Một phần (${invoicedOrders.length}/${orders.length})` : ''),
+        vat_invoice_id: allInvoiced ? (firstInv?.vat_invoice_id || null) : null,
+        vat_invoiced_at: allInvoiced ? (firstInv?.vat_invoiced_at || '') : '',
+        is_invoiced: allInvoiced
+      });
+    }
+  }
+
+  // 4. Gộp và sắp xếp theo ngày tạo giảm dần
+  const combined = [...statementRows, ...standaloneOrders].sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || ''))
+  );
+
+  const isRowInvoiced = r => r.row_type === 'STATEMENT' ? !!r.is_invoiced : !!r.vat_invoice_no;
+  const summary = {
+    invoiced: combined.filter(isRowInvoiced).length,
+    pending: combined.filter(r => !isRowInvoiced(r)).length
+  };
+
+  let rows = combined;
+  if (status === 'invoiced') rows = combined.filter(isRowInvoiced);
+  else if (status === 'pending') rows = combined.filter(r => !isRowInvoiced(r));
+
+  res.json({ rows: rows.slice(0, 300), summary });
 });
 
 router.patch('/vat/:orderId', (req, res) => {
@@ -542,6 +624,487 @@ router.get('/vat-invoices/:id/print', (req, res) => {
     ${inv.notes ? `<p>Ghi chú: ${nl2br(inv.notes)}</p>` : ''}
     ${signatures({ show_signature: true, signature_left: 'Người mua hàng', signature_right: 'Người bán hàng' })}`;
   res.type('html').send(wrapHtml('Bảng kê hóa đơn ' + inv.invoice_no, inner, true));
+});
+
+// ============================================================================
+// TẠO & QUẢN LÝ BẢNG KÊ ĐÃ TẠO (STATEMENTS)
+// ============================================================================
+db.exec(`
+  CREATE TABLE IF NOT EXISTS statements (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    title TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    date_from DATE,
+    date_to DATE,
+    item_detail INTEGER DEFAULT 0,
+    orders_count INTEGER DEFAULT 0,
+    subtotal REAL DEFAULT 0,
+    vat_amount REAL DEFAULT 0,
+    total_amount REAL DEFAULT 0,
+    deposit_amount REAL DEFAULT 0,
+    remaining_amount REAL DEFAULT 0,
+    status TEXT DEFAULT 'DRAFT', -- DRAFT | SENT | CONFIRMED | PAID | CANCELLED
+    notes TEXT,
+    created_by TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS statement_orders (
+    statement_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    PRIMARY KEY (statement_id, order_id)
+  );
+`);
+
+function generateStatementCode() {
+  const vn = new Date(Date.now() + 7 * 3600000);
+  const ym = vn.toISOString().slice(2, 4) + vn.toISOString().slice(5, 7); // YYMM
+  const prefix = `BK${ym}_`;
+  const existing = db.prepare('SELECT code FROM statements WHERE code LIKE ? ORDER BY code DESC LIMIT 1').get(`${prefix}%`);
+  let seq = 1;
+  if (existing && existing.code) {
+    const m = existing.code.match(/_(\d+)$/);
+    if (m) seq = Number(m[1]) + 1;
+  }
+  for (let i = 0; i < 50; i++) {
+    const code = `${prefix}${String(seq + i).padStart(3, '0')}`;
+    if (!db.prepare('SELECT 1 FROM statements WHERE code = ?').get(code)) return code;
+  }
+  return `BK_${Date.now().toString().slice(-6)}`;
+}
+
+// Danh sách bảng kê đã tạo
+router.get('/statements', (req, res) => {
+  try {
+    const { customer_id, status, q } = req.query || {};
+    const where = [];
+    const params = [];
+    if (customer_id) { where.push('s.customer_id = ?'); params.push(customer_id); }
+    if (status && status !== 'ALL') { where.push('s.status = ?'); params.push(status); }
+    if (q && String(q).trim()) {
+      const like = `%${String(q).trim()}%`;
+      where.push('(s.code LIKE ? OR s.title LIKE ? OR c.name LIKE ? OR c.code LIKE ?)');
+      params.push(like, like, like, like);
+    }
+    const sql = `
+      SELECT s.*, c.name AS customer_name, c.code AS customer_code
+      FROM statements s
+      JOIN customers c ON c.id = s.customer_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY s.created_at DESC
+      LIMIT 300
+    `;
+    const rows = db.prepare(sql).all(...params);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Lấy danh sách đơn hàng ứng viên để chọn đưa vào bảng kê
+router.get('/statements/candidate-orders', (req, res) => {
+  try {
+    const { customer_id, from, to, include_paid, statement_id } = req.query || {};
+    if (!customer_id) return res.status(400).json({ error: 'Vui lòng chọn khách hàng' });
+
+    const where = ["o.customer_id = ?", "o.type = 'ORDER'", "o.status != 'CANCELLED'"];
+    const params = [customer_id];
+    if (from) { where.push("date(o.created_at, '+7 hours') >= ?"); params.push(from); }
+    if (to) { where.push("date(o.created_at, '+7 hours') <= ?"); params.push(to); }
+    if (include_paid !== '1') {
+      where.push("(o.payment_status != 'PAID' OR o.id IN (SELECT order_id FROM statement_orders WHERE statement_id = ?))");
+      params.push(statement_id || '');
+    }
+
+    const orders = db.prepare(`
+      SELECT o.*, cc.name AS contact_name,
+        (SELECT s2.code FROM statement_orders so2
+         JOIN statements s2 ON s2.id = so2.statement_id
+         WHERE so2.order_id = o.id AND s2.status != 'CANCELLED' AND s2.id != ?
+         ORDER BY s2.created_at DESC LIMIT 1) AS existing_statement_code
+      FROM orders o
+      LEFT JOIN customer_contacts cc ON o.contact_id = cc.id
+      WHERE ${where.join(' AND ')}
+      ORDER BY o.created_at DESC
+      LIMIT 300
+    `).all(statement_id || '', ...params);
+
+    const itemStmt = db.prepare('SELECT item_name, quantity, unit FROM order_items WHERE order_id = ?');
+    const enriched = orders.map(o => {
+      const items = itemStmt.all(o.id);
+      const summary = items.map(it => `${it.item_name} (${it.quantity} ${it.unit || ''})`).join('; ');
+      return {
+        id: o.id,
+        code: o.code,
+        created_at: o.created_at,
+        contact_name: o.contact_name || '',
+        summary,
+        total_selling: Number(o.total_selling) || 0,
+        vat_amount: Number(o.vat_amount) || 0,
+        deposit_amount: Number(o.deposit_amount) || 0,
+        remaining_amount: Number(o.remaining_amount) || 0,
+        payment_status: o.payment_status,
+        vat_invoice_no: o.vat_invoice_no || '',
+        existing_statement_code: o.existing_statement_code || ''
+      };
+    });
+
+    res.json(enriched);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Chi tiết 1 bảng kê
+router.get('/statements/:id', (req, res) => {
+  try {
+    const st = db.prepare(`
+      SELECT s.*, c.name AS customer_name, c.code AS customer_code
+      FROM statements s
+      JOIN customers c ON c.id = s.customer_id
+      WHERE s.id = ?
+    `).get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê' });
+    const orderIds = db.prepare('SELECT order_id FROM statement_orders WHERE statement_id = ?').all(st.id).map(r => r.order_id);
+    res.json({ ...st, order_ids: orderIds });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Tạo mới bảng kê
+router.post('/statements', (req, res) => {
+  try {
+    const b = req.body || {};
+    const customerId = String(b.customer_id || '').trim();
+    const orderIds = Array.isArray(b.order_ids) ? [...new Set(b.order_ids.filter(Boolean))] : [];
+    if (!customerId) return res.status(400).json({ error: 'Vui lòng chọn khách hàng' });
+    if (!orderIds.length) return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 đơn hàng để lập bảng kê' });
+
+    const orders = orderIds.map(id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id)).filter(Boolean);
+    if (!orders.length) return res.status(404).json({ error: 'Không tìm thấy đơn hàng hợp lệ' });
+    if (orders.some(o => o.customer_id !== customerId)) {
+      return res.status(400).json({ error: 'Tất cả đơn hàng trong bảng kê phải cùng một khách hàng' });
+    }
+
+    const code = String(b.code || '').trim() || generateStatementCode();
+    if (db.prepare('SELECT 1 FROM statements WHERE code = ?').get(code)) {
+      return res.status(400).json({ error: `Mã bảng kê "${code}" đã tồn tại` });
+    }
+
+    const title = String(b.title || '').trim() || 'BẢNG KÊ CHI TIẾT ĐƠN HÀNG & CÔNG NỢ';
+    const validStatuses = ['DRAFT', 'SENT', 'CONFIRMED', 'PAID', 'CANCELLED'];
+    const status = validStatuses.includes(b.status) ? b.status : 'DRAFT';
+    const itemDetail = b.item_detail ? 1 : 0;
+
+    const totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+    const vatAmount = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
+    const depositAmount = orders.reduce((a, o) => a + (Number(o.deposit_amount) || 0), 0);
+    const remainingAmount = orders.reduce((a, o) => a + (Number(o.remaining_amount) || 0), 0);
+    const subtotal = totalAmount - vatAmount;
+
+    const id = `bk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO statements (
+          id, code, title, customer_id, date_from, date_to, item_detail,
+          orders_count, subtotal, vat_amount, total_amount, deposit_amount, remaining_amount,
+          status, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, code, title, customerId, b.date_from || null, b.date_to || null, itemDetail,
+        orders.length, subtotal, vatAmount, totalAmount, depositAmount, remainingAmount,
+        status, b.notes || null, req.user?.full_name || req.user?.username || null
+      );
+      const insOrd = db.prepare('INSERT OR IGNORE INTO statement_orders (statement_id, order_id) VALUES (?, ?)');
+      orders.forEach(o => insOrd.run(id, o.id));
+    })();
+
+    res.json({ success: true, id, code });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cập nhật bảng kê đã tạo
+router.put('/statements/:id', (req, res) => {
+  try {
+    const existing = db.prepare('SELECT * FROM statements WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy bảng kê' });
+
+    const b = req.body || {};
+    const validStatuses = ['DRAFT', 'SENT', 'CONFIRMED', 'PAID', 'CANCELLED'];
+    const nextStatus = (b.status && validStatuses.includes(b.status)) ? b.status : existing.status;
+    const nextTitle = b.title !== undefined ? (String(b.title).trim() || existing.title) : existing.title;
+    const nextCode = b.code !== undefined ? (String(b.code).trim() || existing.code) : existing.code;
+    if (nextCode !== existing.code && db.prepare('SELECT 1 FROM statements WHERE code = ? AND id != ?').get(nextCode, existing.id)) {
+      return res.status(400).json({ error: `Mã bảng kê "${nextCode}" đã tồn tại` });
+    }
+    const nextItemDetail = b.item_detail !== undefined ? (b.item_detail ? 1 : 0) : existing.item_detail;
+    const nextNotes = b.notes !== undefined ? b.notes : existing.notes;
+    const nextDateFrom = b.date_from !== undefined ? (b.date_from || null) : existing.date_from;
+    const nextDateTo = b.date_to !== undefined ? (b.date_to || null) : existing.date_to;
+
+    db.transaction(() => {
+      let ordersCount = existing.orders_count;
+      let subtotal = existing.subtotal;
+      let vatAmount = existing.vat_amount;
+      let totalAmount = existing.total_amount;
+      let depositAmount = existing.deposit_amount;
+      let remainingAmount = existing.remaining_amount;
+
+      if (Array.isArray(b.order_ids)) {
+        const uniq = [...new Set(b.order_ids.filter(Boolean))];
+        if (!uniq.length) throw new Error('Bảng kê phải có ít nhất 1 đơn hàng');
+        const orders = uniq.map(id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id)).filter(Boolean);
+        if (orders.some(o => o.customer_id !== existing.customer_id)) {
+          throw new Error('Các đơn hàng phải cùng một khách hàng');
+        }
+        ordersCount = orders.length;
+        totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+        vatAmount = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
+        depositAmount = orders.reduce((a, o) => a + (Number(o.deposit_amount) || 0), 0);
+        remainingAmount = orders.reduce((a, o) => a + (Number(o.remaining_amount) || 0), 0);
+        subtotal = totalAmount - vatAmount;
+
+        db.prepare('DELETE FROM statement_orders WHERE statement_id = ?').run(existing.id);
+        const insOrd = db.prepare('INSERT OR IGNORE INTO statement_orders (statement_id, order_id) VALUES (?, ?)');
+        orders.forEach(o => insOrd.run(existing.id, o.id));
+      }
+
+      db.prepare(`
+        UPDATE statements SET
+          code = ?, title = ?, date_from = ?, date_to = ?, item_detail = ?,
+          orders_count = ?, subtotal = ?, vat_amount = ?, total_amount = ?,
+          deposit_amount = ?, remaining_amount = ?, status = ?, notes = ?,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        nextCode, nextTitle, nextDateFrom, nextDateTo, nextItemDetail,
+        ordersCount, subtotal, vatAmount, totalAmount,
+        depositAmount, remainingAmount, nextStatus, nextNotes,
+        existing.id
+      );
+    })();
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Xóa bảng kê
+router.delete('/statements/:id', (req, res) => {
+  try {
+    const existing = db.prepare('SELECT id FROM statements WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy bảng kê' });
+    db.transaction(() => {
+      db.prepare('DELETE FROM statement_orders WHERE statement_id = ?').run(existing.id);
+      db.prepare('DELETE FROM statements WHERE id = ?').run(existing.id);
+    })();
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// In / Xuất PDF hoặc Excel cho Bảng Kê đã tạo
+router.get('/statements/:id/export', async (req, res) => {
+  try {
+    const st = db.prepare('SELECT * FROM statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).send('Không tìm thấy bảng kê');
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(st.customer_id);
+    const S = getSettings();
+    const format = req.query.format || 'html';
+
+    const orders = db.prepare(`
+      SELECT o.*, cc.name AS contact_name
+      FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      LEFT JOIN customer_contacts cc ON o.contact_id = cc.id
+      WHERE so.statement_id = ?
+      ORDER BY o.created_at ASC
+    `).all(st.id);
+
+    const itemStmt = db.prepare('SELECT item_name, specs, quantity, unit, unit_price, total_price FROM order_items WHERE order_id = ?');
+    const isItemDetail = Number(st.item_detail) === 1;
+
+    const totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+    const vatAmount = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
+    const depositAmount = orders.reduce((a, o) => a + (Number(o.deposit_amount) || 0), 0);
+    const remainingAmount = orders.reduce((a, o) => a + (Number(o.remaining_amount) || 0), 0);
+
+    if (format === 'xlsx') {
+      const ExcelJS = require('exceljs');
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('BangKe');
+      const primaryHex = (S.primary_color || '#0284c7').replace('#', '').toUpperCase();
+
+      ws.addRow([S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP']).font = { bold: true, size: 13 };
+      ws.addRow([`${S.company_address || ''} • Hotline: ${S.company_hotline || ''}`]).font = { size: 10, color: { argb: 'FF555555' } };
+      ws.addRow([]);
+      ws.addRow([st.title.toUpperCase()]).font = { bold: true, size: 14, color: { argb: 'FF' + primaryHex } };
+      ws.addRow([`Mã bảng kê: ${st.code}`, `Kỳ: ${st.date_from || '...'} → ${st.date_to || '...'}`, `Ngày lập: ${fmtDate(st.created_at)}`]);
+      ws.addRow([`Khách hàng: ${customer?.name || ''}`, `SĐT: ${customer?.phone || ''}`, `MST: ${customer?.tax_code || ''}`]);
+      ws.addRow([]);
+
+      if (isItemDetail) {
+        const hdr = ws.addRow(['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Tên hàng / Quy cách', 'ĐVT', 'SL', 'Đơn giá', 'Thành tiền', 'Số HĐ VAT']);
+        hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        hdr.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + primaryHex } }; });
+        let idx = 0;
+        orders.forEach(o => {
+          const items = itemStmt.all(o.id);
+          items.forEach(it => {
+            idx++;
+            ws.addRow([
+              idx, o.code, fmtDate(o.created_at), o.contact_name || '',
+              it.specs ? `${it.item_name} (${it.specs})` : it.item_name,
+              it.unit || '', Number(it.quantity) || 0, Number(it.unit_price) || 0, Number(it.total_price) || 0,
+              o.vat_invoice_no || ''
+            ]);
+          });
+          if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
+            idx++;
+            ws.addRow([
+              idx, o.code, fmtDate(o.created_at), o.contact_name || '',
+              o.shipping_payer === 'ADVANCE_COLLECT' ? 'Cước giao hàng ứng trước gom thu' : 'Phí giao hàng',
+              'chuyến', 1, Number(o.shipping_fee) || 0, Number(o.shipping_fee) || 0, o.vat_invoice_no || ''
+            ]);
+          }
+        });
+        ws.addRow([]);
+        ws.addRow(['', '', '', '', 'Tổng tiền VAT:', '', '', '', vatAmount, '']).font = { bold: true };
+        ws.addRow(['', '', '', '', 'TỔNG CỘNG THANH TOÁN:', '', '', '', totalAmount, '']).font = { bold: true };
+        ws.addRow(['', '', '', '', 'Đã thanh toán / Đã cọc:', '', '', '', depositAmount, '']);
+        ws.addRow(['', '', '', '', 'CÒN PHẢI THANH TOÁN:', '', '', '', remainingAmount, '']).font = { bold: true, color: { argb: 'FFDC2626' } };
+        ws.columns = [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }];
+      } else {
+        const hdr = ws.addRow(['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Nội dung đơn hàng', 'Tổng tiền', 'VAT', 'Đã thanh toán', 'Còn nợ', 'Số HĐ VAT']);
+        hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        hdr.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + primaryHex } }; });
+        orders.forEach((o, i) => {
+          let desc = itemStmt.all(o.id).map(it => `${it.item_name} (${it.quantity} ${it.unit || ''})`).join('; ');
+          if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
+            desc += ` + Ship: ${money(o.shipping_fee)} đ`;
+          }
+          ws.addRow([
+            i + 1, o.code, fmtDate(o.created_at), o.contact_name || '', desc,
+            Number(o.total_selling) || 0, Number(o.vat_amount) || 0,
+            Number(o.deposit_amount) || 0, Number(o.remaining_amount) || 0, o.vat_invoice_no || ''
+          ]);
+        });
+        const totRow = ws.addRow(['', '', '', '', 'TỔNG CỘNG', totalAmount, vatAmount, depositAmount, remainingAmount, '']);
+        totRow.font = { bold: true };
+        ws.columns = [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }];
+      }
+
+      const buf = await wb.xlsx.writeBuffer();
+      const safe = st.code.replace(/[^a-zA-Z0-9_-]/g, '_');
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="BangKe_${safe}.xlsx"`);
+      return res.send(buf);
+    }
+
+    // HTML / PDF Printable
+    const primary = S.primary_color || '#0284c7';
+    let tableHtml = '';
+    if (isItemDetail) {
+      let idx = 0;
+      const trs = [];
+      orders.forEach(o => {
+        const items = itemStmt.all(o.id);
+        items.forEach(it => {
+          idx++;
+          trs.push(`<tr>
+            <td style="text-align:center">${idx}</td>
+            <td>${esc(o.code)}</td>
+            <td style="text-align:center">${fmtDate(o.created_at)}</td>
+            <td>${esc(o.contact_name || '')}</td>
+            <td><strong>${esc(it.item_name)}</strong>${it.specs ? `<div style="font-size:8.5pt;color:#555">${nl2br(it.specs)}</div>` : ''}</td>
+            <td style="text-align:center">${esc(it.unit || '')}</td>
+            <td style="text-align:right">${money(it.quantity)}</td>
+            <td style="text-align:right">${money(it.unit_price)}</td>
+            <td style="text-align:right">${money(it.total_price)}</td>
+          </tr>`);
+        });
+        if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
+          idx++;
+          trs.push(`<tr>
+            <td style="text-align:center">${idx}</td>
+            <td>${esc(o.code)}</td>
+            <td style="text-align:center">${fmtDate(o.created_at)}</td>
+            <td>${esc(o.contact_name || '')}</td>
+            <td>${o.shipping_payer === 'ADVANCE_COLLECT' ? 'Cước giao hàng ứng trước gom thu' : 'Phí giao hàng'}</td>
+            <td style="text-align:center">chuyến</td>
+            <td style="text-align:right">1</td>
+            <td style="text-align:right">${money(o.shipping_fee)}</td>
+            <td style="text-align:right">${money(o.shipping_fee)}</td>
+          </tr>`);
+        }
+      });
+      tableHtml = `<table class="tb">
+        <thead><tr style="background:${primary};color:#fff">
+          <th>STT</th><th>Mã đơn</th><th>Ngày</th><th>Người đặt</th><th>Tên hàng / Quy cách</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th>
+        </tr></thead>
+        <tbody>
+          ${trs.join('')}
+          ${vatAmount > 0 ? `<tr><td colspan="8" style="text-align:right">Thuế GTGT (VAT)</td><td style="text-align:right">${money(vatAmount)}</td></tr>` : ''}
+          <tr style="font-weight:700;background:#f1f5f9"><td colspan="8" style="text-align:right">TỔNG CỘNG</td><td style="text-align:right">${money(totalAmount)}</td></tr>
+          ${depositAmount > 0 ? `<tr><td colspan="8" style="text-align:right">Đã thanh toán / Đã cọc</td><td style="text-align:right">${money(depositAmount)}</td></tr>` : ''}
+          <tr style="font-weight:700;background:#fef2f2;color:#b91c1c"><td colspan="8" style="text-align:right">CÒN PHẢI THANH TOÁN</td><td style="text-align:right">${money(remainingAmount)}</td></tr>
+        </tbody>
+      </table>`;
+    } else {
+      const trs = orders.map((o, i) => {
+        let desc = itemStmt.all(o.id).map(it => `${it.item_name} (${it.quantity} ${it.unit || ''})`).join('; ');
+        if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
+          desc += ` + Ship: ${money(o.shipping_fee)} đ`;
+        }
+        return `<tr>
+          <td style="text-align:center">${i + 1}</td>
+          <td>${esc(o.code)}</td>
+          <td style="text-align:center">${fmtDate(o.created_at)}</td>
+          <td>${esc(o.contact_name || '')}</td>
+          <td>${esc(desc)}</td>
+          <td style="text-align:right">${money(o.total_selling)}</td>
+          <td style="text-align:right">${money(o.deposit_amount)}</td>
+          <td style="text-align:right;font-weight:600">${money(o.remaining_amount)}</td>
+          <td style="text-align:center">${esc(o.vat_invoice_no || '')}</td>
+        </tr>`;
+      }).join('');
+      tableHtml = `<table class="tb">
+        <thead><tr style="background:${primary};color:#fff">
+          <th>STT</th><th>Mã đơn</th><th>Ngày</th><th>Người đặt</th><th>Nội dung</th><th>Tổng tiền</th><th>Đã TT</th><th>Còn nợ</th><th>Số HĐ VAT</th>
+        </tr></thead>
+        <tbody>
+          ${trs}
+          <tr style="font-weight:700;background:#f1f5f9">
+            <td colspan="5" style="text-align:right">TỔNG CỘNG (${orders.length} đơn)</td>
+            <td style="text-align:right">${money(totalAmount)}</td>
+            <td style="text-align:right">${money(depositAmount)}</td>
+            <td style="text-align:right;color:#b91c1c">${money(remainingAmount)}</td>
+            <td></td>
+          </tr>
+        </tbody>
+      </table>`;
+    }
+
+    const periodText = (st.date_from || st.date_to) ? ` • Kỳ: ${st.date_from ? fmtDate(st.date_from) : '...'} → ${st.date_to ? fmtDate(st.date_to) : '...'}` : '';
+    const inner = companyHeader(S)
+      + `<h1>${esc(st.title.toUpperCase())}</h1>`
+      + `<div style="text-align:center;font-size:10pt;margin-bottom:8px;">Mã bảng kê: <b>${esc(st.code)}</b> • Ngày lập: ${fmtDate(st.created_at)}${periodText}</div>`
+      + customerBlock(customer)
+      + tableHtml
+      + `<div style="margin-top:10px;"><b>Tổng giá trị bảng kê: ${money(totalAmount)} đồng</b>${remainingAmount !== totalAmount ? ` • <b>Còn phải thanh toán: ${money(remainingAmount)} đồng</b>` : ''}<br><i>Bằng chữ (số tiền còn thanh toán): ${moneyToWords(remainingAmount > 0 ? remainingAmount : totalAmount)}</i></div>`
+      + (st.notes ? `<p style="margin-top:8px;"><b>Ghi chú:</b> ${nl2br(st.notes)}</p>` : '')
+      + signatures({ show_signature: true, signature_left: 'Đại diện khách hàng', signature_right: 'Người lập bảng kê' });
+
+    res.type('html').send(wrapHtml(`Bảng kê ${st.code}`, inner, true));
+  } catch (err) {
+    res.status(500).send('Lỗi xuất bảng kê: ' + err.message);
+  }
 });
 
 // ---------- Đọc số thành chữ (tiếng Việt) ----------

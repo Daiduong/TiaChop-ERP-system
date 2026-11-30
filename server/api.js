@@ -127,17 +127,30 @@ router.get('/stats', (req, res) => {
 
 // ==========================================
 // 2. KHÁCH HÀNG (CRM) & NGƯỜI LIÊN HỆ
+// Trạng thái bật/tắt Chính sách Phân hạng khách hàng (dùng cho giao diện ERP)
+router.get('/tier-policy-status', (req, res) => {
+  try {
+    const { isTierSystemEnabled } = require('./tiers');
+    res.json({ enabled: isTierSystemEnabled() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 2. API KHÁCH HÀNG (CUSTOMERS & CONTACTS)
 // ==========================================
 router.get('/customers', (req, res) => {
   try {
     const customers = db.prepare(`
       SELECT c.*, 
         (SELECT COUNT(*) FROM orders WHERE customer_id = c.id) as orders_count,
-        (SELECT COALESCE(SUM(remaining_amount), 0) FROM orders WHERE customer_id = c.id AND payment_status != 'PAID') as total_debt
+        (SELECT COALESCE(SUM(remaining_amount), 0) FROM orders WHERE customer_id = c.id AND payment_status != 'PAID') as total_debt,
+        (SELECT COUNT(*) FROM portal_sessions ps WHERE ps.customer_id = c.id AND ps.expires_at > ?) as portal_active_sessions
       FROM customers c
       ${isSalesUser(req) ? 'WHERE c.created_by_user_id = ?' : ''}
       ORDER BY c.created_at DESC
-    `).all(...(isSalesUser(req) ? [req.user.id] : []));
+    `).all(...(isSalesUser(req) ? [Date.now(), req.user.id] : [Date.now()]));
 
     const contacts = db.prepare('SELECT * FROM customer_contacts').all();
     const contactsByCustomer = {};
@@ -146,10 +159,22 @@ router.get('/customers', (req, res) => {
       contactsByCustomer[ct.customer_id].push(ct);
     });
 
-    const result = customers.map(c => ({
-      ...c,
-      contacts: contactsByCustomer[c.id] || []
-    }));
+    const { getTierConfig, getMonthlyRevenueMap, computeCustomerTier } = require('./tiers');
+    const tiersCfg = getTierConfig();
+    const revMap = getMonthlyRevenueMap();
+
+    const result = customers.map(c => {
+      const { portal_pin_hash, ...safeCust } = c;
+      return {
+        ...safeCust,
+        has_portal_pin: !!portal_pin_hash,
+        portal_disabled: Number(c.portal_disabled) === 1,
+        portal_last_login: c.portal_last_login || null,
+        portal_active_sessions: Number(c.portal_active_sessions) || 0,
+        tier: computeCustomerTier(c, revMap[c.id] || 0, tiersCfg),
+        contacts: contactsByCustomer[c.id] || []
+      };
+    });
 
     res.json(result);
   } catch (err) {
@@ -159,17 +184,21 @@ router.get('/customers', (req, res) => {
 
 router.post('/customers', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, notes, contacts } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, notes, contacts } = req.body;
     const id = generateId('kh');
     const autoCode = code || `KH${Date.now().toString().slice(-4)}`;
     const showCod = (default_show_cod === 0 || default_show_cod === '0' || default_show_cod === false) ? 0 : 1;
     const parsedReminder = [0, 7, 15, 30].includes(Number(debt_reminder_days)) ? Number(debt_reminder_days) : 0;
+    const validTiers = ['', 'STANDARD', 'SILVER', 'GOLD', 'DIAMOND'];
+    const parsedTier = validTiers.includes(String(tier_override || '')) ? String(tier_override || '') : '';
+    const { hashPin } = require('./portal');
+    const pinHash = (portal_pin && String(portal_pin).trim().length >= 4) ? hashPin(String(portal_pin).trim()) : null;
 
     const insert = db.prepare(`
-      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, notes, created_by_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, notes, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, notes || '', req.user?.id || null);
+    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, notes || '', req.user?.id || null);
 
     // Lưu người liên hệ nếu có
     if (Array.isArray(contacts)) {
@@ -193,7 +222,7 @@ router.post('/customers', (req, res) => {
 // Cập nhật thông tin khách hàng
 router.put('/customers/:id', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, notes } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, notes } = req.body;
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
 
@@ -204,6 +233,20 @@ router.put('/customers/:id', (req, res) => {
     const reminderDays = (debt_reminder_days !== undefined && debt_reminder_days !== null)
       ? ([0, 7, 15, 30].includes(Number(debt_reminder_days)) ? Number(debt_reminder_days) : 0)
       : (existing.debt_reminder_days || 0);
+
+    const validTiers = ['', 'STANDARD', 'SILVER', 'GOLD', 'DIAMOND'];
+    const nextTier = (tier_override !== undefined && validTiers.includes(String(tier_override)))
+      ? String(tier_override)
+      : (existing.tier_override || '');
+
+    let nextPinHash = existing.portal_pin_hash || null;
+    if (portal_pin !== undefined && String(portal_pin).trim() !== '') {
+      if (String(portal_pin).trim().length < 4) {
+        return res.status(400).json({ error: 'Mã PIN cổng khách hàng phải có ít nhất 4 ký tự' });
+      }
+      const { hashPin } = require('./portal');
+      nextPinHash = hashPin(String(portal_pin).trim());
+    }
 
     db.prepare(`
       UPDATE customers SET
@@ -219,6 +262,8 @@ router.put('/customers/:id', (req, res) => {
         default_discount = COALESCE(?, default_discount),
         default_show_cod = ?,
         debt_reminder_days = ?,
+        tier_override = ?,
+        portal_pin_hash = ?,
         notes = COALESCE(?, notes)
       WHERE id = ?
     `).run(
@@ -227,6 +272,8 @@ router.put('/customers/:id', (req, res) => {
       default_discount !== undefined ? default_discount : null,
       showCod,
       reminderDays,
+      nextTier,
+      nextPinHash,
       notes !== undefined ? notes : null,
       req.params.id
     );
@@ -245,6 +292,68 @@ router.put('/customers/:id', (req, res) => {
     }
 
     res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Quản lý tài khoản đăng nhập Cổng Đặt In (Web-to-Print) của từng khách hàng
+router.put('/customers/:id/portal-account', (req, res) => {
+  try {
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
+    if (!customer) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
+
+    const { phone, portal_pin, clear_pin, portal_disabled, revoke_sessions } = req.body || {};
+
+    let nextPhone = customer.phone || '';
+    if (phone !== undefined) {
+      const cleanedPhone = String(phone).trim();
+      if (cleanedPhone) {
+        const dup = db.prepare("SELECT id, name FROM customers WHERE REPLACE(phone, ' ', '') = ? AND id != ?")
+          .get(cleanedPhone.replace(/\s+/g, ''), customer.id);
+        if (dup) {
+          return res.status(400).json({ error: `Số điện thoại này đang gắn với khách hàng "${dup.name}". Vui lòng dùng SĐT khác.` });
+        }
+      }
+      nextPhone = cleanedPhone;
+    }
+
+    let nextPinHash = customer.portal_pin_hash || null;
+    if (clear_pin === true) {
+      nextPinHash = null;
+    } else if (portal_pin !== undefined && String(portal_pin).trim() !== '') {
+      const pinStr = String(portal_pin).trim();
+      if (pinStr.length < 4) {
+        return res.status(400).json({ error: 'Mã PIN đăng nhập phải có ít nhất 4 ký tự' });
+      }
+      const { hashPin } = require('./portal');
+      nextPinHash = hashPin(pinStr);
+    }
+
+    const nextDisabled = (portal_disabled !== undefined)
+      ? (portal_disabled ? 1 : 0)
+      : (Number(customer.portal_disabled) === 1 ? 1 : 0);
+
+    db.prepare(`
+      UPDATE customers
+      SET phone = ?, portal_pin_hash = ?, portal_disabled = ?
+      WHERE id = ?
+    `).run(nextPhone, nextPinHash, nextDisabled, customer.id);
+
+    if (revoke_sessions === true || clear_pin === true || nextDisabled === 1) {
+      db.prepare('DELETE FROM portal_sessions WHERE customer_id = ?').run(customer.id);
+    }
+
+    const sessRow = db.prepare('SELECT COUNT(*) AS cnt FROM portal_sessions WHERE customer_id = ? AND expires_at > ?')
+      .get(customer.id, Date.now());
+
+    res.json({
+      success: true,
+      phone: nextPhone,
+      has_portal_pin: !!nextPinHash,
+      portal_disabled: nextDisabled === 1,
+      portal_active_sessions: Number(sessRow?.cnt) || 0
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

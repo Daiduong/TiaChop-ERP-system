@@ -21,6 +21,7 @@ const App = {
       status: 'ALL',
       type: null,
       alert: null,
+      customer_id: '',
       q: ''
     },
     currentPricingCalc: null,
@@ -249,13 +250,18 @@ const App = {
       // Reset filter về ALL khi chuyển sang tab orders để đảm bảo thấy đủ đơn hàng
       this.state.filters.status = 'ALL';
       this.state.filters.type = null;
+      this.state.filters.alert = null;
+      this.state.filters.customer_id = '';
       this.state.filters.q = '';
       // Đồng bộ UI filter button
       document.querySelectorAll('#tab-orders .filter-btn').forEach(b => b.classList.remove('active'));
       const allBtn = document.querySelector('#tab-orders .filter-btn[data-filter-status="ALL"]');
       if (allBtn) allBtn.classList.add('active');
+      const custSel = document.getElementById('orders-filter-customer');
+      if (custSel) custSel.value = '';
       const searchInput = document.getElementById('global-search-input');
       if (searchInput) searchInput.value = '';
+      this.populateOrdersCustomerFilter();
       this.loadOrders();
     }
     if (tabId === 'pricing') this.triggerPricingCalculation();
@@ -1512,13 +1518,30 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
   // ==========================================
   // 3. ORDERS & QUOTES MANAGEMENT
   // ==========================================
+  populateOrdersCustomerFilter() {
+    const sel = document.getElementById('orders-filter-customer');
+    if (!sel) return;
+    const cur = this.state.filters.customer_id || '';
+    const list = (this.state.customers || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
+    sel.innerHTML = '<option value="">-- Tất cả khách hàng --</option>' +
+      list.map(c => `<option value="${c.id}">${c.code ? `[${c.code}] ` : ''}${c.name}</option>`).join('');
+    sel.value = cur;
+  },
+
+  onOrdersCustomerFilterChange(customerId) {
+    this.state.filters.customer_id = customerId || '';
+    this.loadOrders();
+  },
+
   async loadOrders() {
     try {
-      const { status, type, alert: alertFilter, q } = this.state.filters;
+      this.populateOrdersCustomerFilter();
+      const { status, type, alert: alertFilter, customer_id, q } = this.state.filters;
       let url = '/api/orders?';
       if (alertFilter) url += `alert_filter=${encodeURIComponent(alertFilter)}&`;
       if (status && status !== 'ALL') url += `status=${encodeURIComponent(status)}&`;
       if (type) url += `type=${encodeURIComponent(type)}&`;
+      if (customer_id) url += `customer_id=${encodeURIComponent(customer_id)}&`;
       if (q) url += `q=${encodeURIComponent(q)}&`;
 
       console.log('[loadOrders] Gọi URL:', url, '| Role:', this.state.currentRole, '| Filters:', JSON.stringify(this.state.filters));
@@ -1624,6 +1647,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
                 <span class="badge ${o.type === 'QUOTE' ? 'badge-quote' : 'badge-confirmed'}">
                   ${o.type === 'QUOTE' ? 'BÁO GIÁ' : 'ĐƠN HÀNG'}
                 </span>
+                ${o.source === 'WEB_TO_PRINT' ? '<span class="badge" style="background:rgba(56,189,248,0.18); color:#38bdf8; border:1px solid rgba(56,189,248,0.35);">🌐 Web-to-Print</span>' : ''}
+                ${o.priority_level === 'VIP_RUSH' ? '<span class="badge" style="background:rgba(244,63,94,0.18); color:#fb7185; border:1px solid rgba(244,63,94,0.35);">🔥 VIP Hỏa Tốc</span>' : (o.priority_level === 'RUSH' ? '<span class="badge" style="background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.35);">⚡ In Gấp</span>' : '')}
                 <span class="order-card-date">📅 ${new Date(o.created_at).toLocaleDateString('vi-VN')}</span>
               </div>
               <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
@@ -1794,6 +1819,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
               <span class="badge ${o.type === 'QUOTE' ? 'badge-quote' : 'badge-confirmed'}">
                 ${o.type === 'QUOTE' ? 'BÁO GIÁ' : 'ĐƠN HÀNG'}
               </span>
+              ${o.source === 'WEB_TO_PRINT' ? '<div style="margin-top:3px;"><span class="badge" style="font-size:10px; background:rgba(56,189,248,0.18); color:#38bdf8;">🌐 Web-to-Print</span></div>' : ''}
+              ${o.priority_level === 'VIP_RUSH' ? '<div style="margin-top:3px;"><span class="badge" style="font-size:10px; background:rgba(244,63,94,0.18); color:#fb7185;">🔥 VIP Hỏa Tốc</span></div>' : (o.priority_level === 'RUSH' ? '<div style="margin-top:3px;"><span class="badge" style="font-size:10px; background:rgba(245,158,11,0.18); color:#fbbf24;">⚡ In Gấp</span></div>' : '')}
             </td>
             <td class="col-customer">
               <div class="cust-name-line" title="${o.customer_name || ''}">${o.customer_name || ''}</div>
@@ -1950,6 +1977,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     this.toggleQuickCustomer(false);
 
     // Populate Customers dropdown
+    const searchEl = document.getElementById('form-order-customer-search');
+    if (searchEl) searchEl.value = '';
     this.populateCustomerSelect();
 
     // Populate Items
@@ -1991,6 +2020,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
       // Điền dữ liệu vào form
       document.getElementById('order-form').reset();
+      const searchEl = document.getElementById('form-order-customer-search');
+      if (searchEl) searchEl.value = '';
       this.populateCustomerSelect();
 
       // Đợi 1 tick để dropdown render xong
@@ -2118,14 +2149,39 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     }
   },
 
-  populateCustomerSelect() {
+  filterOrderCustomerSelect(keyword) {
+    this.populateCustomerSelect(keyword);
+    const select = document.getElementById('form-order-customer');
+    if (select && select.options.length === 2 && keyword && keyword.trim()) {
+      // Nếu lọc chỉ còn đúng 1 khách hàng thì tự chọn luôn cho nhanh
+      select.selectedIndex = 1;
+      this.onCustomerSelected(select.value);
+    }
+  },
+
+  populateCustomerSelect(filterText = '') {
     const select = document.getElementById('form-order-customer');
     if (!select) return;
 
-    select.innerHTML = '<option value="">-- Chọn khách hàng --</option>' +
-      this.state.customers.map(c => `
-        <option value="${c.id}">${c.name} (${c.code || 'KH'}) - ${c.phone || ''}</option>
+    const currentVal = select.value;
+    const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+    const q = norm(filterText.trim());
+
+    const list = (this.state.customers || []).filter(c => {
+      if (!q) return true;
+      const hay = norm(`${c.name || ''} ${c.code || ''} ${c.phone || ''} ${c.tax_code || ''}`);
+      return hay.includes(q);
+    });
+
+    const placeholder = q ? `-- Chọn khách hàng (${list.length} kết quả) --` : '-- Chọn khách hàng --';
+    select.innerHTML = `<option value="">${placeholder}</option>` +
+      list.map(c => `
+        <option value="${c.id}">${c.name} (${c.code || 'KH'})${c.phone ? ' - ' + c.phone : ''}</option>
       `).join('');
+
+    if (currentVal && list.some(c => c.id === currentVal)) {
+      select.value = currentVal;
+    }
   },
 
   onCustomerSelected(customerId) {
@@ -2205,8 +2261,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
         <div style="display:grid; grid-template-columns: ${isSales ? '1fr' : '2fr 1.5fr 1.5fr'}; gap:10px; margin-top:10px;">
           <div>
-            <label class="form-label" style="font-size:11px;">Quy Cách Kỹ Thuật (Báo Cho Khách)</label>
-            <input type="text" class="form-control item-specs" value="${data.specs || ''}" placeholder="C300, cán màng mờ 2 mặt...">
+            <label class="form-label" style="font-size:11px;">Quy Cách Kỹ Thuật / Mô Tả (Báo Cho Khách - Nhấn Enter để xuống dòng)</label>
+            <textarea class="form-control item-specs" rows="3" style="resize:vertical; line-height:1.4;" placeholder="C300, cán màng mờ 2 mặt...&#10;Nhấn Enter để xuống dòng cho các hạng mục chi tiết">${String(data.specs || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
           </div>
           ${!isSales ? `
           <div>
@@ -3260,9 +3316,25 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
   // ==========================================
   async loadCustomers() {
     try {
-      const res = await fetch('/api/customers');
+      const [res, tierStatusRes] = await Promise.all([
+        fetch('/api/customers'),
+        fetch('/api/tier-policy-status').catch(() => null)
+      ]);
       const customers = await res.json();
+      let tierEnabled = true;
+      if (tierStatusRes && tierStatusRes.ok) {
+        const ts = await tierStatusRes.json();
+        tierEnabled = ts.enabled !== false;
+      }
+      this.state.tierSystemEnabled = tierEnabled;
       this.state.customers = customers;
+
+      // Ẩn/hiện cột Hạng & DS Tháng và mục chọn hạng trong modal khi Admin tắt chính sách phân hạng
+      document.querySelectorAll('#customers-main-table th.col-tier-info').forEach(th => {
+        th.style.display = tierEnabled ? '' : 'none';
+      });
+      const tierGroup = document.getElementById('cust-tier-override-group');
+      if (tierGroup) tierGroup.style.display = tierEnabled ? '' : 'none';
 
       const tbody = document.getElementById('customers-table-tbody');
       if (!tbody) return;
@@ -3274,6 +3346,38 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
           </span>
         `).join('');
 
+        const tier = c.tier || { icon: '👤', name: 'Thành Viên', color: '#94a3b8', monthly_revenue: 0, discount_pct: 0, effective_discount_pct: c.default_discount || 0 };
+        const tierBadge = `
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <span class="badge" style="background:${tier.color}22; color:${tier.color}; border:1px solid ${tier.color}55; width:fit-content;">
+              ${tier.icon} ${tier.name}${tier.is_override ? ' ★' : ''}
+            </span>
+            <span style="font-size:11px; color:var(--text-dim);">DS tháng: <strong>${this.formatCurrency(tier.monthly_revenue || 0)}</strong></span>
+          </div>
+        `;
+
+        let portalStatusHtml = '';
+        if (c.portal_disabled) {
+          portalStatusHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span class="badge badge-unpaid" style="width:fit-content;">🔒 Đã khóa</span>
+              <span style="font-size:11px; color:var(--text-dim);">${c.phone || c.code || ''}</span>
+            </div>`;
+        } else if (c.has_portal_pin) {
+          const lastLoginStr = c.portal_last_login
+            ? new Date(String(c.portal_last_login).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
+            : 'Chưa đăng nhập';
+          portalStatusHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span class="badge badge-paid" style="width:fit-content;">✅ Đã kích hoạt</span>
+              <span style="font-size:11px; color:var(--text-dim);">Đăng nhập: ${lastLoginStr}${c.portal_active_sessions > 0 ? ` • ${c.portal_active_sessions} phiên` : ''}</span>
+            </div>`;
+        } else {
+          portalStatusHtml = `<span style="font-size:11.5px; color:var(--text-dim);">⚪ Chưa cấp PIN</span>`;
+        }
+
+        const displayDiscount = tierEnabled ? (tier.effective_discount_pct ?? (c.default_discount || 0)) : (c.default_discount || 0);
+
         return `
           <tr>
             <td class="cell-nowrap"><strong>${c.code || 'KH'}</strong></td>
@@ -3283,8 +3387,10 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
             </td>
             <td class="cell-nowrap">${c.phone || ''}</td>
             <td style="max-width:220px;" class="cell-wrap">${contactsList || '<span style="color:var(--text-dim);">Chưa có</span>'}</td>
+            <td class="cell-nowrap col-tier-info" style="${tierEnabled ? '' : 'display:none;'}">${tierBadge}</td>
+            <td class="cell-nowrap">${portalStatusHtml}</td>
             <td class="cell-nowrap">
-              <span class="badge badge-quote">${c.default_discount || 0}%</span>
+              <span class="badge badge-quote" title="${tierEnabled ? 'Chiết khấu hiệu lực (cao nhất giữa mặc định và hạng thành viên)' : 'Chiết khấu mặc định'}">${displayDiscount}%</span>
             </td>
             <td style="font-size:11.5px; max-width: 180px;" class="cell-wrap">
               ${c.tax_code ? `<div><strong>MST:</strong> ${c.tax_code}</div><div>${c.tax_company || ''}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
@@ -3310,7 +3416,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
               `}
             </td>
             <td class="cell-nowrap">
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="App.openCustomerPortalModal('${c.id}')" title="Quản lý thông tin đăng nhập Cổng Đặt In (/portal)">🔑 TK Portal</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.openEditCustomerModal('${c.id}')" title="Chỉnh sửa thông tin khách hàng">✏️ Sửa</button>
                 <button class="btn btn-primary btn-sm" onclick="App.openNewOrderForCustomer('${c.id}')">+ Lên Đơn</button>
               </div>
@@ -3320,6 +3427,178 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
       }).join('');
     } catch (err) {
       console.error('Error loading customers:', err);
+    }
+  },
+
+  // ==========================================
+  // QUẢN LÝ TÀI KHOẢN ĐĂNG NHẬP PORTAL KHÁCH HÀNG
+  // ==========================================
+  openCustomerPortalModal(customerId) {
+    const c = (this.state.customers || []).find(item => item.id === customerId);
+    if (!c) {
+      alert('Không tìm thấy thông tin khách hàng!');
+      return;
+    }
+    this._portalModalCustId = c.id;
+    document.getElementById('cp-cust-id').value = c.id;
+    document.getElementById('cp-cust-name').textContent = c.name || '—';
+    document.getElementById('cp-cust-code').textContent = c.code || '—';
+    document.getElementById('cp-phone').value = c.phone || '';
+    document.getElementById('cp-new-pin').value = '';
+    document.getElementById('cp-feedback').innerHTML = '';
+
+    const lastLoginEl = document.getElementById('cp-last-login');
+    if (lastLoginEl) {
+      lastLoginEl.textContent = c.portal_last_login
+        ? new Date(String(c.portal_last_login).replace(' ', 'T') + 'Z').toLocaleString('vi-VN')
+        : 'Chưa đăng nhập';
+    }
+
+    const statusBadge = document.getElementById('cp-status-badge');
+    if (statusBadge) {
+      if (c.portal_disabled) {
+        statusBadge.innerHTML = '<span class="badge badge-unpaid">🔒 Đang bị khóa</span>';
+      } else if (c.has_portal_pin) {
+        statusBadge.innerHTML = '<span class="badge badge-paid">✅ Đang hoạt động</span>';
+      } else {
+        statusBadge.innerHTML = '<span class="badge badge-quote">⚪ Chưa cấp PIN</span>';
+      }
+    }
+
+    const sessEl = document.getElementById('cp-sessions-count');
+    if (sessEl) sessEl.textContent = `${c.portal_active_sessions || 0} phiên đang hoạt động`;
+
+    const lockBtn = document.getElementById('cp-btn-toggle-lock');
+    if (lockBtn) {
+      lockBtn.textContent = c.portal_disabled ? '🔓 Mở Khóa Tài Khoản' : '🔒 Khóa Tài Khoản';
+      lockBtn.dataset.disabled = c.portal_disabled ? '1' : '0';
+    }
+
+    document.getElementById('modal-customer-portal').classList.add('active');
+  },
+
+  generateRandomPortalPin() {
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const el = document.getElementById('cp-new-pin');
+    if (el) {
+      el.value = pin;
+      el.focus();
+      el.select();
+    }
+    const fb = document.getElementById('cp-feedback');
+    if (fb) fb.innerHTML = `<span style="color:var(--primary-light);">🎲 Đã tạo mã PIN mới: <strong>${pin}</strong> — bấm <strong>💾 Lưu Thông Tin Đăng Nhập</strong> để áp dụng!</span>`;
+  },
+
+  async saveCustomerPortalAccount() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const phone = document.getElementById('cp-phone').value.trim();
+    const newPin = document.getElementById('cp-new-pin').value.trim();
+    const fb = document.getElementById('cp-feedback');
+    if (!custId) return;
+    if (newPin && newPin.length < 4) {
+      fb.innerHTML = '<span style="color:var(--accent-rose);">❌ Mã PIN phải có ít nhất 4 ký tự!</span>';
+      return;
+    }
+    try {
+      fb.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang lưu thông tin đăng nhập...</span>';
+      const payload = { phone };
+      if (newPin) payload.portal_pin = newPin;
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật tài khoản Portal');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      if (newPin) document.getElementById('cp-new-pin').value = newPin; // giữ lại để tiện copy gửi khách
+      document.getElementById('cp-feedback').innerHTML = newPin
+        ? `<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu &amp; cấp PIN mới (<strong>${newPin}</strong>)! Bạn có thể bấm "📋 Sao Chép Thông Tin Gửi Khách" ngay.</span>`
+        : '<span style="color:var(--accent-green); font-weight:600;">✅ Đã cập nhật thông tin đăng nhập thành công!</span>';
+    } catch (err) {
+      fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  copyCustomerPortalCredentials() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const c = (this.state.customers || []).find(item => item.id === custId) || {};
+    const phone = document.getElementById('cp-phone').value.trim() || c.phone || '';
+    const pin = document.getElementById('cp-new-pin').value.trim();
+    const portalUrl = `${window.location.origin}/portal`;
+    const msg = [
+      `⚡ CỔNG ĐẶT IN TỰ ĐỘNG - IN TIA CHỚP`,
+      `🌐 Link truy cập: ${portalUrl}`,
+      `📱 Tài khoản (SĐT hoặc Mã KH): ${phone || c.code || ''}${c.code && phone ? ` (hoặc ${c.code})` : ''}`,
+      pin ? `🔑 Mã PIN đăng nhập: ${pin}` : `🔑 Mã PIN: (Dùng mã PIN đã cấp hoặc chọn tab Đăng ký / Kích hoạt)`
+    ].join('\n');
+    navigator.clipboard?.writeText(msg).then(() => {
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-green);">📋 Đã sao chép thông tin đăng nhập! Dán gửi trực tiếp cho khách qua Zalo/Messenger.</span>';
+    }).catch(() => {
+      prompt('Sao chép thông tin gửi khách:', msg);
+    });
+  },
+
+  async toggleCustomerPortalLock() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const lockBtn = document.getElementById('cp-btn-toggle-lock');
+    const currentlyDisabled = lockBtn?.dataset.disabled === '1';
+    const nextDisabled = !currentlyDisabled;
+    if (nextDisabled && !confirm('Khóa tài khoản Portal của khách hàng này? Mọi phiên đăng nhập hiện tại sẽ bị đăng xuất ngay lập tức.')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portal_disabled: nextDisabled })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = nextDisabled
+        ? '<span style="color:var(--accent-amber); font-weight:600;">🔒 Đã khóa tài khoản Portal và đăng xuất toàn bộ thiết bị.</span>'
+        : '<span style="color:var(--accent-green); font-weight:600;">🔓 Đã mở khóa tài khoản Portal cho khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  async revokeCustomerPortalSessions() {
+    const custId = document.getElementById('cp-cust-id').value;
+    if (!confirm('Đăng xuất khách hàng này khỏi tất cả trình duyệt/thiết bị đang đăng nhập?')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revoke_sessions: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-green);">🚪 Đã đăng xuất toàn bộ phiên đăng nhập của khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  async clearCustomerPortalPin() {
+    const custId = document.getElementById('cp-cust-id').value;
+    if (!confirm('Gỡ mã PIN Portal của khách hàng này? Khách sẽ không thể đăng nhập bằng PIN cũ nữa cho đến khi được cấp PIN mới hoặc tự kích hoạt lại.')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clear_pin: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-amber);">🗑️ Đã gỡ mã PIN và đăng xuất toàn bộ phiên của khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
     }
   },
 
@@ -3336,6 +3615,12 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     document.getElementById('cust-default-show-cod').value = '1';
     const remEl = document.getElementById('cust-debt-reminder-days');
     if (remEl) remEl.value = '0';
+    const tierEl = document.getElementById('cust-tier-override');
+    if (tierEl) tierEl.value = '';
+    const pinEl = document.getElementById('cust-portal-pin');
+    if (pinEl) pinEl.value = '';
+    const pinHint = document.getElementById('cust-portal-pin-hint');
+    if (pinHint) pinHint.textContent = 'Khách dùng SĐT + PIN này để đăng nhập Web-to-Print (/portal)';
     document.getElementById('cust-tax-company').value = '';
     document.getElementById('cust-tax-code').value = '';
     document.getElementById('cust-tax-email').value = '';
@@ -3360,6 +3645,16 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     document.getElementById('cust-default-show-cod').value = (c.default_show_cod === 0 || c.default_show_cod === '0') ? '0' : '1';
     const remEl = document.getElementById('cust-debt-reminder-days');
     if (remEl) remEl.value = String([0, 7, 15, 30].includes(Number(c.debt_reminder_days)) ? Number(c.debt_reminder_days) : 0);
+    const tierEl = document.getElementById('cust-tier-override');
+    if (tierEl) tierEl.value = c.tier_override || '';
+    const pinEl = document.getElementById('cust-portal-pin');
+    if (pinEl) pinEl.value = '';
+    const pinHint = document.getElementById('cust-portal-pin-hint');
+    if (pinHint) {
+      pinHint.textContent = c.has_portal_pin
+        ? '✅ Đã có mã PIN Portal — để trống nếu không muốn đổi'
+        : 'Chưa có PIN Portal — nhập ≥4 ký tự để cấp quyền đăng nhập /portal';
+    }
     document.getElementById('cust-tax-company').value = c.tax_company || '';
     document.getElementById('cust-tax-code').value = c.tax_code || '';
     document.getElementById('cust-tax-email').value = c.tax_email || '';
@@ -3384,18 +3679,28 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const taxEmail = document.getElementById('cust-tax-email').value;
     const defaultShowCod = parseInt(document.getElementById('cust-default-show-cod')?.value) ?? 1;
     const debtReminderDays = parseInt(document.getElementById('cust-debt-reminder-days')?.value) || 0;
+    const tierOverride = document.getElementById('cust-tier-override')?.value || '';
+    const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
+
+    if (portalPin && portalPin.length < 4) {
+      alert('Mã PIN Cổng Đặt In phải có ít nhất 4 ký tự!');
+      return;
+    }
 
     try {
       const url = isEdit ? `/api/customers/${custId}` : '/api/customers';
       const method = isEdit ? 'PUT' : 'POST';
+      const payload = {
+        name, code, customer_group: group, phone, default_discount: discount,
+        default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
+        tier_override: tierOverride || null,
+        address, tax_company: taxCompany, tax_code: taxCode, tax_email: taxEmail
+      };
+      if (portalPin) payload.portal_pin = portalPin;
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name, code, customer_group: group, phone, default_discount: discount,
-          default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
-          address, tax_company: taxCompany, tax_code: taxCode, tax_email: taxEmail
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok || data.error) {
@@ -3622,7 +3927,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
               <td style="text-align:center;">${idx + 1}</td>
               <td>
                 <strong style="color:#0f172a; font-size:9.5pt;">${it.item_name}</strong>
-                <div style="font-size:8.8pt; color:#475569; margin-top:2px; line-height:1.35;">${this.cleanSpecsForCustomer(it.specs) || it.specs || ''}</div>
+                <div style="font-size:8.8pt; color:#475569; margin-top:2px; line-height:1.4; white-space:pre-line;">${this.cleanSpecsForCustomer(it.specs) || it.specs || ''}</div>
               </td>
               <td style="text-align:center; font-weight:700;">${this.formatNumber(it.quantity)}</td>
               <td style="text-align:center;">${it.unit}</td>
@@ -3744,7 +4049,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
               <td style="text-align:center;">${idx + 1}</td>
               <td>
                 <strong style="font-size:9.5pt; color:#0f172a;">${it.item_name}</strong>
-                <div style="font-size:8.8pt; color:#334155; margin-top:2px;">Quy cách: ${it.specs || 'In chuẩn'}</div>
+                <div style="font-size:8.8pt; color:#334155; margin-top:2px; white-space:pre-line;">Quy cách: ${it.specs || 'In chuẩn'}</div>
                 ${it.imposition_info ? `<div style="font-size:8.8pt; color:#0284c7; font-weight:600; margin-top:2px;">📐 Bình bài: ${it.imposition_info}</div>` : ''}
               </td>
               <td style="text-align:center; font-weight:700; font-size:10pt;">${this.formatNumber(it.quantity)}</td>
@@ -3861,7 +4166,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
                 <td style="text-align:center;">${idx + 1}</td>
                 <td>
                   <strong style="font-size:9.5pt; color:#0f172a;">${it.item_name}</strong>
-                  <div style="font-size:8.8pt; color:#475569; margin-top:2px;">${this.cleanSpecsForCustomer(it.specs) || it.specs || 'Thành phẩm đóng gói cẩn thận'}</div>
+                  <div style="font-size:8.8pt; color:#475569; margin-top:2px; line-height:1.4; white-space:pre-line;">${this.cleanSpecsForCustomer(it.specs) || it.specs || 'Thành phẩm đóng gói cẩn thận'}</div>
                 </td>
                 <td style="text-align:center; font-weight:700; font-size:10pt;">${this.formatNumber(it.quantity)}</td>
                 <td style="text-align:center;">${it.unit || 'bộ'}</td>

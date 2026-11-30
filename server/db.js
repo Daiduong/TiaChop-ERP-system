@@ -493,7 +493,13 @@ initDatabase();
     'ALTER TABLE orders ADD COLUMN show_cod_on_delivery INTEGER DEFAULT 1',
     'ALTER TABLE customers ADD COLUMN default_show_cod INTEGER DEFAULT 1',
     'ALTER TABLE customers ADD COLUMN debt_reminder_days INTEGER DEFAULT 0',
-    'ALTER TABLE customers ADD COLUMN last_debt_reminded_at DATETIME'
+    'ALTER TABLE customers ADD COLUMN last_debt_reminded_at DATETIME',
+    "ALTER TABLE customers ADD COLUMN tier_override TEXT DEFAULT ''",
+    'ALTER TABLE customers ADD COLUMN portal_pin_hash TEXT',
+    'ALTER TABLE customers ADD COLUMN portal_disabled INTEGER DEFAULT 0',
+    'ALTER TABLE customers ADD COLUMN portal_last_login DATETIME',
+    "ALTER TABLE orders ADD COLUMN source TEXT DEFAULT 'ERP'",
+    "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'"
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (e) { /* cột đã tồn tại */ }

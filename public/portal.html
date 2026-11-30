@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>In Tia Chớp — Cổng Đặt In Tự Động (Web-to-Print)</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --card: #162033;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #0ea5e9;
+      --primary-dark: #0284c7;
+      --accent: #f59e0b;
+      --green: #22c55e;
+      --rose: #f43f5e;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: radial-gradient(circle at top right, rgba(14,165,233,0.12), transparent 45%), var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(11, 17, 32, 0.9); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; }
+    .brand h1 { font-size: 16px; font-weight: 800; letter-spacing: 0.3px; }
+    .brand small { display: block; font-size: 11px; color: var(--muted); }
+    .nav-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      border: 1px solid var(--border); background: transparent; color: var(--muted);
+      padding: 7px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: all 0.18s;
+    }
+    .pill:hover { color: var(--text); border-color: rgba(56,189,248,0.45); }
+    .pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .container { max-width: 1220px; margin: 0 auto; padding: 20px 16px 60px; }
+    .section { display: none; }
+    .section.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr); gap: 20px; align-items: start; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,0.22);
+    }
+    .card-title { font-size: 15px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .form-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    @media (max-width: 600px) { .form-row, .form-row-3 { grid-template-columns: 1fr; } }
+    .form-group { margin-bottom: 12px; }
+    .form-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+    .form-control {
+      width: 100%; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 13.5px;
+      outline: none; transition: border-color 0.15s;
+    }
+    .form-control:focus { border-color: var(--primary); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: none; border-radius: 8px; padding: 9px 15px; font-size: 13.5px; font-weight: 700;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .btn-primary { background: linear-gradient(135deg, #0ea5e9, #0284c7); color: #fff; }
+    .btn-primary:hover { filter: brightness(1.1); }
+    .btn-accent { background: linear-gradient(135deg, #f59e0b, #d97706); color: #fff; }
+    .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .btn-secondary:hover { border-color: var(--primary); }
+    .btn-sm { padding: 6px 11px; font-size: 12px; }
+    .preset-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .preset-chip {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 6px 11px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .preset-chip:hover, .preset-chip.active { border-color: var(--primary); background: rgba(14,165,233,0.16); color: #38bdf8; }
+    .price-box {
+      background: linear-gradient(160deg, rgba(14,165,233,0.14), rgba(2,132,199,0.05));
+      border: 1px solid rgba(56,189,248,0.35); border-radius: var(--radius); padding: 16px; margin-bottom: 14px;
+    }
+    .price-row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 6px; color: var(--muted); }
+    .price-total { display: flex; justify-content: space-between; align-items: baseline; padding-top: 10px; margin-top: 8px; border-top: 1px dashed var(--border); }
+    .price-total strong { font-size: 24px; color: #38bdf8; }
+    .tier-badge {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px;
+      border-radius: 999px; font-size: 12px; font-weight: 700;
+      background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.4);
+    }
+    .dropzone {
+      border: 2px dashed rgba(56,189,248,0.4); border-radius: 10px; padding: 16px;
+      text-align: center; cursor: pointer; background: rgba(14,165,233,0.04); transition: all 0.15s;
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--primary); background: rgba(14,165,233,0.12); }
+    /* 4-step Real-time Order Tracker */
+    .tracker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 14px; position: relative; }
+    @media (max-width: 600px) { .tracker { grid-template-columns: repeat(2, 1fr); } }
+    .track-step {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px; text-align: center; font-size: 12px; color: var(--muted); position: relative;
+    }
+    .track-step.done { border-color: rgba(34,197,94,0.5); background: rgba(34,197,94,0.1); color: #86efac; }
+    .track-step.current { border-color: var(--primary); background: rgba(14,165,233,0.18); color: #fff; box-shadow: 0 0 0 2px rgba(14,165,233,0.25); }
+    .track-step .ico { font-size: 20px; display: block; margin-bottom: 4px; }
+    .tier-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    @media (max-width: 900px) { .tier-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 550px) { .tier-grid { grid-template-columns: 1fr; } }
+    .tier-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .tier-card.active-tier { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,0.25); }
+    .progress-bar { height: 10px; background: var(--surface); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #0ea5e9, #22c55e); transition: width 0.4s ease; }
+    /* Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; z-index: 100; padding: 16px;
+    }
+    .modal-bg.active { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px;
+    }
+    .order-item-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px; margin-bottom: 14px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/assets/logo.png" alt="Logo" onerror="this.style.display='none'">
+      <div>
+        <h1 id="portal-company-name">IN TIA CHỚP — WEB-TO-PRINT</h1>
+        <small>Đặt In Tự Động • Báo Giá Tức Thì • Theo Dõi Tiến Độ Thời Gian Thực</small>
+      </div>
+    </div>
+
+    <nav class="nav-pills">
+      <button class="pill active" data-sec="order" onclick="Portal.switchSection('order')">⚡ Báo Giá &amp; Đặt In</button>
+      <button class="pill" data-sec="orders" onclick="Portal.switchSection('orders')">📦 Đơn Hàng Của Tôi</button>
+      <button class="pill" data-sec="track" onclick="Portal.switchSection('track')">🔍 Tra Cứu Mã Đơn</button>
+      <button class="pill" data-sec="tiers" onclick="Portal.switchSection('tiers')">💎 Chính Sách Hạng</button>
+    </nav>
+
+    <div id="portal-user-bar" style="display:flex; align-items:center; gap:8px;">
+      <button class="btn btn-primary btn-sm" onclick="Portal.openAuthModal('login')">👤 Đăng Nhập / Đăng Ký</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Banner Hạng Thành Viên (hiện khi đã đăng nhập) -->
+    <div id="portal-member-banner" style="display:none; margin-bottom:18px;" class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:15px; font-weight:700;" id="mb-name"></span>
+            <span class="tier-badge" id="mb-tier-badge"></span>
+            <span style="font-size:12px; color:#22c55e; font-weight:700;" id="mb-discount"></span>
+          </div>
+          <div style="font-size:12.5px; color:var(--muted); margin-top:4px;" id="mb-perk"></div>
+        </div>
+        <div style="min-width:250px; flex:0 1 320px;">
+          <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:5px;">
+            <span style="color:var(--muted);">Doanh số tháng <strong id="mb-month"></strong>:</span>
+            <strong id="mb-rev" style="color:#38bdf8;">0 đ</strong>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" id="mb-progress" style="width:0%;"></div></div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;" id="mb-next-hint"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SECTION 1: BÁO GIÁ TỨC THÌ & ĐẶT IN ==================== -->
+    <section id="sec-order" class="section active">
+      <div class="grid-2">
+        <!-- Cột trái: Cấu hình ấn phẩm -->
+        <div class="card">
+          <div class="card-title">
+            <span>📐 1. Chọn Ấn Phẩm &amp; Thông Số Kỹ Thuật</span>
+            <span style="font-size:11.5px; color:var(--muted); font-weight:500;">Giá cập nhật tự động tức thì</span>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Chọn nhanh sản phẩm mẫu phổ biến</label>
+            <div class="preset-chips" id="portal-preset-chips"></div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Nhóm In Ấn</label>
+              <select id="wp-group" class="form-control" onchange="Portal.onGroupChange()">
+                <option value="DIGITAL">🖨️ In Nhanh KTS (Namecard, Tờ rơi, Decal, Thiệp...)</option>
+                <option value="LARGE_FORMAT">🪧 In Quảng Cáo (Bạt Hiflex, Decal PP, Poster...)</option>
+                <option value="DOCUMENT_SPIRAL">📚 Tài Liệu &amp; Đóng Lò Xo</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Tên Ấn Phẩm *</label>
+              <input type="text" id="wp-name" class="form-control" value="Tờ rơi A5" oninput="Portal.triggerQuote()">
+            </div>
+          </div>
+
+          <div class="form-row-3">
+            <div class="form-group">
+              <label class="form-label">Chiều Rộng (mm)</label>
+              <input type="number" id="wp-width" class="form-control" value="148" min="10" oninput="Portal.triggerQuote()">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Chiều Cao (mm)</label>
+              <input type="number" id="wp-height" class="form-control" value="210" min="10" oninput="Portal.triggerQuote()">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Số Lượng *</label>
+              <input type="number" id="wp-qty" class="form-control" value="500" min="1" oninput="Portal.triggerQuote()">
+            </div>
+          </div>
+
+          <!-- Tùy chọn riêng cho In Nhanh KTS -->
+          <div id="wp-digital-opts">
+            <div class="form-row-3">
+              <div class="form-group">
+                <label class="form-label">Chất Liệu Giấy</label>
+                <select id="wp-paper" class="form-control" onchange="Portal.triggerQuote()">
+                  <option value="C150">Couche 150gsm (C150)</option>
+                  <option value="C200">Couche 200gsm (C200)</option>
+                  <option value="C250">Couche 250gsm (C250)</option>
+                  <option value="C300">Couche 300gsm (C300)</option>
+                  <option value="F80">Fort 80gsm (F80)</option>
+                  <option value="DECAL">Decal Giấy / Nhựa Sữa</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Số Mặt In</label>
+                <select id="wp-sides" class="form-control" onchange="Portal.triggerQuote()">
+                  <option value="2">In 2 mặt</option>
+                  <option value="1">In 1 mặt</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Cán Màng</label>
+                <select id="wp-lam" class="form-control" onchange="Portal.triggerQuote()">
+                  <option value="NONE">Không cán màng</option>
+                  <option value="MATTE_2S">Cán màng mờ 2 mặt</option>
+                  <option value="MATTE_1S">Cán màng mờ 1 mặt</option>
+                  <option value="GLOSS_2S">Cán màng bóng 2 mặt</option>
+                  <option value="GLOSS_1S">Cán màng bóng 1 mặt</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex; gap:16px; flex-wrap:wrap; margin-bottom:14px; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="checkbox" id="wp-diecut" onchange="Portal.triggerQuote()"> Bế demi / cắt hình theo viền
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="checkbox" id="wp-fold" onchange="Portal.triggerQuote()"> Cấn gấp thành phẩm
+              </label>
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                <input type="checkbox" id="wp-vat" onchange="Portal.triggerQuote()"> Xuất hóa đơn VAT (+8%)
+              </label>
+            </div>
+          </div>
+
+          <!-- Tùy chọn riêng cho In Quảng Cáo -->
+          <div id="wp-lf-opts" style="display:none;">
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Vật Liệu Quảng Cáo</label>
+                <select id="wp-lf-material" class="form-control" onchange="Portal.triggerQuote()">
+                  <option value="HIFLEX">Bạt Hiflex</option>
+                  <option value="DECAL_PP">Decal PP Trong Nhà / Ngoài Trời</option>
+                  <option value="DECAL_PVC">Decal Nhựa PVC</option>
+                  <option value="BACKLIT">Backlit Film</option>
+                  <option value="POSTER">Poster Giấy Ảnh</option>
+                </select>
+              </div>
+              <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:8px;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px;">
+                  <input type="checkbox" id="wp-lf-vat" onchange="Portal.triggerQuote()"> Xuất hóa đơn VAT (+8%)
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Upload File Thiết Kế -->
+          <div style="border-top:1px solid var(--border); padding-top:14px; margin-top:4px;">
+            <div class="card-title" style="margin-bottom:8px;">
+              <span>📎 2. Tải File Thiết Kế Lên Hệ Thống</span>
+            </div>
+            <div class="dropzone" id="wp-dropzone" onclick="document.getElementById('wp-file-input').click()">
+              <input type="file" id="wp-file-input" style="display:none;" accept=".pdf,.ai,.eps,.psd,.cdr,.svg,.png,.jpg,.jpeg,.webp,.tif,.tiff,.zip,.rar" onchange="Portal.uploadDesignFile(this.files[0])">
+              <div style="font-size:22px; margin-bottom:4px;">☁️</div>
+              <div style="font-size:13px; font-weight:600;" id="wp-upload-label">Bấm chọn hoặc kéo thả file in tại đây</div>
+              <div style="font-size:11.5px; color:var(--muted); margin-top:3px;">Hỗ trợ PDF, AI, CDR, PSD, PNG, JPG, ZIP/RAR (tối đa 50MB)</div>
+            </div>
+            <div class="form-group" style="margin-top:10px;">
+              <label class="form-label">Hoặc dán link file Google Drive / Canva / WeTransfer</label>
+              <input type="text" id="wp-file-url" class="form-control" placeholder="https://drive.google.com/...">
+            </div>
+          </div>
+        </div>
+
+        <!-- Cột phải: Báo giá tức thì & Đặt in -->
+        <div class="card" style="position:sticky; top:76px;">
+          <div class="card-title">
+            <span>💰 Báo Giá Tức Thì</span>
+            <span class="tier-badge" id="wp-quote-tier">🏷️ Thành Viên</span>
+          </div>
+
+          <div class="price-box" id="wp-price-box">
+            <div style="font-size:12px; color:var(--muted); margin-bottom:10px;" id="wp-quote-specs">Nhập thông số để xem báo giá...</div>
+            <div class="price-row"><span>Giá niêm yết:</span><span id="wp-list-price">0 đ</span></div>
+            <div class="price-row" id="wp-discount-row" style="display:none; color:#22c55e;">
+              <span>Ưu đãi hạng (<span id="wp-discount-pct">0</span>%):</span>
+              <span id="wp-discount-amt">-0 đ</span>
+            </div>
+            <div class="price-row"><span>Đơn giá sau ưu đãi:</span><strong id="wp-unit-price" style="color:var(--text);">0 đ</strong></div>
+            <div class="price-row" id="wp-vat-row" style="display:none;"><span>Thuế VAT (8%):</span><span id="wp-vat-amt">0 đ</span></div>
+            <div class="price-total">
+              <span style="font-weight:700;">TỔNG THANH TOÁN:</span>
+              <strong id="wp-final-total">0 đ</strong>
+            </div>
+            <div style="margin-top:10px; font-size:12px; color:#fbbf24; background:rgba(245,158,11,0.1); padding:7px 10px; border-radius:8px;" id="wp-priority-note">
+              ⏱ Tiến độ: Tiêu chuẩn (5-7 ngày làm việc)
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Địa chỉ giao hàng</label>
+            <input type="text" id="wp-address" class="form-control" placeholder="Nhập địa chỉ nhận hàng...">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Ghi chú yêu cầu in / giao gấp</label>
+            <textarea id="wp-notes" class="form-control" rows="2" placeholder="VD: Cần giao trước 16h, canh màu đậm theo mẫu cũ..."></textarea>
+          </div>
+
+          <button class="btn btn-primary" id="btn-submit-wp-order" style="width:100%; padding:12px; font-size:14.5px;" onclick="Portal.submitOrder()">
+            🚀 ĐẶT IN NGAY (Gửi Vào Xưởng)
+          </button>
+          <div id="wp-order-feedback" style="margin-top:10px; font-size:12.5px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 2: ĐƠN HÀNG CỦA TÔI (REAL-TIME TRACKING) ==================== -->
+    <section id="sec-orders" class="section">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 style="font-size:18px; font-weight:800;">📦 Theo Dõi Đơn Hàng Thời Gian Thực</h2>
+          <p style="font-size:12.5px; color:var(--muted);">Tự động cập nhật tiến độ sản xuất: Đã nhận file → Đang in → Đang gia công → Đang giao</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="Portal.loadMyOrders()">🔄 Làm mới tiến độ</button>
+      </div>
+      <div id="portal-orders-list"></div>
+    </section>
+
+    <!-- ==================== SECTION 3: TRA CỨU NHANH KHÔNG CẦN ĐĂNG NHẬP ==================== -->
+    <section id="sec-track" class="section">
+      <div class="card" style="max-width:680px; margin:0 auto;">
+        <div class="card-title"><span>🔍 Tra Cứu Tiến Độ Đơn Hàng Nhanh</span></div>
+        <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">Nhập Mã đơn hàng (VD: <code>WP_...</code> hoặc <code>DH_...</code>) và Số điện thoại đặt hàng để xem tiến độ tức thì.</p>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Mã đơn hàng *</label>
+            <input type="text" id="track-code" class="form-control" placeholder="VD: WP_12345678 hoặc DH_...">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Số điện thoại *</label>
+            <input type="text" id="track-phone" class="form-control" placeholder="Nhập SĐT hoặc 4 số cuối">
+          </div>
+        </div>
+        <button class="btn btn-primary" onclick="Portal.trackPublicOrder()" style="width:100%;">🔍 Kiểm Tra Trạng Thái Đơn</button>
+        <div id="track-result" style="margin-top:16px;"></div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 4: CHÍNH SÁCH PHÂN HẠNG KHÁCH HÀNG ==================== -->
+    <section id="sec-tiers" class="section">
+      <div style="margin-bottom:18px;">
+        <h2 style="font-size:20px; font-weight:800;">💎 Chính Sách Phân Hạng Khách Hàng (Tier System)</h2>
+        <p style="font-size:13px; color:var(--muted); margin-top:4px;">Hạng thành viên được tính tự động theo tổng doanh số đặt in trong tháng. Sản lượng càng cao, chiết khấu càng sâu và được ưu tiên khung giờ in gấp!</p>
+      </div>
+      <div class="tier-grid" id="portal-tiers-grid"></div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL ĐĂNG NHẬP / ĐĂNG KÝ KHÁCH HÀNG ==================== -->
+  <div class="modal-bg" id="portal-auth-modal">
+    <div class="modal-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h3 id="auth-modal-title" style="font-size:16px; font-weight:800;">👤 Đăng Nhập Cổng Đặt In</h3>
+        <button class="btn btn-secondary btn-sm" onclick="Portal.closeAuthModal()">✕</button>
+      </div>
+      <div style="display:flex; gap:6px; margin-bottom:14px;">
+        <button class="pill active" id="tab-btn-login" onclick="Portal.setAuthMode('login')" style="flex:1;">Đăng Nhập</button>
+        <button class="pill" id="tab-btn-register" onclick="Portal.setAuthMode('register')" style="flex:1;">Đăng Ký / Kích Hoạt</button>
+      </div>
+
+      <div id="auth-login-form">
+        <div class="form-group">
+          <label class="form-label">Số điện thoại hoặc Mã khách hàng *</label>
+          <input type="text" id="login-identifier" class="form-control" placeholder="VD: 0909123456 hoặc KH1234">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Mật khẩu / Mã PIN *</label>
+          <input type="password" id="login-pin" class="form-control" placeholder="Nhập mã PIN (tối thiểu 4 ký tự)">
+        </div>
+        <button class="btn btn-primary" style="width:100%;" onclick="Portal.submitLogin()">Đăng Nhập</button>
+      </div>
+
+      <div id="auth-register-form" style="display:none;">
+        <div class="form-group">
+          <label class="form-label">Họ tên / Tên công ty *</label>
+          <input type="text" id="reg-name" class="form-control" placeholder="VD: Công ty ABC / Anh Minh">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Số điện thoại *</label>
+          <input type="text" id="reg-phone" class="form-control" placeholder="090...">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Địa chỉ giao hàng mặc định</label>
+          <input type="text" id="reg-address" class="form-control" placeholder="Địa chỉ nhận hàng...">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Tạo mật khẩu / Mã PIN (≥ 4 ký tự) *</label>
+          <input type="password" id="reg-pin" class="form-control" placeholder="VD: 123456">
+        </div>
+        <button class="btn btn-primary" style="width:100%;" onclick="Portal.submitRegister()">Đăng Ký &amp; Vào Đặt In Ngay</button>
+      </div>
+      <div id="auth-feedback" style="margin-top:10px; font-size:12.5px; color:var(--rose);"></div>
+    </div>
+  </div>
+
+  <script src="/js/portal.js"></script>
+</body>
+</html>
+

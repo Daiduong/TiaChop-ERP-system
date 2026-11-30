@@ -25,8 +25,23 @@ window.Reports = {
           this.customers.map(c => `<option value="${c.id}">${this.esc(c.name)}</option>`).join('');
         vsel.value = vcur;
       }
+      const stFilterSel = document.getElementById('st-filter-customer');
+      if (stFilterSel) {
+        const scur = stFilterSel.value;
+        stFilterSel.innerHTML = '<option value="">Tất cả khách hàng</option>' +
+          this.customers.map(c => `<option value="${c.id}">${this.esc(c.name)}</option>`).join('');
+        stFilterSel.value = scur;
+      }
+      const stCustSel = document.getElementById('st-cust');
+      if (stCustSel) {
+        const sc2 = stCustSel.value;
+        stCustSel.innerHTML = '<option value="">-- Chọn khách hàng --</option>' +
+          this.customers.map(c => `<option value="${c.id}">${this.esc(c.name)}${c.total_debt > 0 ? ' • nợ ' + this.money(c.total_debt) : ''}</option>`).join('');
+        stCustSel.value = sc2;
+      }
       sel.onchange = () => { document.getElementById('rp-template-box').style.display = 'none'; };
     } catch (e) { console.error(e); }
+    this.loadStatements();
     this.loadVat();
   },
 
@@ -150,9 +165,37 @@ window.Reports = {
     if (!res.ok) return;
     const d = await res.json();
     this.vatRows = d.rows;
-    document.getElementById('vat-summary').textContent = `Đã xuất: ${d.summary.invoiced} đơn • Chưa xuất: ${d.summary.pending} đơn`;
+    document.getElementById('vat-summary').textContent = `Đã xuất: ${d.summary.invoiced} mục • Chưa xuất: ${d.summary.pending} mục (các đơn đã lập bảng kê được gom theo từng bảng kê)`;
     const e = this.esc;
     document.querySelector('#vat-table tbody').innerHTML = d.rows.map(r => {
+      if (r.row_type === 'STATEMENT') {
+        const done = !!r.is_invoiced;
+        const ordersTip = (r.order_codes || []).join(', ');
+        return `<tr style="background:rgba(56,189,248,0.04);">
+          <td></td>
+          <td>
+            <span class="badge badge-confirmed" style="font-size:10px; margin-bottom:2px;">📋 BẢNG KÊ</span>
+            <div><strong>${e(r.code)}</strong> <span style="font-size:11px; color:var(--text-dim);">(${r.orders_count} đơn)</span></div>
+            <div style="font-size:11px; color:var(--text-muted);" title="${e(ordersTip)}">${e(r.title || '')}</div>
+          </td>
+          <td>${e(r.customer_name)}</td>
+          <td>${e(r.vat_rate)}% • ${this.money(r.vat_amount)} đ<div style="font-size:11px;color:var(--text-dim)">Tổng ${this.money(r.total_selling)} đ</div></td>
+          <td>${done
+            ? `<span class="badge badge-paid">${e(r.vat_invoice_no)}</span>`
+            : (r.vat_invoice_no
+              ? `<span class="badge badge-partial">${e(r.vat_invoice_no)}</span>`
+              : '<span class="badge badge-unpaid">Chưa xuất</span>')}</td>
+          <td>${e(r.vat_invoiced_at || '')}</td>
+          <td>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${r.statement_id}/export?format=html','_blank')">🖨️ Xem BK</button>
+              ${done
+                ? `${r.vat_invoice_id ? `<button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${r.vat_invoice_id}')">Hủy HĐ</button>` : ''}`
+                : `<button class="btn btn-primary btn-sm" onclick="Reports.issueSavedStatement('${r.statement_id}')">📋 Xuất HĐ Bảng Kê</button>`}
+            </div>
+          </td>
+        </tr>`;
+      }
       const done = !!r.vat_invoice_no;
       return `<tr>
         <td>${done ? '' : `<input type="checkbox" class="vat-sel" value="${r.id}">`}</td>
@@ -165,7 +208,21 @@ window.Reports = {
           ? `${r.vat_invoice_id ? `<button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/vat-invoices/${r.vat_invoice_id}/print','_blank')">🖨️ Bảng kê</button> <button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${r.vat_invoice_id}')">Hủy HĐ</button>` : ''}`
           : `<button class="btn btn-primary btn-sm" onclick="Reports.issueOrder('${r.id}')">Xuất HĐ theo đơn</button>`}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-dim)">Không có đơn nào</td></tr>';
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-dim)">Không có đơn hoặc bảng kê nào</td></tr>';
+  },
+
+  issueSavedStatement(statementId) {
+    const r = this.vatRows.find(x => x.row_type === 'STATEMENT' && x.statement_id === statementId);
+    if (!r || !Array.isArray(r.pending_order_ids) || !r.pending_order_ids.length) {
+      alert('Bảng kê này không còn đơn VAT nào chưa xuất hóa đơn.');
+      return;
+    }
+    this.createInvoice({
+      mode: 'STATEMENT',
+      customer_id: r.customer_id,
+      order_ids: r.pending_order_ids,
+      notes: `Xuất hóa đơn theo bảng kê ${r.code}`
+    });
   },
 
   async createInvoice(payload) {
@@ -202,5 +259,299 @@ window.Reports = {
     if (!confirm('Hủy hóa đơn này? Các đơn liên quan sẽ trở lại trạng thái chưa xuất HĐ.')) return;
     await fetch(`/api/reports/vat-invoices/${id}`, { method: 'DELETE' });
     this.loadVat();
+  },
+
+  // ---------- TẠO & QUẢN LÝ BẢNG KÊ ĐÃ TẠO (STATEMENTS) ----------
+  statements: [],
+  stCandidateOrders: [],
+  stSelectedOrderIds: new Set(),
+
+  async loadStatements() {
+    const tbody = document.getElementById('statements-tbody');
+    if (!tbody) return;
+    try {
+      const cust = document.getElementById('st-filter-customer')?.value || '';
+      const status = document.getElementById('st-filter-status')?.value || 'ALL';
+      const q = (document.getElementById('st-filter-q')?.value || '').trim();
+      const p = new URLSearchParams();
+      if (cust) p.set('customer_id', cust);
+      if (status && status !== 'ALL') p.set('status', status);
+      if (q) p.set('q', q);
+
+      const res = await fetch(`/api/reports/statements?${p.toString()}`);
+      if (!res.ok) return;
+      const rows = await res.json();
+      this.statements = rows;
+      const e = this.esc;
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--text-dim); padding:20px;">Chưa có bảng kê nào. Bấm <strong>+ Tạo Bảng Kê Mới</strong> để lập bảng kê đầu tiên.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(s => {
+        const period = (s.date_from || s.date_to)
+          ? `${s.date_from || '...'} → ${s.date_to || '...'}`
+          : 'Tất cả thời gian';
+        const createdDate = s.created_at
+          ? new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
+          : '';
+        return `
+          <tr>
+            <td class="cell-nowrap">
+              <strong style="color:var(--primary-light);">${e(s.code)}</strong>
+              <div style="font-size:10.5px; color:var(--text-dim);">${Number(s.item_detail) === 1 ? '📦 Chi tiết món' : '📄 Tóm tắt đơn'}</div>
+            </td>
+            <td style="max-width:220px;" class="cell-wrap">
+              <div style="font-weight:600; font-size:13px;">${e(s.title)}</div>
+              <div style="font-size:11px; color:var(--text-dim);">Kỳ: ${e(period)}</div>
+            </td>
+            <td style="max-width:190px;" class="cell-wrap">
+              <strong>${e(s.customer_name)}</strong>
+              ${s.customer_code ? `<div style="font-size:11px; color:var(--text-dim);">${e(s.customer_code)}</div>` : ''}
+            </td>
+            <td style="text-align:center; font-weight:700;">${s.orders_count || 0} đơn</td>
+            <td style="text-align:right; font-weight:600;">${this.money(s.total_amount)} đ</td>
+            <td style="text-align:right; font-weight:700; color:${(s.remaining_amount || 0) > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">
+              ${this.money(s.remaining_amount)} đ
+            </td>
+            <td class="cell-nowrap">
+              <select class="form-control form-control-sm" style="font-size:12px; padding:4px 6px; min-width:138px;"
+                onchange="Reports.updateStatementStatus('${s.id}', this.value)">
+                <option value="DRAFT" ${s.status === 'DRAFT' ? 'selected' : ''}>📝 Nháp</option>
+                <option value="SENT" ${s.status === 'SENT' ? 'selected' : ''}>📤 Đã gửi khách</option>
+                <option value="CONFIRMED" ${s.status === 'CONFIRMED' ? 'selected' : ''}>✅ Đã xác nhận</option>
+                <option value="PAID" ${s.status === 'PAID' ? 'selected' : ''}>💰 Đã thanh toán</option>
+                <option value="CANCELLED" ${s.status === 'CANCELLED' ? 'selected' : ''}>❌ Đã hủy</option>
+              </select>
+            </td>
+            <td class="cell-nowrap" style="font-size:12px;">
+              <div>${createdDate}</div>
+              ${s.created_by ? `<div style="font-size:11px; color:var(--text-dim);">${e(s.created_by)}</div>` : ''}
+            </td>
+            <td class="cell-nowrap">
+              <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${s.id}/export?format=html','_blank')" title="In / Xuất PDF bảng kê">🖨️ In</button>
+                <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/reports/statements/${s.id}/export?format=xlsx'" title="Tải file Excel bảng kê">📊 Excel</button>
+                <button class="btn btn-secondary btn-sm" onclick="Reports.openStatementModal('${s.id}')" title="Chỉnh sửa bảng kê">✏️ Sửa</button>
+                <button class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="Reports.deleteStatement('${s.id}', '${e(s.code)}')" title="Xóa bảng kê">🗑️</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('');
+    } catch (err) {
+      console.error('Lỗi tải bảng kê:', err);
+    }
+  },
+
+  async updateStatementStatus(id, status) {
+    try {
+      const res = await fetch(`/api/reports/statements/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error || 'Lỗi cập nhật trạng thái bảng kê');
+        this.loadStatements();
+      } else {
+        this.loadVat();
+      }
+    } catch (err) {
+      alert('Lỗi cập nhật: ' + err.message);
+    }
+  },
+
+  async deleteStatement(id, code) {
+    if (!confirm(`Xóa bảng kê ${code}? Các đơn hàng bên trong vẫn giữ nguyên trong hệ thống.`)) return;
+    const res = await fetch(`/api/reports/statements/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      this.loadStatements();
+      this.loadVat();
+    }
+    else {
+      const d = await res.json();
+      alert(d.error || 'Lỗi xóa bảng kê');
+    }
+  },
+
+  async openStatementModal(statementId = null) {
+    const isEdit = !!statementId;
+    document.getElementById('modal-st-title').textContent = isEdit ? '✏️ Chỉnh Sửa Bảng Kê' : '📋 Tạo Bảng Kê Mới';
+    document.getElementById('st-id').value = statementId || '';
+    this.stSelectedOrderIds = new Set();
+    this.stCandidateOrders = [];
+
+    const custSel = document.getElementById('st-cust');
+    if (isEdit) {
+      const res = await fetch(`/api/reports/statements/${statementId}`);
+      if (!res.ok) { alert('Không tải được thông tin bảng kê'); return; }
+      const st = await res.json();
+      custSel.value = st.customer_id;
+      custSel.disabled = true;
+      document.getElementById('st-code').value = st.code || '';
+      document.getElementById('st-title').value = st.title || 'BẢNG KÊ CHI TIẾT ĐƠN HÀNG & CÔNG NỢ';
+      document.getElementById('st-item-detail').value = Number(st.item_detail) === 1 ? '1' : '0';
+      document.getElementById('st-status').value = st.status || 'DRAFT';
+      document.getElementById('st-from').value = st.date_from || '';
+      document.getElementById('st-to').value = st.date_to || '';
+      document.getElementById('st-notes').value = st.notes || '';
+      document.getElementById('st-include-paid').checked = true;
+      (st.order_ids || []).forEach(id => this.stSelectedOrderIds.add(id));
+      document.getElementById('modal-statement').classList.add('active');
+      await this.loadStatementCandidates(true);
+    } else {
+      custSel.disabled = false;
+      custSel.value = document.getElementById('st-filter-customer')?.value || document.getElementById('rp-customer')?.value || '';
+      document.getElementById('st-code').value = '';
+      document.getElementById('st-title').value = 'BẢNG KÊ CHI TIẾT ĐƠN HÀNG & CÔNG NỢ';
+      document.getElementById('st-item-detail').value = '0';
+      document.getElementById('st-status').value = 'DRAFT';
+      document.getElementById('st-from').value = '';
+      document.getElementById('st-to').value = '';
+      document.getElementById('st-notes').value = '';
+      document.getElementById('st-include-paid').checked = false;
+      document.getElementById('modal-statement').classList.add('active');
+      if (custSel.value) await this.loadStatementCandidates(false);
+      else {
+        document.getElementById('st-orders-tbody').innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:16px;">Chọn khách hàng để tải danh sách đơn hàng...</td></tr>';
+        this.recalcStatementSelection();
+      }
+    }
+  },
+
+  async loadStatementCandidates(preserveSelection = false) {
+    const customerId = document.getElementById('st-cust')?.value;
+    const tbody = document.getElementById('st-orders-tbody');
+    if (!customerId) {
+      this.stCandidateOrders = [];
+      if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:16px;">Chọn khách hàng để tải danh sách đơn hàng...</td></tr>';
+      this.recalcStatementSelection();
+      return;
+    }
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:16px;">⏳ Đang tải danh sách đơn hàng...</td></tr>';
+    const p = new URLSearchParams({ customer_id: customerId });
+    const f = document.getElementById('st-from')?.value;
+    const t = document.getElementById('st-to')?.value;
+    if (f) p.set('from', f);
+    if (t) p.set('to', t);
+    if (document.getElementById('st-include-paid')?.checked) p.set('include_paid', '1');
+    const stId = document.getElementById('st-id')?.value;
+    if (stId) p.set('statement_id', stId);
+
+    const res = await fetch(`/api/reports/statements/candidate-orders?${p.toString()}`);
+    if (!res.ok) {
+      if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--accent-rose); padding:16px;">Lỗi tải danh sách đơn hàng</td></tr>';
+      return;
+    }
+    const orders = await res.json();
+    this.stCandidateOrders = orders;
+    if (!preserveSelection) {
+      this.stSelectedOrderIds = new Set(orders.filter(o => !o.existing_statement_code).map(o => o.id));
+    }
+
+    const e = this.esc;
+    if (!orders.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:16px;">Không có đơn hàng nào phù hợp bộ lọc.</td></tr>';
+      this.recalcStatementSelection();
+      return;
+    }
+
+    tbody.innerHTML = orders.map(o => {
+      const checked = this.stSelectedOrderIds.has(o.id);
+      const dt = o.created_at ? new Date(String(o.created_at).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN') : '';
+      return `
+        <tr>
+          <td style="text-align:center;">
+            <input type="checkbox" class="st-ord-chk" value="${o.id}" ${checked ? 'checked' : ''}
+              onchange="Reports.onToggleStatementOrder('${o.id}', this.checked)">
+          </td>
+          <td class="cell-nowrap">
+            <strong>${e(o.code)}</strong>
+            ${o.existing_statement_code ? `<div style="font-size:10px; color:var(--accent-amber);">⚠ Đã có trong ${e(o.existing_statement_code)}</div>` : ''}
+          </td>
+          <td class="cell-nowrap" style="font-size:12px;">${dt}</td>
+          <td style="font-size:12px;">${e(o.contact_name || '—')}</td>
+          <td style="font-size:12px; max-width:260px;" class="cell-wrap">${e(o.summary || '')}</td>
+          <td style="text-align:right; font-weight:600;">${this.money(o.total_selling)}</td>
+          <td style="text-align:right; font-weight:700; color:${o.remaining_amount > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">${this.money(o.remaining_amount)}</td>
+        </tr>`;
+    }).join('');
+    this.recalcStatementSelection();
+  },
+
+  onToggleStatementOrder(orderId, checked) {
+    if (checked) this.stSelectedOrderIds.add(orderId);
+    else this.stSelectedOrderIds.delete(orderId);
+    this.recalcStatementSelection();
+  },
+
+  toggleAllStatementOrders(checked) {
+    document.querySelectorAll('.st-ord-chk').forEach(cb => {
+      cb.checked = checked;
+      if (checked) this.stSelectedOrderIds.add(cb.value);
+      else this.stSelectedOrderIds.delete(cb.value);
+    });
+    this.recalcStatementSelection();
+  },
+
+  recalcStatementSelection() {
+    const selected = this.stCandidateOrders.filter(o => this.stSelectedOrderIds.has(o.id));
+    const total = selected.reduce((a, o) => a + (o.total_selling || 0), 0);
+    const deposit = selected.reduce((a, o) => a + (o.deposit_amount || 0), 0);
+    const remaining = selected.reduce((a, o) => a + (o.remaining_amount || 0), 0);
+    const checkAll = document.getElementById('st-check-all');
+    if (checkAll) checkAll.checked = this.stCandidateOrders.length > 0 && selected.length === this.stCandidateOrders.length;
+    const sumEl = document.getElementById('st-selection-summary');
+    if (sumEl) {
+      sumEl.innerHTML = `
+        <span>Đã chọn: <strong style="color:var(--primary-light);">${selected.length} đơn</strong></span>
+        <span>Tổng tiền: <strong>${this.money(total)} đ</strong></span>
+        <span>Đã TT: <strong style="color:var(--accent-green);">${this.money(deposit)} đ</strong></span>
+        <span>Còn lại: <strong style="color:var(--accent-rose);">${this.money(remaining)} đ</strong></span>
+      `;
+    }
+  },
+
+  async saveStatement(openPrintAfter = false) {
+    const stId = document.getElementById('st-id').value;
+    const customerId = document.getElementById('st-cust').value;
+    const orderIds = [...this.stSelectedOrderIds];
+    if (!customerId) { alert('Vui lòng chọn khách hàng!'); return; }
+    if (!orderIds.length) { alert('Vui lòng tích chọn ít nhất 1 đơn hàng để đưa vào bảng kê!'); return; }
+
+    const payload = {
+      customer_id: customerId,
+      code: document.getElementById('st-code').value.trim(),
+      title: document.getElementById('st-title').value.trim() || 'BẢNG KÊ CHI TIẾT ĐƠN HÀNG & CÔNG NỢ',
+      item_detail: document.getElementById('st-item-detail').value === '1',
+      status: document.getElementById('st-status').value,
+      date_from: document.getElementById('st-from').value || null,
+      date_to: document.getElementById('st-to').value || null,
+      notes: document.getElementById('st-notes').value.trim(),
+      order_ids: orderIds
+    };
+
+    const url = stId ? `/api/reports/statements/${stId}` : '/api/reports/statements';
+    const method = stId ? 'PUT' : 'POST';
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      alert('❌ ' + (d.error || 'Lỗi lưu bảng kê'));
+      return;
+    }
+    const savedId = stId || d.id;
+    if (window.App && App.closeModals) App.closeModals();
+    else document.getElementById('modal-statement')?.classList.remove('active');
+    await this.loadStatements();
+    this.loadVat();
+    if (openPrintAfter && savedId) {
+      window.open(`/api/reports/statements/${savedId}/export?format=html`, '_blank');
+    }
   },
 };

@@ -735,6 +735,9 @@
                 </div>
               </div>
               <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="orders-filter-customer" class="form-control form-control-sm" style="width:auto; min-width:190px; max-width:250px; font-size:12.5px; padding:5px 10px;" onchange="App.onOrdersCustomerFilterChange(this.value)" title="Lọc báo giá & đơn hàng theo khách hàng">
+                  <option value="">-- Tất cả khách hàng --</option>
+                </select>
                 <!-- View Mode Toggle: Grid Cards vs Compact Table -->
                 <div style="display: inline-flex; background: var(--bg-surface); padding: 2px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
                   <button type="button" id="btn-orders-view-cards" class="btn btn-sm btn-primary" onclick="App.setOrdersViewMode('cards')" style="font-size: 12px; padding: 4px 10px;" title="Chế độ Thẻ Thông Minh (vừa vặn mọi màn hình, không cần cuộn ngang)">
@@ -906,7 +909,8 @@
                   Lưu trữ thông tin xuất VAT, danh sách người đặt hàng trực thuộc (ví dụ Texas, ITD) và chính sách chiết khấu riêng.
                 </p>
               </div>
-              <div style="display:flex; gap:8px; align-items:center;">
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <a href="/portal" target="_blank" class="btn btn-secondary btn-sm" style="border-color:var(--primary-light); color:var(--primary-light);" title="Mở Cổng Đặt In Tự Động (Web-to-Print) cho khách hàng">🌐 Cổng Đặt In (/portal)</a>
                 <button class="btn btn-secondary btn-sm" onclick="App.exportCustomersExcel()" title="Xuất danh sách khách hàng ra Excel">📥 Xuất Excel</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.triggerImportCustomers()" title="Nhập danh sách khách hàng từ Excel">📤 Nhập Excel</button>
                 <button class="btn btn-primary btn-sm" onclick="App.openNewCustomerModal()">
@@ -942,6 +946,8 @@
                     <th>Tên Khách Hàng</th>
                     <th>Số Điện Thoại</th>
                     <th>Người Đặt Trực Thuộc</th>
+                    <th class="col-tier-info">Hạng &amp; DS Tháng</th>
+                    <th>Tài Khoản Portal</th>
                     <th>Chiết Khấu</th>
                     <th>Thông Tin Thuế (VAT)</th>
                     <th>Công Nợ Hiện Tại</th>
@@ -1169,6 +1175,53 @@
             <div id="rp-result"></div>
 
             <div id="rp-template-box" style="display:none; border-top:1px solid var(--border-subtle); margin-top:14px; padding-top:14px;"></div>
+          </div>
+
+          <!-- Tạo & Quản Lý Bảng Kê Đã Tạo -->
+          <div class="card-panel" style="margin-top:24px;" id="statements-panel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">📋 Tạo &amp; Quản Lý Bảng Kê Đã Tạo</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+                  Lập bảng kê chọn lọc theo từng nhóm đơn hàng, lưu trữ lịch sử bảng kê đã gửi khách, theo dõi trạng thái đối chiếu/thanh toán và in PDF/Excel bất cứ lúc nào.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select class="form-control form-control-sm" id="st-filter-customer" style="width:200px;" onchange="Reports.loadStatements()">
+                  <option value="">Tất cả khách hàng</option>
+                </select>
+                <select class="form-control form-control-sm" id="st-filter-status" style="width:155px;" onchange="Reports.loadStatements()">
+                  <option value="ALL">Tất cả trạng thái</option>
+                  <option value="DRAFT">📝 Nháp / Mới tạo</option>
+                  <option value="SENT">📤 Đã gửi khách</option>
+                  <option value="CONFIRMED">✅ Khách xác nhận</option>
+                  <option value="PAID">💰 Đã thanh toán</option>
+                  <option value="CANCELLED">❌ Đã hủy</option>
+                </select>
+                <input type="text" class="form-control form-control-sm" id="st-filter-q" style="width:170px;" placeholder="🔍 Mã BK / Tiêu đề..." oninput="Reports.loadStatements()">
+                <button class="btn btn-primary btn-sm" onclick="Reports.openStatementModal()">+ Tạo Bảng Kê Mới</button>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="data-table" id="statements-table">
+                <thead>
+                  <tr>
+                    <th>Mã Bảng Kê</th>
+                    <th>Tiêu Đề &amp; Kỳ</th>
+                    <th>Khách Hàng</th>
+                    <th style="text-align:center;">Số Đơn</th>
+                    <th style="text-align:right;">Tổng Tiền</th>
+                    <th style="text-align:right;">Còn Lại</th>
+                    <th style="min-width:145px;">Trạng Thái</th>
+                    <th>Ngày Lập</th>
+                    <th>Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody id="statements-tbody">
+                  <tr><td colspan="9" style="text-align:center; color:var(--text-dim); padding:18px;">Đang tải danh sách bảng kê...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <!-- Theo dõi hóa đơn VAT -->
@@ -1425,7 +1478,65 @@
             <button class="filter-btn" data-admin-sub="ai">✨ Trợ Lý AI (Gemini)</button>
             <button class="filter-btn" data-admin-sub="channels">📡 Kênh Kết Nối (FB/Zalo)</button>
             <button class="filter-btn" data-admin-sub="telegram">🤖 Thông Báo Telegram</button>
+            <button class="filter-btn" data-admin-sub="tiers">💎 Phân Hạng &amp; Web-to-Print</button>
             <button class="filter-btn" data-admin-sub="backup">💾 Sao Lưu & Khôi Phục Dữ Liệu</button>
+          </div>
+
+          <!-- PHÂN HẠNG KHÁCH HÀNG & WEB-TO-PRINT (CHỈ ADMIN) -->
+          <div class="card-panel admin-sub" id="admin-sub-tiers" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">💎 Chính Sách Phân Hạng Khách Hàng &amp; Web-to-Print</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  Tự động xếp hạng khách hàng (Bạc, Vàng, Kim Cương) theo doanh số thực đặt trong tháng. Hạng càng cao, chiết khấu càng sâu và càng được ưu tiên khung giờ in gấp.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <a href="/portal" target="_blank" class="btn btn-secondary btn-sm">🌐 Mở Cổng Đặt In</a>
+                <button class="btn btn-primary btn-sm" onclick="Admin.saveTiersConfig()">💾 Lưu Chính Sách Hạng</button>
+              </div>
+            </div>
+
+            <!-- Cài đặt Bật / Tắt hiển thị Chính Sách Phân Hạng -->
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; margin-bottom:14px; background:rgba(15,23,42,0.55); border:1px solid var(--border-subtle); border-radius:8px;">
+              <div style="flex:1; min-width:240px;">
+                <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:700; font-size:13.5px; margin:0;">
+                  <input type="checkbox" id="admin-tier-enabled" checked onchange="Admin.toggleTierSystem(this.checked)" style="width:18px; height:18px; accent-color:var(--primary); cursor:pointer;">
+                  <span>Hiển thị &amp; Áp dụng Chính Sách Phân Hạng Khách Hàng (Bạc, Vàng, Kim Cương)</span>
+                </label>
+                <div style="font-size:12px; color:var(--text-muted); margin-top:4px; padding-left:28px;">
+                  Tắt tùy chọn này khi xưởng chưa áp dụng chính sách phân hạng — mục <em>Chính Sách Hạng</em> trên cổng đặt in (<code>/portal</code>) và cột <em>Hạng &amp; DS Tháng</em> trong Quản lý Khách hàng sẽ tự động ẩn đi.
+                </div>
+              </div>
+              <span id="admin-tier-enabled-badge" class="badge badge-paid" style="font-size:12px; padding:6px 12px;">✅ Đang hiển thị</span>
+            </div>
+
+            <div style="background: rgba(56, 189, 248, 0.08); border-left: 4px solid var(--primary); padding: 12px 14px; border-radius: 6px; margin-bottom: 16px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+              <div style="font-size:12.5px; line-height:1.5;">
+                <strong>Link Cổng Web-to-Print gửi khách hàng thương mại:</strong><br>
+                <code id="admin-portal-url" style="font-size:13px; color:var(--primary-light);">/portal</code>
+                <span style="color:var(--text-muted); margin-left:6px;">(Khách có thể tự đăng ký bằng SĐT hoặc Admin cấp mã PIN trong hồ sơ Khách hàng)</span>
+              </div>
+              <button class="btn btn-secondary btn-sm" onclick="Admin.copyPortalUrl()">📋 Sao Chép Link</button>
+            </div>
+
+            <div class="table-responsive">
+              <table class="data-table" id="admin-tiers-table">
+                <thead>
+                  <tr>
+                    <th style="width:150px;">Hạng Thành Viên</th>
+                    <th style="min-width:170px;">Ngưỡng Doanh Số Tháng (VNĐ)</th>
+                    <th style="width:130px;">Chiết Khấu (%)</th>
+                    <th style="min-width:160px;">Mức Ưu Tiên Sản Xuất</th>
+                    <th style="min-width:220px;">Khung Giờ In Gấp / Đặc Quyền</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-tiers-tbody">
+                  <tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:20px;">Đang tải cấu hình phân hạng...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="admin-tiers-status" style="margin-top:10px; font-size:12.5px;"></div>
           </div>
 
           <!-- KÊNH KẾT NỐI CSKH (FACEBOOK / ZALO - CHỈ ADMIN) -->
@@ -1907,6 +2018,7 @@
 
             <div class="form-group">
               <label class="form-label">Khách Hàng *</label>
+              <input type="text" id="form-order-customer-search" class="form-control form-control-sm" placeholder="🔍 Tìm nhanh theo tên, mã KH, SĐT..." oninput="App.filterOrderCustomerSelect(this.value)" style="margin-bottom:6px;">
               <div style="display:flex; gap:6px;">
                 <select id="form-order-customer" class="form-control" style="flex:1;" onchange="App.onCustomerSelected(this.value)">
                   <!-- Injected via JS -->
@@ -2301,6 +2413,24 @@
           </div>
         </div>
 
+        <div class="form-row" style="margin-top: 10px;">
+          <div class="form-group" id="cust-tier-override-group">
+            <label class="form-label">Hạng Khách Hàng (Tier System)</label>
+            <select id="cust-tier-override" class="form-control">
+              <option value="">✨ Tự động theo doanh số tháng</option>
+              <option value="STANDARD">👤 Thành Viên (Cố định)</option>
+              <option value="SILVER">🥈 Hạng Bạc (Cố định)</option>
+              <option value="GOLD">🥇 Hạng Vàng (Cố định)</option>
+              <option value="DIAMOND">💎 Hạng Kim Cương (Cố định)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Mã PIN Cổng Đặt In (/portal)</label>
+            <input type="password" id="cust-portal-pin" class="form-control" autocomplete="new-password" placeholder="Nhập PIN mới (≥4 ký tự) hoặc để trống">
+            <div id="cust-portal-pin-hint" style="font-size:11px; color:var(--text-muted); margin-top:3px;">Khách dùng SĐT + PIN này để đăng nhập Web-to-Print</div>
+          </div>
+        </div>
+
         <div style="margin-top: 14px; padding: 12px; background: rgba(0,0,0,0.15); border-radius: var(--radius-md);">
           <h4 style="font-size: 13px; font-weight: 700; color: var(--text-muted); margin-bottom: 8px;">Thông Tin Xuất Hóa Đơn VAT (Tùy chọn)</h4>
           <div class="form-group">
@@ -2322,6 +2452,160 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
         <button type="button" class="btn btn-primary" id="btn-save-customer" onclick="App.saveCustomer()">Lưu Khách Hàng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: QUẢN LÝ TÀI KHOẢN ĐĂNG NHẬP PORTAL KHÁCH HÀNG ==================== -->
+  <div class="modal-overlay" id="modal-customer-portal">
+    <div class="modal-dialog" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 id="modal-cp-title">🔑 Quản Lý Tài Khoản Đăng Nhập Khách Hàng</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="cp-cust-id">
+
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; background:rgba(56,189,248,0.08); border:1px solid var(--border-subtle); border-radius:8px; margin-bottom:14px;">
+          <div>
+            <div style="font-weight:700; font-size:14px;" id="cp-cust-name">—</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+              Mã KH: <strong id="cp-cust-code">—</strong> • Lần đăng nhập gần nhất: <strong id="cp-last-login">Chưa đăng nhập</strong>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div id="cp-status-badge"></div>
+            <div style="font-size:11px; color:var(--text-dim); margin-top:3px;" id="cp-sessions-count">0 phiên đang hoạt động</div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Số Điện Thoại Đăng Nhập (Khách dùng SĐT hoặc Mã KH để vào /portal)</label>
+          <input type="text" id="cp-phone" class="form-control" placeholder="VD: 0901234567">
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Cấp / Đổi Mật Khẩu (Mã PIN ≥ 4 ký tự)</label>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="cp-new-pin" class="form-control" autocomplete="off" placeholder="Nhập PIN mới (để trống nếu chỉ đổi SĐT)">
+            <button type="button" class="btn btn-secondary btn-sm" style="white-space:nowrap;" onclick="App.generateRandomPortalPin()">🎲 Tạo PIN 6 số</button>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">
+            Mật khẩu được mã hóa một chiều (scrypt). Nếu khách quên PIN, chỉ cần nhập PIN mới hoặc bấm <strong>Tạo PIN 6 số</strong> để cấp lại.
+          </div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="App.copyCustomerPortalCredentials()">📋 Sao Chép Thông Tin Gửi Khách</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="cp-btn-toggle-lock" onclick="App.toggleCustomerPortalLock()">🔒 Khóa Tài Khoản</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="App.revokeCustomerPortalSessions()">🚪 Đăng Xuất Mọi Thiết Bị</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="App.clearCustomerPortalPin()">🗑️ Gỡ PIN Portal</button>
+        </div>
+
+        <div id="cp-feedback" style="margin-top:10px; font-size:12.5px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Đóng</button>
+        <button type="button" class="btn btn-primary" onclick="App.saveCustomerPortalAccount()">💾 Lưu Thông Tin Đăng Nhập</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: TẠO / CHỈNH SỬA BẢNG KÊ ==================== -->
+  <div class="modal-overlay" id="modal-statement">
+    <div class="modal-dialog" style="max-width: 920px;">
+      <div class="modal-header">
+        <h3 id="modal-st-title">📋 Tạo Bảng Kê Mới</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body" style="max-height: 75vh; overflow-y: auto;">
+        <input type="hidden" id="st-id">
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Khách Hàng *</label>
+            <select id="st-cust" class="form-control" onchange="Reports.loadStatementCandidates()"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Mã Bảng Kê (để trống để tự sinh)</label>
+            <input type="text" id="st-code" class="form-control" placeholder="VD: BK2611_001">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="flex:2;">
+            <label class="form-label">Tiêu Đề Bảng Kê *</label>
+            <input type="text" id="st-title" class="form-control" value="BẢNG KÊ CHI TIẾT ĐƠN HÀNG &amp; CÔNG NỢ">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Chế Độ In / Xuất</label>
+            <select id="st-item-detail" class="form-control">
+              <option value="0">Theo từng đơn hàng (Tóm tắt)</option>
+              <option value="1">Chi tiết từng món hàng (SL, Đơn giá)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Trạng Thái</label>
+            <select id="st-status" class="form-control">
+              <option value="DRAFT">📝 Nháp / Mới tạo</option>
+              <option value="SENT">📤 Đã gửi khách</option>
+              <option value="CONFIRMED">✅ Khách xác nhận</option>
+              <option value="PAID">💰 Đã thanh toán</option>
+              <option value="CANCELLED">❌ Đã hủy</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; padding:10px 12px; background:rgba(56,189,248,0.06); border:1px solid var(--border-subtle); border-radius:8px; margin-bottom:12px;">
+          <div>
+            <label class="form-label" style="font-size:11.5px;">Lọc đơn từ ngày</label>
+            <input type="date" id="st-from" class="form-control form-control-sm" onchange="Reports.loadStatementCandidates()">
+          </div>
+          <div>
+            <label class="form-label" style="font-size:11.5px;">Đến ngày</label>
+            <input type="date" id="st-to" class="form-control form-control-sm" onchange="Reports.loadStatementCandidates()">
+          </div>
+          <label style="font-size:12px; display:flex; align-items:center; gap:6px; padding-bottom:6px; cursor:pointer;">
+            <input type="checkbox" id="st-include-paid" onchange="Reports.loadStatementCandidates()"> Gồm cả đơn đã thanh toán
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm" style="margin-bottom:2px;" onclick="Reports.loadStatementCandidates()">🔄 Tải Đơn Hàng</button>
+        </div>
+
+        <div class="table-responsive" style="max-height:290px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:8px;">
+          <table class="data-table" id="st-orders-table" style="margin-bottom:0;">
+            <thead>
+              <tr>
+                <th style="width:34px; text-align:center;"><input type="checkbox" id="st-check-all" onchange="Reports.toggleAllStatementOrders(this.checked)"></th>
+                <th>Mã Đơn</th>
+                <th>Ngày</th>
+                <th>Người Đặt</th>
+                <th>Nội Dung</th>
+                <th style="text-align:right;">Tổng Tiền</th>
+                <th style="text-align:right;">Còn Nợ</th>
+              </tr>
+            </thead>
+            <tbody id="st-orders-tbody">
+              <tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:16px;">Chọn khách hàng để tải danh sách đơn hàng...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="st-selection-summary" style="display:flex; flex-wrap:wrap; gap:16px; margin-top:10px; padding:10px 12px; background:rgba(15,23,42,0.5); border-radius:8px; font-size:13px; font-weight:600;">
+          <span>Đã chọn: <strong style="color:var(--primary-light);">0 đơn</strong></span>
+          <span>Tổng tiền: <strong>0 đ</strong></span>
+          <span>Đã TT: <strong style="color:var(--accent-green);">0 đ</strong></span>
+          <span>Còn lại: <strong style="color:var(--accent-rose);">0 đ</strong></span>
+        </div>
+
+        <div class="form-group" style="margin-top:12px;">
+          <label class="form-label">Ghi Chú Bảng Kê (Hiển thị cuối bảng kê khi in)</label>
+          <textarea id="st-notes" class="form-control" rows="2" placeholder="VD: Đề nghị Quý công ty đối chiếu và thanh toán trước ngày..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-secondary" onclick="Reports.saveStatement(false)">💾 Lưu Bảng Kê</button>
+        <button type="button" class="btn btn-primary" onclick="Reports.saveStatement(true)">🖨️ Lưu &amp; In Bảng Kê</button>
       </div>
     </div>
   </div>

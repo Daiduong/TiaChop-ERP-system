@@ -57,6 +57,7 @@ window.Admin = {
     if (sub === 'telegram') this.loadTelegramConfig();
     if (sub === 'ai') this.loadAIConfig();
     if (sub === 'channels') this.loadCSKHChannel();
+    if (sub === 'tiers') this.loadTiersConfig();
   },
 
   async api(url, method = 'GET', body) {
@@ -1409,6 +1410,121 @@ window.Admin = {
     } catch (err) {
       if (out) out.innerHTML = `<span style="color:#dc2626;">❌ Lỗi kiểm tra: ${this.esc(err.message)}</span>`;
     }
+  },
+
+  // ================= PHÂN HẠNG KHÁCH HÀNG & WEB-TO-PRINT =================
+  tiersConfig: [],
+  tierSystemEnabled: true,
+
+  updateTierToggleUI(enabled) {
+    this.tierSystemEnabled = !!enabled;
+    const chk = document.getElementById('admin-tier-enabled');
+    if (chk) chk.checked = this.tierSystemEnabled;
+    const badge = document.getElementById('admin-tier-enabled-badge');
+    if (badge) {
+      badge.className = this.tierSystemEnabled ? 'badge badge-paid' : 'badge badge-unpaid';
+      badge.textContent = this.tierSystemEnabled ? '✅ Đang hiển thị' : '🙈 Đã ẩn (Chưa sử dụng)';
+    }
+    const tbl = document.getElementById('admin-tiers-table');
+    if (tbl) tbl.style.opacity = this.tierSystemEnabled ? '1' : '0.55';
+  },
+
+  async toggleTierSystem(enabled) {
+    const st = document.getElementById('admin-tiers-status');
+    this.updateTierToggleUI(enabled);
+    try {
+      if (st) st.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang cập nhật trạng thái hiển thị...</span>';
+      await this.api('/tiers', 'PUT', { enabled: !!enabled });
+      if (st) {
+        st.innerHTML = enabled
+          ? '<span style="color:var(--accent-green); font-weight:600;">✅ Đã BẬT hiển thị Chính sách phân hạng trên Cổng Đặt In (/portal) và Quản lý Khách hàng.</span>'
+          : '<span style="color:var(--accent-amber); font-weight:600;">🙈 Đã ẨN Chính sách phân hạng trên Cổng Đặt In (/portal) và Quản lý Khách hàng. Bạn có thể bật lại bất cứ lúc nào.</span>';
+      }
+      if (window.App && App.loadCustomers) App.loadCustomers();
+    } catch (err) {
+      this.updateTierToggleUI(!enabled);
+      if (st) st.innerHTML = `<span style="color:var(--accent-rose); font-weight:600;">❌ Lỗi cập nhật: ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  async loadTiersConfig() {
+    const urlEl = document.getElementById('admin-portal-url');
+    if (urlEl) urlEl.textContent = `${window.location.origin}/portal`;
+    const tbody = document.getElementById('admin-tiers-tbody');
+    const st = document.getElementById('admin-tiers-status');
+    if (st) st.textContent = '';
+    try {
+      const data = await this.api('/tiers');
+      this.tiersConfig = data.tiers || [];
+      this.updateTierToggleUI(data.enabled !== false);
+      if (!tbody) return;
+      tbody.innerHTML = this.tiersConfig.map((t, idx) => `
+        <tr data-tier-code="${this.esc(t.code)}">
+          <td>
+            <span class="badge" style="background:${t.color}22; color:${t.color}; border:1px solid ${t.color}55; font-size:12.5px; padding:5px 10px;">
+              ${this.esc(t.icon)} ${this.esc(t.name)}
+            </span>
+            <div style="font-size:11px; color:var(--text-dim); margin-top:3px;">${this.esc(t.code)}</div>
+          </td>
+          <td>
+            <input type="number" class="form-control form-control-sm tier-min-rev" data-idx="${idx}"
+              value="${Number(t.min_monthly_revenue) || 0}" min="0" step="500000"
+              ${t.code === 'STANDARD' ? 'readonly style="opacity:0.7;"' : ''}>
+          </td>
+          <td>
+            <input type="number" class="form-control form-control-sm tier-discount" data-idx="${idx}"
+              value="${Number(t.discount_pct) || 0}" min="0" max="50" step="0.5">
+          </td>
+          <td>
+            <input type="text" class="form-control form-control-sm tier-priority" data-idx="${idx}"
+              value="${this.esc(t.priority_label || '')}" placeholder="VD: Ưu tiên cao">
+          </td>
+          <td>
+            <input type="text" class="form-control form-control-sm tier-rush" data-idx="${idx}"
+              value="${this.esc(t.rush_slot || '')}" placeholder="VD: Khung giờ in gấp 2h - 4h">
+          </td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="5" style="color:var(--accent-rose); text-align:center;">❌ Lỗi tải cấu hình hạng: ${this.esc(err.message)}</td></tr>`;
+    }
+  },
+
+  async saveTiersConfig() {
+    const st = document.getElementById('admin-tiers-status');
+    const rows = Array.from(document.querySelectorAll('#admin-tiers-tbody tr[data-tier-code]'));
+    if (!rows.length) return;
+    const tiers = rows.map((tr, i) => {
+      const base = this.tiersConfig[i] || {};
+      return {
+        ...base,
+        code: tr.dataset.tierCode,
+        min_monthly_revenue: Math.max(0, Number(tr.querySelector('.tier-min-rev')?.value) || 0),
+        discount_pct: Math.min(50, Math.max(0, Number(tr.querySelector('.tier-discount')?.value) || 0)),
+        priority_label: (tr.querySelector('.tier-priority')?.value || '').trim(),
+        rush_slot: (tr.querySelector('.tier-rush')?.value || '').trim()
+      };
+    });
+    try {
+      if (st) st.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang lưu chính sách phân hạng...</span>';
+      const enabled = document.getElementById('admin-tier-enabled')?.checked !== false;
+      const data = await this.api('/tiers', 'PUT', { tiers, enabled });
+      this.tiersConfig = data.tiers || tiers;
+      this.updateTierToggleUI(data.enabled !== false);
+      if (st) st.innerHTML = '<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu chính sách phân hạng thành công! Các đơn Web-to-Print và danh sách Khách hàng sẽ tự động áp dụng ngay.</span>';
+      if (window.App && App.loadCustomers) App.loadCustomers();
+    } catch (err) {
+      if (st) st.innerHTML = `<span style="color:var(--accent-rose); font-weight:600;">❌ Lỗi lưu: ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  copyPortalUrl() {
+    const url = `${window.location.origin}/portal`;
+    navigator.clipboard?.writeText(url).then(() => {
+      alert(`✅ Đã sao chép link Cổng Đặt In:\n${url}`);
+    }).catch(() => {
+      prompt('Sao chép link Cổng Đặt In:', url);
+    });
   }
 };
 

@@ -25,6 +25,14 @@ const excelRoutes = require('./excel');
 const cskhRoutes = require('./cskh');
 const debtReminder = require('./debt_reminder');
 const aiAssistant = require('./ai_assistant');
+const tiers = require('./tiers');
+const portal = require('./portal');
+
+// Cổng Web-to-Print cho khách hàng (sử dụng cookie phiên riêng tc_portal_session)
+app.use('/api/portal', portal.router);
+app.get(['/portal', '/portal/'], (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'portal.html'));
+});
 
 // Chỉ webhook của Meta là công khai (có xác thực verify token + chữ ký). Mọi API CSKH khác bắt buộc đăng nhập.
 app.use('/api/cskh/webhook', cskhRoutes.webhook);
@@ -34,6 +42,7 @@ app.use('/api/auth', auth.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), adminRoutes);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), debtReminder.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), aiAssistant.router);
+app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), tiers.router);
 app.use('/api/admin/backup', auth.requireAuth, auth.requireRole('ADMIN'), backupRoutes);
 app.use('/api/excel', auth.requireAuth, excelRoutes);
 app.use('/api/finance', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT'));
