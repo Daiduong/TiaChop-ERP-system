@@ -38,6 +38,7 @@ window.Reports = {
     if (f) p.set('from', f);
     if (t) p.set('to', t);
     p.set('include_paid', document.getElementById('rp-include-paid').checked ? '1' : '0');
+    p.set('item_detail', document.getElementById('rp-item-detail')?.checked ? '1' : '0');
     return p;
   },
 
@@ -59,15 +60,19 @@ window.Reports = {
     if (d.error) { box.innerHTML = `<p style="color:var(--accent-rose)">${this.esc(d.error)}</p>`; return; }
     const cols = d.tpl.columns;
     const fmt = (c, r) => c === 'date' ? new Date(String(r.date).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
-      : d.columnDefs[c].money ? this.money(r[c]) : this.esc(r[c]);
+      : d.columnDefs[c].money ? this.money(r[c]) : (c === 'quantity' ? this.money(r[c]) : this.esc(r[c]));
+    const countLabel = d.item_detail ? `${d.rows.length} món hàng (${d.order_count || 0} đơn)` : `${d.rows.length} đơn`;
     box.innerHTML = `
-      <div style="font-size:12px;margin-bottom:6px;color:var(--text-muted)">Template: <strong>${d.custom ? 'Riêng của khách hàng' : 'Mặc định'}</strong> • ${d.rows.length} đơn</div>
+      <div style="font-size:12px;margin-bottom:6px;color:var(--text-muted)">Template: <strong>${d.custom ? 'Riêng của khách hàng' : 'Mặc định'}</strong> • ${countLabel}</div>
       <div class="table-responsive"><table class="data-table">
-        <thead><tr>${cols.map(c => `<th>${d.columnDefs[c].label}</th>`).join('')}</tr></thead>
-        <tbody>${d.rows.map(r => `<tr>${cols.map(c => `<td>${fmt(c, r)}</td>`).join('')}</tr>`).join('') ||
+        <thead><tr>${cols.map(c => `<th style="text-align:${d.columnDefs[c].align || 'left'}">${d.columnDefs[c].label}</th>`).join('')}</tr></thead>
+        <tbody>${d.rows.map(r => `<tr>${cols.map(c => `<td style="text-align:${d.columnDefs[c].align || 'left'}">${fmt(c, r)}</td>`).join('')}</tr>`).join('') ||
           `<tr><td colspan="${cols.length}" style="text-align:center;color:var(--text-dim)">Không có công nợ</td></tr>`}</tbody>
       </table></div>
-      <div style="margin-top:8px;font-weight:700">Tổng còn nợ: <span style="color:var(--accent-rose)">${this.money(d.totals.remaining)} đ</span></div>`;
+      <div style="margin-top:8px;font-weight:700;display:flex;gap:16px;flex-wrap:wrap;">
+        ${d.item_detail ? `<span>Tổng tiền hàng: ${this.money(d.totals.items_total)} đ</span><span>VAT: ${this.money(d.totals.vat)} đ</span><span>Đã thanh toán: <span style="color:var(--accent-green)">${this.money(d.totals.paid)} đ</span></span>` : ''}
+        <span>Tổng còn nợ: <span style="color:var(--accent-rose)">${this.money(d.totals.remaining)} đ</span></span>
+      </div>`;
   },
 
   // ---------- Template ----------

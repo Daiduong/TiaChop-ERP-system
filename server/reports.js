@@ -23,6 +23,7 @@ const COLUMN_DEFS = {
   stt:        { label: 'STT', align: 'center' },
   code:       { label: 'Mã đơn', align: 'left' },
   date:       { label: 'Ngày đặt', align: 'center' },
+  orderer:    { label: 'Người đặt', align: 'left' },
   description:{ label: 'Nội dung', align: 'left' },
   total:      { label: 'Tổng tiền', align: 'right', money: true },
   vat:        { label: 'Trong đó VAT', align: 'right', money: true },
@@ -31,10 +32,24 @@ const COLUMN_DEFS = {
   vat_invoice:{ label: 'Số HĐ VAT', align: 'center' },
 };
 
+const ITEM_COLUMN_DEFS = {
+  stt:         { label: 'STT', align: 'center' },
+  code:        { label: 'Mã đơn', align: 'left' },
+  date:        { label: 'Ngày đặt', align: 'center' },
+  orderer:     { label: 'Người đặt', align: 'left' },
+  item_name:   { label: 'Tên hàng / Quy cách', align: 'left' },
+  unit:        { label: 'ĐVT', align: 'center' },
+  quantity:    { label: 'SL', align: 'right', number: true },
+  unit_price:  { label: 'Đơn giá', align: 'right', money: true },
+  item_total:  { label: 'Thành tiền', align: 'right', money: true },
+  vat_invoice: { label: 'Số HĐ VAT', align: 'center' },
+};
+const ITEM_COLUMNS = ['stt', 'code', 'date', 'orderer', 'item_name', 'unit', 'quantity', 'unit_price', 'item_total', 'vat_invoice'];
+
 const DEFAULT_TEMPLATE = {
   title: 'BẢNG ĐỐI CHIẾU CÔNG NỢ',
   note: '',
-  columns: ['stt', 'code', 'date', 'description', 'total', 'paid', 'remaining', 'vat_invoice'],
+  columns: ['stt', 'code', 'date', 'orderer', 'description', 'total', 'paid', 'remaining', 'vat_invoice'],
   include_paid: false,
   show_signature: true,
   signature_left: 'Đại diện khách hàng',
@@ -83,23 +98,77 @@ router.delete('/template/:customerId', (req, res) => {
 });
 
 // ---------- Dữ liệu công nợ ----------
-function loadDebt(customerId, from, to, includePaid) {
+function loadDebt(customerId, from, to, includePaid, itemDetail = false) {
   const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
   if (!customer) return null;
-  let sql = `SELECT * FROM orders WHERE customer_id = ? AND type = 'ORDER' AND status != 'CANCELLED'`;
+  let sql = `SELECT o.*, ct.name AS contact_name, ct.phone AS contact_phone
+    FROM orders o
+    LEFT JOIN customer_contacts ct ON o.contact_id = ct.id
+    WHERE o.customer_id = ? AND o.type = 'ORDER' AND o.status != 'CANCELLED'`;
   const params = [customerId];
-  if (!includePaid) sql += " AND payment_status != 'PAID'";
-  if (from) { sql += ' AND date(created_at) >= date(?)'; params.push(from); }
-  if (to) { sql += ' AND date(created_at) <= date(?)'; params.push(to); }
-  sql += ' ORDER BY created_at ASC';
+  if (!includePaid) sql += " AND o.payment_status != 'PAID'";
+  if (from) { sql += ' AND date(o.created_at) >= date(?)'; params.push(from); }
+  if (to) { sql += ' AND date(o.created_at) <= date(?)'; params.push(to); }
+  sql += ' ORDER BY o.created_at ASC';
   const orders = db.prepare(sql).all(...params);
-  const itemStmt = db.prepare('SELECT item_name, quantity, unit FROM order_items WHERE order_id = ?');
+  const itemStmt = db.prepare('SELECT item_name, size, specs, quantity, unit, unit_price, total_price FROM order_items WHERE order_id = ?');
+
+  const formatOrderer = o => {
+    const n = o.contact_name || o.recipient_name || '';
+    const p = o.contact_phone || o.recipient_phone || '';
+    return n ? (p ? `${n} (${p})` : n) : '—';
+  };
+
+  if (itemDetail) {
+    const rows = [];
+    let stt = 0;
+    const totals = { total: 0, vat: 0, paid: 0, remaining: 0, items_total: 0 };
+    for (const o of orders) {
+      const items = itemStmt.all(o.id);
+      const oTotal = o.total_selling || 0;
+      const oRemaining = o.remaining_amount || 0;
+      totals.total += oTotal;
+      totals.vat += o.vat_amount || 0;
+      totals.paid += Math.max(0, oTotal - oRemaining);
+      totals.remaining += oRemaining;
+
+      const orderer = formatOrderer(o);
+      const vatInv = o.vat_rate > 0 ? (o.vat_invoice_no || 'Chưa xuất') : '—';
+      if (items.length === 0) {
+        rows.push({
+          stt: ++stt, id: o.id, code: o.code, date: o.created_at, orderer,
+          item_name: o.notes || 'Đơn hàng in ấn', unit: 'đơn', quantity: 1,
+          unit_price: oTotal, item_total: oTotal, vat_invoice: vatInv
+        });
+        totals.items_total += oTotal;
+      } else {
+        for (const it of items) {
+          const detailParts = [it.item_name];
+          if (it.size && !String(it.item_name || '').includes(it.size)) detailParts.push(it.size);
+          if (it.specs) detailParts.push(it.specs);
+          const lineTotal = Number(it.total_price) || 0;
+          totals.items_total += lineTotal;
+          rows.push({
+            stt: ++stt, id: o.id, code: o.code, date: o.created_at, orderer,
+            item_name: detailParts.join(' — '),
+            unit: it.unit || 'cái',
+            quantity: Number(it.quantity) || 0,
+            unit_price: Number(it.unit_price) || 0,
+            item_total: lineTotal,
+            vat_invoice: vatInv
+          });
+        }
+      }
+    }
+    return { customer, rows, totals, order_count: orders.length, item_detail: true };
+  }
+
   const rows = orders.map((o, i) => {
     const items = itemStmt.all(o.id);
     const total = o.total_selling || 0;
     const remaining = o.remaining_amount || 0;
     return {
-      stt: i + 1, id: o.id, code: o.code, date: o.created_at,
+      stt: i + 1, id: o.id, code: o.code, date: o.created_at, orderer: formatOrderer(o),
       description: items.map(it => `${it.item_name} (${it.quantity} ${it.unit || ''})`.replace(' )', ')')).join('; '),
       total, vat: o.vat_amount || 0, paid: Math.max(0, total - remaining), remaining,
       vat_invoice: o.vat_rate > 0 ? (o.vat_invoice_no || 'Chưa xuất') : '—',
@@ -108,7 +177,7 @@ function loadDebt(customerId, from, to, includePaid) {
   const totals = rows.reduce((a, r) => ({
     total: a.total + r.total, vat: a.vat + r.vat, paid: a.paid + r.paid, remaining: a.remaining + r.remaining,
   }), { total: 0, vat: 0, paid: 0, remaining: 0 });
-  return { customer, rows, totals };
+  return { customer, rows, totals, order_count: orders.length, item_detail: false };
 }
 
 // ---------- Render helpers ----------
@@ -135,16 +204,17 @@ function companyHeader(S) {
 
 function tableHtml(data, tpl, S) {
   const C = S.primary_color || '#0284c7';
-  const cols = tpl.columns;
-  const head = cols.map(c => `<th style="text-align:${COLUMN_DEFS[c].align}">${COLUMN_DEFS[c].label}</th>`).join('');
+  const defs = data.item_detail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
+  const cols = data.item_detail ? ITEM_COLUMNS : tpl.columns;
+  const head = cols.map(c => `<th style="text-align:${defs[c].align}">${defs[c].label}</th>`).join('');
   const body = data.rows.map(r => '<tr>' + cols.map(c => {
-    const v = c === 'date' ? fmtDate(r.date) : COLUMN_DEFS[c].money ? money(r[c]) : esc(r[c]);
-    return `<td style="text-align:${COLUMN_DEFS[c].align}">${v}</td>`;
+    const v = c === 'date' ? fmtDate(r.date) : (defs[c].money || defs[c].number) ? money(r[c]) : esc(r[c]);
+    return `<td style="text-align:${defs[c].align}">${v}</td>`;
   }).join('') + '</tr>').join('');
-  const sumCols = ['total', 'vat', 'paid', 'remaining'];
+  const sumCols = data.item_detail ? ['item_total'] : ['total', 'vat', 'paid', 'remaining'];
   const first = cols.findIndex(c => sumCols.includes(c));
   const foot = first < 0 ? '' : `<tr style="font-weight:700;background:#f1f5f9"><td colspan="${first}" style="text-align:right">TỔNG CỘNG</td>` +
-    cols.slice(first).map(c => `<td style="text-align:right">${sumCols.includes(c) ? money(data.totals[c]) : ''}</td>`).join('') + '</tr>';
+    cols.slice(first).map(c => `<td style="text-align:right">${sumCols.includes(c) ? money(c === 'item_total' ? data.totals.items_total : data.totals[c]) : ''}</td>`).join('') + '</tr>';
   return `<table class="tb"><thead><tr style="background:${C};color:#fff">${head}</tr></thead><tbody>${body}${foot}</tbody></table>`;
 }
 
@@ -183,16 +253,25 @@ function parseQuery(req) {
   const { customer_id, from, to } = req.query;
   const { tpl, custom } = getTemplate(customer_id);
   const includePaid = req.query.include_paid != null ? req.query.include_paid === '1' : !!tpl.include_paid;
-  return { customer_id, from, to, tpl, custom, includePaid };
+  const itemDetail = req.query.item_detail === '1';
+  return { customer_id, from, to, tpl, custom, includePaid, itemDetail };
 }
 
 function debtReportHtml(data, q, S) {
   const { tpl } = q;
-  return companyHeader(S) + `<h1>${esc(tpl.title)}</h1>
+  const summaryLines = data.item_detail ? `
+    <div style="margin-bottom:6px;font-size:10.5pt;">
+      <span>Tổng tiền hàng: <b>${money(data.totals.items_total)} đồng</b></span>
+      ${data.totals.vat > 0 ? ` • <span>Thuế VAT: <b>${money(data.totals.vat)} đồng</b></span>` : ''}
+      • <span>Tổng giá trị đơn: <b>${money(data.totals.total)} đồng</b></span>
+      ${data.totals.paid > 0 ? ` • <span>Đã thanh toán: <b>${money(data.totals.paid)} đồng</b></span>` : ''}
+    </div>` : '';
+  return companyHeader(S) + `<h1>${esc(tpl.title)}${data.item_detail ? ' (CHI TIẾT MÓN HÀNG)' : ''}</h1>
     <div style="text-align:center;font-size:10pt">${esc(periodText(q.from, q.to))}</div>
     ${customerBlock(data.customer)}
     ${tpl.note ? `<div style="margin:6px 0">${nl2br(tpl.note)}</div>` : ''}
     ${tableHtml(data, tpl, S)}
+    ${summaryLines}
     <div><b>Tổng công nợ còn phải thanh toán: ${money(data.totals.remaining)} đồng</b><br><i>Bằng chữ: ${moneyToWords(data.totals.remaining)}</i></div>
     ${tpl.bank_info ? `<div style="margin-top:8px"><b>Thông tin thanh toán:</b><br>${nl2br(tpl.bank_info)}</div>` : ''}
     ${tpl.footer_note ? `<div style="margin-top:8px;font-size:10pt">${nl2br(tpl.footer_note)}</div>` : ''}
@@ -203,17 +282,21 @@ function debtReportHtml(data, q, S) {
 router.get('/debt', async (req, res) => {
   const q = parseQuery(req);
   if (!q.customer_id) return res.status(400).json({ error: 'Thiếu customer_id' });
-  const data = loadDebt(q.customer_id, q.from, q.to, q.includePaid);
+  const data = loadDebt(q.customer_id, q.from, q.to, q.includePaid, q.itemDetail);
   if (!data) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
   const S = getSettings();
   const fmt = req.query.format || 'json';
-  if (fmt === 'json') return res.json({ ...data, tpl: q.tpl, custom: q.custom, columnDefs: COLUMN_DEFS });
+  if (fmt === 'json') {
+    const outTpl = q.itemDetail ? { ...q.tpl, columns: ITEM_COLUMNS } : q.tpl;
+    const outDefs = q.itemDetail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
+    return res.json({ ...data, tpl: outTpl, custom: q.custom, columnDefs: outDefs });
+  }
   if (fmt === 'xlsx' || fmt === 'xls') {
     try {
       const buf = await buildXlsx(data, q, S);
       const safe = (data.customer.code || data.customer.name).replace(/[^\w-]+/g, '_');
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-      res.setHeader('Content-Disposition', `attachment; filename="CongNo_${safe}_${new Date().toISOString().slice(0, 10)}.xlsx"`);
+      res.setHeader('Content-Disposition', `attachment; filename="CongNo_${q.itemDetail ? 'ChiTiet_' : ''}${safe}_${new Date().toISOString().slice(0, 10)}.xlsx"`);
       return res.send(Buffer.from(buf));
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -225,12 +308,13 @@ router.get('/debt', async (req, res) => {
 async function buildXlsx(data, q, S) {
   const ExcelJS = require('exceljs');
   const { tpl } = q;
-  const cols = tpl.columns;
+  const defs = data.item_detail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
+  const cols = data.item_detail ? ITEM_COLUMNS : tpl.columns;
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Công nợ');
+  const ws = wb.addWorksheet(data.item_detail ? 'Công nợ chi tiết' : 'Công nợ');
   const n = cols.length;
   const C = (S.primary_color || '#0284c7').replace('#', '').toUpperCase().padStart(6, '0');
-  const widths = { stt: 6, code: 18, date: 12, description: 45, total: 16, vat: 16, paid: 16, remaining: 16, vat_invoice: 14 };
+  const widths = { stt: 6, code: 18, date: 12, orderer: 22, description: 45, item_name: 40, unit: 10, quantity: 10, unit_price: 14, item_total: 16, total: 16, vat: 16, paid: 16, remaining: 16, vat_invoice: 14 };
   ws.columns = cols.map(c => ({ width: widths[c] || 14 }));
   const merged = (text, font, height) => {
     const r = ws.addRow([text]);
@@ -254,7 +338,7 @@ async function buildXlsx(data, q, S) {
   ws.addRow([]);
 
   const border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
-  const head = ws.addRow(cols.map(k => COLUMN_DEFS[k].label));
+  const head = ws.addRow(cols.map(k => defs[k].label));
   head.eachCell(cell => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + C } };
@@ -263,18 +347,18 @@ async function buildXlsx(data, q, S) {
   });
   const fmtMoney = '#,##0';
   data.rows.forEach(r => {
-    const row = ws.addRow(cols.map(k => k === 'date' ? fmtDate(r.date) : (COLUMN_DEFS[k].money ? Number(r[k]) : r[k])));
+    const row = ws.addRow(cols.map(k => k === 'date' ? fmtDate(r.date) : ((defs[k].money || defs[k].number) ? Number(r[k]) : r[k])));
     row.eachCell((cell, i) => {
-      const def = COLUMN_DEFS[cols[i - 1]];
+      const def = defs[cols[i - 1]];
       cell.border = border;
       cell.alignment = { horizontal: def.align, vertical: 'top', wrapText: true };
-      if (def.money) cell.numFmt = fmtMoney;
+      if (def.money || def.number) cell.numFmt = fmtMoney;
     });
   });
-  const sumCols = ['total', 'vat', 'paid', 'remaining'];
+  const sumCols = data.item_detail ? ['item_total'] : ['total', 'vat', 'paid', 'remaining'];
   const first = cols.findIndex(k => sumCols.includes(k));
   if (first >= 0) {
-    const row = ws.addRow(cols.map((k, i) => i === 0 ? 'TỔNG CỘNG' : (sumCols.includes(k) ? data.totals[k] : '')));
+    const row = ws.addRow(cols.map((k, i) => i === 0 ? 'TỔNG CỘNG' : (sumCols.includes(k) ? (k === 'item_total' ? data.totals.items_total : data.totals[k]) : '')));
     if (first > 0) ws.mergeCells(row.number, 1, row.number, first);
     row.eachCell((cell, i) => {
       cell.font = { bold: true };
@@ -285,6 +369,9 @@ async function buildXlsx(data, q, S) {
     });
   }
   ws.addRow([]);
+  if (data.item_detail) {
+    merged(`Tổng tiền hàng: ${money(data.totals.items_total)} đồng | Thuế VAT: ${money(data.totals.vat)} đồng | Tổng đơn: ${money(data.totals.total)} đồng | Đã thanh toán: ${money(data.totals.paid)} đồng`, {});
+  }
   merged(`Tổng công nợ còn phải thanh toán: ${money(data.totals.remaining)} đồng`, { bold: true });
   merged('Bằng chữ: ' + moneyToWords(data.totals.remaining), { italic: true });
   if (tpl.bank_info) merged('Thông tin thanh toán:\n' + tpl.bank_info, {}, Math.max(18, (tpl.bank_info.split('\n').length + 1) * 15));
@@ -311,7 +398,7 @@ router.get('/payment-request', (req, res) => {
   const { tpl } = q;
   const today = new Date();
   const due = new Date(today.getTime() + (Number(tpl.pr_deadline_days) || 0) * 86400000);
-  const prCols = ['stt', 'code', 'date', 'vat_invoice', 'remaining'];
+  const prCols = ['stt', 'code', 'date', 'orderer', 'vat_invoice', 'remaining'];
   const inner = companyHeader(S) + `
     <h1>GIẤY ĐỀ NGHỊ THANH TOÁN</h1>
     <div style="text-align:center;font-size:10pt">Ngày ${today.getDate()} tháng ${today.getMonth() + 1} năm ${today.getFullYear()}</div>
