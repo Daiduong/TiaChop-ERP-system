@@ -3599,7 +3599,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
       <div class="print-customer-box">
         <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-          <div><strong>Kính gửi:</strong> <span style="font-size:10pt; font-weight:700; color:#0f172a;">${order.customer_name}</span></div>
+          <div><strong>Khách hàng:</strong> <span style="font-size:10pt; font-weight:700; color:#0f172a;">${order.customer_name}</span></div>
           ${order.contact_name ? `<div><strong>Người liên hệ:</strong> ${order.contact_name}${order.contact_phone ? ' - <strong>' + order.contact_phone + '</strong>' : ''}</div>` : ''}
         </div>
         <div style="margin-top:3px;"><strong>Địa chỉ giao hàng:</strong> ${order.shipping_address || 'Theo thỏa thuận'}</div>
