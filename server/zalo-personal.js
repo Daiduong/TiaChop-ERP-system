@@ -1,0 +1,407 @@
+// server/zalo-personal.js - Kết nối Zalo Cá Nhân qua Quét Mã QR (zca-js) cho CSKH Đa Kênh
+const { Zalo, LoginQRCallbackEventType, ThreadType } = require('zca-js');
+const { db } = require('./db');
+
+const CHANNEL_ID = 'channel_zalo_personal';
+
+const state = {
+  status: 'DISCONNECTED', // DISCONNECTED | QR_READY | SCANNED | CONNECTING | CONNECTED | ERROR
+  qrImage: null,
+  scannedUser: null,
+  account: null,
+  lastError: null,
+  api: null,
+  abortQR: null,
+  userCache: new Map()
+};
+
+function ensureZaloChannel() {
+  const row = db.prepare('SELECT id FROM chat_channels WHERE id = ?').get(CHANNEL_ID);
+  if (!row) {
+    db.prepare(`
+      INSERT INTO chat_channels (id, platform, name, page_id, access_token, status, metadata)
+      VALUES (?, 'ZALO', 'Zalo Cá Nhân (CSKH)', '', '', 'INACTIVE', '{}')
+    `).run(CHANNEL_ID);
+  }
+}
+
+function generateId(prefix = 'zmsg') {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function saveCredentials(creds, accountInfo = null) {
+  ensureZaloChannel();
+  const meta = accountInfo ? JSON.stringify(accountInfo) : null;
+  db.prepare(`
+    UPDATE chat_channels
+    SET access_token = ?,
+        page_id = COALESCE(?, page_id),
+        name = COALESCE(?, name),
+        metadata = COALESCE(?, metadata),
+        status = 'ACTIVE',
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    JSON.stringify(creds),
+    accountInfo?.uid ? String(accountInfo.uid) : null,
+    accountInfo?.name ? `Zalo: ${accountInfo.name}` : null,
+    meta,
+    CHANNEL_ID
+  );
+}
+
+function clearCredentials() {
+  ensureZaloChannel();
+  db.prepare(`
+    UPDATE chat_channels
+    SET access_token = '', page_id = '', status = 'INACTIVE', metadata = '{}', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(CHANNEL_ID);
+}
+
+async function resolveZaloUser(api, uid, fallbackName = '') {
+  const key = String(uid || '');
+  if (!key) return { name: fallbackName || 'Khách Zalo', avatar: null };
+  const cached = state.userCache.get(key);
+  if (cached && (Date.now() - cached.ts) < 3600000) return cached;
+
+  let name = fallbackName || `Khách Zalo #${key.slice(-4)}`;
+  let avatar = null;
+  try {
+    const info = await api.getUserInfo(key);
+    const prof = info?.changed_profiles?.[key] || info?.unchanged_profiles?.[key] || Object.values(info?.changed_profiles || {})[0];
+    if (prof) {
+      if (prof.zaloName || prof.displayName) name = prof.zaloName || prof.displayName;
+      if (prof.avatar) avatar = prof.avatar;
+    }
+  } catch (e) { /* bỏ qua nếu không lấy được profile */ }
+
+  const entry = { name, avatar, ts: Date.now() };
+  state.userCache.set(key, entry);
+  return entry;
+}
+
+function extractMessagePayload(msg) {
+  const content = msg?.data?.content;
+  const msgType = String(msg?.data?.msgType || '');
+  const attachments = [];
+  let text = '';
+
+  // Phát hiện tin nhắn Mã hóa đầu cuối (E2EE) của Zalo (msgType chứa .ec hoặc chuỗi ciphertext base64 Signal)
+  const isE2EE = /\.ec\b|e2ee/i.test(msgType)
+    || (typeof content === 'string' && content.length >= 60 && !/\s/.test(content) && /^Az[A-Za-z0-9+/=_-]{50,}$/.test(content));
+
+  if (isE2EE) {
+    return {
+      text: '🔒 [Tin nhắn Zalo đang bật Mã hóa đầu cuối (E2EE) — vui lòng tắt Mã hóa đầu cuối cho cuộc trò chuyện này trên Zalo hoặc dùng tài khoản chưa bật E2EE để ERP đọc được nội dung]',
+      attachments: []
+    };
+  }
+
+  if (typeof content === 'string') {
+    text = content.trim();
+  } else if (content && typeof content === 'object') {
+    const href = content.href || content.hdUrl || content.normalUrl || '';
+    const thumb = content.thumb || '';
+    const title = content.title || '';
+    const desc = content.description || '';
+    if (href || thumb) {
+      const isImage = /photo|image|sticker/i.test(msgType) || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(href || thumb);
+      attachments.push({ type: isImage ? 'image' : 'file', url: href || thumb, name: title || '' });
+    }
+    text = [title, desc].filter(Boolean).join(' - ').trim();
+    if (!text) {
+      if (/photo|image/i.test(msgType)) text = '[Hình ảnh]';
+      else if (/sticker/i.test(msgType)) text = '[Nhãn dán]';
+      else if (/voice|audio/i.test(msgType)) text = '[Tin nhắn thoại]';
+      else if (/file|share/i.test(msgType)) text = '[Tệp đính kèm]';
+      else text = '[Tin nhắn Zalo]';
+    }
+  }
+  return { text, attachments };
+}
+
+function handleIncomingMessage(api, msg) {
+  try {
+    // Chỉ đồng bộ tin nhắn 1-1 cá nhân (User) để tránh rác từ các nhóm chat
+    if (msg.type !== ThreadType.User) return;
+
+    const threadId = String(msg.threadId || '');
+    if (!threadId) return;
+
+    const isSelf = !!msg.isSelf;
+    const rawMid = msg.data?.msgId || msg.data?.cliMsgId || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const mid = `zalo_${rawMid}`;
+    const { text, attachments } = extractMessagePayload(msg);
+    if (!text && !attachments.length) return;
+
+    const fallbackName = (!isSelf && msg.data?.dName) ? msg.data.dName : '';
+
+    // Chạy async resolve user profile rồi lưu SQLite
+    resolveZaloUser(api, threadId, fallbackName).then(profile => {
+      try {
+        const existing = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'ZALO' AND sender_id = ?").get(threadId);
+        let convId;
+        const preview = text || '[Tệp đính kèm]';
+
+        if (!existing) {
+          convId = generateId('conv');
+          db.prepare(`
+            INSERT INTO chat_conversations (id, channel_id, platform, sender_id, sender_name, sender_avatar, last_message, last_message_at, unread_count)
+            VALUES (?, ?, 'ZALO', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+          `).run(convId, CHANNEL_ID, threadId, profile.name, profile.avatar, preview, isSelf ? 0 : 1);
+        } else {
+          convId = existing.id;
+          db.prepare(`
+            UPDATE chat_conversations
+            SET sender_name = CASE WHEN sender_name LIKE 'Khách Zalo%' AND ? != '' THEN ? ELSE sender_name END,
+                sender_avatar = COALESCE(?, sender_avatar),
+                last_message = ?,
+                last_message_at = CURRENT_TIMESTAMP,
+                unread_count = unread_count + ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).run(profile.name, profile.name, profile.avatar, preview, isSelf ? 0 : 1, convId);
+        }
+
+        const msgId = generateId('zmsg');
+        const senderType = isSelf ? 'AGENT' : 'CUSTOMER';
+        const senderName = isSelf ? (state.account?.name || 'Zalo Tia Chớp') : profile.name;
+
+        db.prepare(`
+          INSERT OR IGNORE INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, status, mid)
+          VALUES (?, ?, ?, ?, ?, ?, 'SENT', ?)
+        `).run(msgId, convId, senderType, senderName, text, attachments.length ? JSON.stringify(attachments) : null, mid);
+      } catch (dbErr) {
+        console.warn('[Zalo CSKH save message]', dbErr.message);
+      }
+    }).catch(() => {});
+  } catch (err) {
+    console.warn('[Zalo CSKH message handler]', err.message);
+  }
+}
+
+async function attachApi(api, credsToSave = null) {
+  // Dừng listener cũ nếu có
+  try { state.api?.listener?.stop?.(); } catch (e) { /* ignore */ }
+
+  state.api = api;
+  state.qrImage = null;
+  state.scannedUser = null;
+  state.abortQR = null;
+  state.lastError = null;
+
+  let uid = '';
+  let name = 'Zalo Cá Nhân';
+  let avatar = null;
+  try {
+    uid = String(api.getOwnId ? api.getOwnId() : '');
+    const info = await api.fetchAccountInfo();
+    const prof = info?.profile || info;
+    if (prof) {
+      if (prof.zaloName || prof.displayName) name = prof.zaloName || prof.displayName;
+      if (prof.avatar) avatar = prof.avatar;
+      if (!uid && prof.userId) uid = String(prof.userId);
+    }
+  } catch (e) {
+    console.warn('[Zalo fetchAccountInfo]', e.message);
+  }
+
+  state.account = { uid, name, avatar };
+  state.status = 'CONNECTED';
+
+  if (credsToSave) {
+    saveCredentials(credsToSave, state.account);
+  } else {
+    // Cập nhật metadata tài khoản vào DB
+    ensureZaloChannel();
+    db.prepare("UPDATE chat_channels SET page_id = ?, name = ?, metadata = ?, status = 'ACTIVE', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(uid, `Zalo: ${name}`, JSON.stringify(state.account), CHANNEL_ID);
+  }
+
+  api.listener.on('message', msg => handleIncomingMessage(api, msg));
+  api.listener.on('closed', (code, reason) => {
+    console.warn(`[Zalo Listener] Đã đóng kết nối (${code}): ${reason || ''}`);
+    if (state.api === api && state.status === 'CONNECTED') {
+      state.status = 'DISCONNECTED';
+      state.lastError = 'Phiên Zalo bị ngắt kết nối. Vui lòng bấm Kết nối lại hoặc quét lại mã QR.';
+    }
+  });
+  api.listener.on('error', err => {
+    console.warn('[Zalo Listener Error]', err?.message || err);
+  });
+
+  api.listener.start();
+  console.log(`✅ [Zalo Cá Nhân] Đã kết nối thành công: ${name} (${uid})`);
+}
+
+async function startQRLogin() {
+  ensureZaloChannel();
+  // Hủy phiên QR cũ nếu đang chờ
+  try { state.abortQR?.(); } catch (e) { /* ignore */ }
+  try { state.api?.listener?.stop?.(); } catch (e) { /* ignore */ }
+
+  state.api = null;
+  state.account = null;
+  state.qrImage = null;
+  state.scannedUser = null;
+  state.lastError = null;
+  state.status = 'CONNECTING';
+
+  let latestCreds = null;
+  const zalo = new Zalo({ selfListen: true, checkUpdate: false, logging: false });
+
+  // Chạy loginQR bất đồng bộ, đợi tới khi có QRCodeGenerated đầu tiên rồi trả về UI ngay
+  return new Promise((resolve) => {
+    let resolved = false;
+    const finishEarly = () => {
+      if (!resolved) {
+        resolved = true;
+        resolve(getStatus());
+      }
+    };
+
+    const timer = setTimeout(() => {
+      if (!resolved) {
+        state.lastError = 'Không nhận được mã QR từ Zalo (kiểm tra kết nối mạng của server).';
+        state.status = 'ERROR';
+        finishEarly();
+      }
+    }, 15000);
+
+    zalo.loginQR({}, (event) => {
+      if (!event) return;
+      if (event.type === LoginQRCallbackEventType.QRCodeGenerated) {
+        const img = event.data?.image || '';
+        state.qrImage = img.startsWith('data:') ? img : `data:image/png;base64,${img}`;
+        state.status = 'QR_READY';
+        state.abortQR = event.actions?.abort || null;
+        clearTimeout(timer);
+        finishEarly();
+      } else if (event.type === LoginQRCallbackEventType.QRCodeScanned) {
+        state.status = 'SCANNED';
+        state.scannedUser = {
+          display_name: event.data?.display_name || 'Tài khoản Zalo',
+          avatar: event.data?.avatar || null
+        };
+      } else if (event.type === LoginQRCallbackEventType.QRCodeExpired) {
+        state.status = 'DISCONNECTED';
+        state.qrImage = null;
+        state.lastError = 'Mã QR đã hết hạn. Vui lòng bấm Tạo mã QR mới.';
+        clearTimeout(timer);
+        finishEarly();
+      } else if (event.type === LoginQRCallbackEventType.QRCodeDeclined) {
+        state.status = 'DISCONNECTED';
+        state.qrImage = null;
+        state.scannedUser = null;
+        state.lastError = 'Bạn đã từ chối xác nhận đăng nhập trên điện thoại.';
+        clearTimeout(timer);
+        finishEarly();
+      } else if (event.type === LoginQRCallbackEventType.GotLoginInfo) {
+        latestCreds = {
+          cookie: event.data?.cookie,
+          imei: event.data?.imei,
+          userAgent: event.data?.userAgent
+        };
+        state.status = 'CONNECTING';
+      }
+    }).then(async (api) => {
+      clearTimeout(timer);
+      await attachApi(api, latestCreds);
+      finishEarly();
+    }).catch((err) => {
+      clearTimeout(timer);
+      if (state.status !== 'DISCONNECTED') {
+        state.status = 'ERROR';
+        state.qrImage = null;
+        state.lastError = err?.message || 'Đăng nhập Zalo QR thất bại';
+      }
+      finishEarly();
+    });
+  });
+}
+
+async function reconnectSaved() {
+  ensureZaloChannel();
+  const row = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(CHANNEL_ID);
+  if (!row || !row.access_token) {
+    state.status = 'DISCONNECTED';
+    state.lastError = 'Chưa có phiên Zalo đã lưu. Vui lòng quét mã QR để đăng nhập.';
+    return getStatus();
+  }
+  let creds;
+  try {
+    creds = JSON.parse(row.access_token);
+  } catch {
+    state.status = 'DISCONNECTED';
+    state.lastError = 'Dữ liệu phiên Zalo không hợp lệ. Vui lòng quét lại mã QR.';
+    return getStatus();
+  }
+  try {
+    state.status = 'CONNECTING';
+    state.lastError = null;
+    const zalo = new Zalo({ selfListen: true, checkUpdate: false, logging: false });
+    const api = await zalo.login(creds);
+    await attachApi(api);
+    return getStatus();
+  } catch (err) {
+    state.status = 'ERROR';
+    state.lastError = 'Phiên Zalo cũ đã hết hạn (' + (err?.message || 'lỗi đăng nhập') + '). Vui lòng quét lại mã QR.';
+    return getStatus();
+  }
+}
+
+function initAutoReconnect() {
+  ensureZaloChannel();
+  const row = db.prepare("SELECT access_token, status FROM chat_channels WHERE id = ?").get(CHANNEL_ID);
+  if (row && row.status === 'ACTIVE' && row.access_token) {
+    console.log('🔄 [Zalo Cá Nhân] Đang tự động khôi phục phiên đã lưu...');
+    reconnectSaved().catch(() => {});
+  }
+}
+
+function disconnect() {
+  try { state.abortQR?.(); } catch (e) { /* ignore */ }
+  try { state.api?.listener?.stop?.(); } catch (e) { /* ignore */ }
+  state.api = null;
+  state.abortQR = null;
+  state.qrImage = null;
+  state.scannedUser = null;
+  state.account = null;
+  state.lastError = null;
+  state.status = 'DISCONNECTED';
+  clearCredentials();
+  return getStatus();
+}
+
+async function sendTextMessage(threadId, text) {
+  if (!state.api || state.status !== 'CONNECTED') {
+    throw new Error('Zalo cá nhân chưa được kết nối. Vui lòng vào Quản Trị → Kênh Kết Nối để quét mã QR.');
+  }
+  return state.api.sendMessage(String(text), String(threadId), ThreadType.User);
+}
+
+function getStatus() {
+  ensureZaloChannel();
+  const row = db.prepare('SELECT access_token, metadata, status FROM chat_channels WHERE id = ?').get(CHANNEL_ID);
+  return {
+    status: state.status,
+    connected: state.status === 'CONNECTED',
+    hasSavedSession: !!(row && row.access_token),
+    qrImage: state.qrImage,
+    scannedUser: state.scannedUser,
+    account: state.account,
+    lastError: state.lastError
+  };
+}
+
+module.exports = {
+  CHANNEL_ID,
+  initAutoReconnect,
+  startQRLogin,
+  reconnectSaved,
+  disconnect,
+  sendTextMessage,
+  getStatus
+};
+

@@ -3,6 +3,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { db } = require('./db');
 const { requireRole } = require('./auth');
+const zaloPersonal = require('./zalo-personal');
 
 const router = express.Router();   // API nội bộ - được mount SAU requireAuth
 const webhook = express.Router();  // Webhook công khai cho Meta - mount TRƯỚC requireAuth
@@ -354,6 +355,13 @@ router.post('/conversations/:id/reply', async (req, res) => {
           status = 'FAILED'; warning = 'Không kết nối được Facebook: ' + e.message;
         }
       }
+    } else if (conv.platform === 'ZALO') {
+      try {
+        await zaloPersonal.sendTextMessage(conv.sender_id, text);
+      } catch (e) {
+        status = 'FAILED';
+        warning = e.message || 'Không gửi được tin nhắn Zalo cá nhân';
+      }
     }
 
     db.transaction(() => {
@@ -619,6 +627,43 @@ router.post('/sync/facebook', async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+
+// =============================================================================
+// 5. KẾT NỐI ZALO CÁ NHÂN QUA QUÉT MÃ QR (CHỈ ADMIN)
+// =============================================================================
+router.get('/zalo/status', (req, res) => {
+  res.json(zaloPersonal.getStatus());
+});
+
+router.post('/zalo/qr-start', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const status = await zaloPersonal.startQRLogin();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/zalo/reconnect', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const status = await zaloPersonal.reconnectSaved();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/zalo/disconnect', requireRole('ADMIN'), (req, res) => {
+  try {
+    const status = zaloPersonal.disconnect();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Tự động khôi phục phiên Zalo đã lưu khi khởi động server
+setTimeout(() => zaloPersonal.initAutoReconnect(), 1500);
 
 module.exports = router;
 module.exports.webhook = webhook;

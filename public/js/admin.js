@@ -56,7 +56,10 @@ window.Admin = {
     if (sub === 'papers') this.loadPapers();
     if (sub === 'telegram') this.loadTelegramConfig();
     if (sub === 'ai') this.loadAIConfig();
-    if (sub === 'channels') this.loadCSKHChannel();
+    if (sub === 'channels') {
+      this.loadCSKHChannel();
+      this.loadZaloStatus();
+    }
     if (sub === 'tiers') this.loadTiersConfig();
   },
 
@@ -1409,6 +1412,151 @@ window.Admin = {
       }
     } catch (err) {
       if (out) out.innerHTML = `<span style="color:#dc2626;">❌ Lỗi kiểm tra: ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  // ================= KẾT NỐI ZALO CÁ NHÂN (QUÉT MÃ QR) =================
+  zaloPollTimer: null,
+
+  stopZaloPoll() {
+    if (this.zaloPollTimer) {
+      clearInterval(this.zaloPollTimer);
+      this.zaloPollTimer = null;
+    }
+  },
+
+  renderZaloStatus(data) {
+    const badge = document.getElementById('admin-zalo-status-badge');
+    const body = document.getElementById('admin-zalo-panel-body');
+    const btnQr = document.getElementById('btn-zalo-qr-start');
+    const btnRe = document.getElementById('btn-zalo-reconnect');
+    const btnDis = document.getElementById('btn-zalo-disconnect');
+    if (!badge || !body) return;
+
+    const st = data?.status || 'DISCONNECTED';
+    if (st === 'CONNECTED') {
+      this.stopZaloPoll();
+      badge.textContent = `✅ Đã kết nối: ${data.account?.name || 'Zalo'}`;
+      badge.style.background = 'rgba(34,197,94,0.18)';
+      badge.style.color = '#22c55e';
+      if (btnQr) btnQr.textContent = '🔄 Đổi Tài Khoản (QR mới)';
+      if (btnRe) btnRe.style.display = 'none';
+      if (btnDis) btnDis.style.display = '';
+      const av = data.account?.avatar
+        ? `<img src="${this.esc(data.account.avatar)}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid #22c55e;">`
+        : '<div style="width:48px; height:48px; border-radius:50%; background:rgba(34,197,94,0.2); display:flex; align-items:center; justify-content:center; font-size:22px;">💬</div>';
+      body.innerHTML = `
+        <div style="display:flex; align-items:center; gap:12px; padding:12px 16px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); border-radius:10px; width:100%;">
+          ${av}
+          <div>
+            <div style="font-weight:700; font-size:14px; color:#22c55e;">✅ Đang đồng bộ tin nhắn Zalo Cá Nhân theo thời gian thực</div>
+            <div style="font-size:12.5px; color:var(--text-main); margin-top:2px;">
+              Tài khoản: <strong>${this.esc(data.account?.name || 'Zalo Cá Nhân')}</strong>
+              ${data.account?.uid ? ` • UID: <code>${this.esc(data.account.uid)}</code>` : ''}
+            </div>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+              Tin nhắn khách nhắn vào Zalo sẽ tự động xuất hiện ở tab <strong>💬 CSKH &amp; AI → 💬 Zalo</strong>.
+            </div>
+          </div>
+        </div>`;
+    } else if (st === 'QR_READY' && data.qrImage) {
+      badge.textContent = '📱 Đang chờ quét mã QR...';
+      badge.style.background = 'rgba(56,189,248,0.18)';
+      badge.style.color = '#38bdf8';
+      if (btnRe) btnRe.style.display = 'none';
+      if (btnDis) btnDis.style.display = 'none';
+      body.innerHTML = `
+        <div style="display:flex; flex-wrap:wrap; gap:18px; align-items:center; padding:14px; background:rgba(15,23,42,0.55); border:1px solid var(--border-subtle); border-radius:10px;">
+          <div style="background:#fff; padding:10px; border-radius:10px; box-shadow:0 4px 16px rgba(0,0,0,0.25);">
+            <img src="${data.qrImage}" alt="Zalo QR" style="width:210px; height:210px; display:block;">
+          </div>
+          <div style="max-width:360px; font-size:13px; line-height:1.6;">
+            <div style="font-weight:700; color:#38bdf8; font-size:14px; margin-bottom:6px;">Quét mã QR bằng app Zalo trên điện thoại:</div>
+            1. Mở ứng dụng <strong>Zalo</strong> trên điện thoại.<br>
+            2. Bấm biểu tượng <strong>Quét mã QR</strong> ở góc trên bên phải.<br>
+            3. Hướng camera vào mã QR bên trái và bấm <strong>Đăng nhập</strong>.<br>
+            <div style="margin-top:8px; font-size:11.5px; color:var(--text-muted);">⏳ Trạng thái sẽ tự cập nhật ngay sau khi bạn xác nhận...</div>
+          </div>
+        </div>`;
+    } else if (st === 'SCANNED') {
+      badge.textContent = '📲 Đã quét QR — Chờ xác nhận';
+      badge.style.background = 'rgba(245,158,11,0.18)';
+      badge.style.color = '#fbbf24';
+      body.innerHTML = `
+        <div style="padding:12px 16px; background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.35); border-radius:10px; font-size:13px;">
+          📲 Đã quét mã QR bởi <strong>${this.esc(data.scannedUser?.display_name || 'tài khoản Zalo')}</strong>! Vui lòng bấm <strong>Xác nhận đăng nhập</strong> trên điện thoại...
+        </div>`;
+    } else if (st === 'CONNECTING') {
+      badge.textContent = '⏳ Đang kết nối Zalo...';
+      badge.style.background = 'rgba(56,189,248,0.18)';
+      badge.style.color = '#38bdf8';
+      body.innerHTML = '<div style="font-size:13px; color:var(--primary-light);">⏳ Đang khởi tạo kết nối với máy chủ Zalo...</div>';
+    } else {
+      this.stopZaloPoll();
+      badge.textContent = st === 'ERROR' ? '❌ Lỗi kết nối' : 'Chưa kết nối';
+      badge.style.background = st === 'ERROR' ? 'rgba(244,63,94,0.18)' : 'rgba(148,163,184,0.18)';
+      badge.style.color = st === 'ERROR' ? '#fb7185' : 'var(--text-muted)';
+      if (btnQr) btnQr.textContent = '📱 Tạo Mã QR Đăng Nhập';
+      if (btnRe) btnRe.style.display = data?.hasSavedSession ? '' : 'none';
+      if (btnDis) btnDis.style.display = data?.hasSavedSession ? '' : 'none';
+      body.innerHTML = `
+        <div style="font-size:12.5px; color:var(--text-muted);">
+          ${data?.lastError ? `<div style="color:#fb7185; font-weight:600; margin-bottom:6px;">❌ ${this.esc(data.lastError)}</div>` : ''}
+          Bấm <strong>📱 Tạo Mã QR Đăng Nhập</strong> rồi mở app Zalo trên điện thoại → Quét mã QR để kết nối.
+        </div>`;
+    }
+  },
+
+  async loadZaloStatus() {
+    try {
+      const res = await fetch('/api/cskh/zalo/status');
+      if (!res.ok) return;
+      const data = await res.json();
+      this.renderZaloStatus(data);
+      if (['QR_READY', 'SCANNED', 'CONNECTING'].includes(data.status) && !this.zaloPollTimer) {
+        this.zaloPollTimer = setInterval(() => this.loadZaloStatus(), 2000);
+      }
+    } catch (e) { console.error(e); }
+  },
+
+  async startZaloQR() {
+    const body = document.getElementById('admin-zalo-panel-body');
+    if (body) body.innerHTML = '<div style="font-size:13px; color:var(--primary-light);">⏳ Đang tạo mã QR đăng nhập Zalo...</div>';
+    try {
+      const res = await fetch('/api/cskh/zalo/qr-start', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không tạo được mã QR');
+      this.renderZaloStatus(data);
+      this.stopZaloPoll();
+      if (['QR_READY', 'SCANNED', 'CONNECTING'].includes(data.status)) {
+        this.zaloPollTimer = setInterval(() => this.loadZaloStatus(), 2000);
+      }
+    } catch (err) {
+      if (body) body.innerHTML = `<div style="color:#fb7185; font-weight:600;">❌ ${this.esc(err.message)}</div>`;
+    }
+  },
+
+  async reconnectZalo() {
+    const body = document.getElementById('admin-zalo-panel-body');
+    if (body) body.innerHTML = '<div style="font-size:13px; color:var(--primary-light);">⏳ Đang khôi phục phiên Zalo đã lưu...</div>';
+    try {
+      const res = await fetch('/api/cskh/zalo/reconnect', { method: 'POST' });
+      const data = await res.json();
+      this.renderZaloStatus(data);
+    } catch (err) {
+      if (body) body.innerHTML = `<div style="color:#fb7185;">❌ ${this.esc(err.message)}</div>`;
+    }
+  },
+
+  async disconnectZalo() {
+    if (!confirm('Ngắt kết nối và xóa phiên đăng nhập Zalo cá nhân hiện tại?')) return;
+    this.stopZaloPoll();
+    try {
+      const res = await fetch('/api/cskh/zalo/disconnect', { method: 'POST' });
+      const data = await res.json();
+      this.renderZaloStatus(data);
+    } catch (err) {
+      alert('Lỗi ngắt kết nối Zalo: ' + err.message);
     }
   },
 
