@@ -895,7 +895,10 @@ const App = {
       set('calc-pcs-per-unit', p.pcs || 1); set('calc-dig-paper', p.paper || 'C150');
       set('calc-dig-sides', p.sides || 2); set('calc-dig-lam', p.lam || 'NONE');
     } else if (this.state.pricingGroup === 'OFFSET') {
-      set('calc-off-gsm', p.gsm || 150); set('calc-off-paper', p.paperType || 'COUCHE');
+      const offPaper = p.paper || (p.paperType === 'FORT' ? `F${p.gsm || 80}` : (p.paperType === 'IVORY' ? `I${p.gsm || 300}` : `C${p.gsm || 150}`));
+      const offSel = document.getElementById('calc-off-paper');
+      if (offSel && [...offSel.options].some(o => o.value === offPaper)) offSel.value = offPaper;
+      set('calc-off-gsm', p.gsm || 150);
       set('calc-off-cf', p.cf ?? 4); set('calc-off-cb', p.cb ?? 4); set('calc-off-lam', p.lam || 'NONE');
       const wt = document.getElementById('calc-off-wt'); if (wt) wt.checked = false;
     } else if (this.state.pricingGroup === 'DOCUMENT_SPIRAL') {
@@ -938,7 +941,7 @@ const App = {
       paper: v('calc-dig-paper'), printSides: parseInt(v('calc-dig-sides')), lamination: v('calc-dig-lam')
     });
     if (g === 'OFFSET') Object.assign(input, {
-      sheetSize: v('calc-off-sheet'), paperType: v('calc-off-paper'), gsm: parseFloat(v('calc-off-gsm')),
+      sheetSize: v('calc-off-sheet'), paper: v('calc-off-paper'), paperType: v('calc-off-paper'), gsm: parseFloat(v('calc-off-gsm')),
       colorsFront: parseInt(v('calc-off-cf')), colorsBack: parseInt(v('calc-off-cb')),
       workAndTurn: document.getElementById('calc-off-wt').checked, lamination: v('calc-off-lam'),
       offsetProduct: preset && preset.table ? preset.table : null, offsetVariant: v('calc-off-variant')
@@ -978,7 +981,13 @@ const App = {
         che_do_in: v('calc-doc-back-print')
       };
     }
+    const calcCustId = document.getElementById('calc-customer-select')?.value || '';
+    if (calcCustId) input.customer_id = calcCustId;
     return input;
+  },
+
+  onCalcCustomerChange() {
+    this.triggerPricingCalculation();
   },
 
   async triggerPricingCalculation() {
@@ -996,6 +1005,13 @@ const App = {
       if (!res.ok) throw new Error(data.error || 'Lỗi tính giá');
       errBox.style.display = 'none';
       this.state.currentPricingCalc = data;
+
+      const plBadge = document.getElementById('calc-pricelist-badge');
+      if (plBadge && data.priceList) {
+        const isCustom = data.priceList.id && data.priceList.id !== 'DEFAULT';
+        plBadge.className = isCustom ? 'badge badge-partial' : 'badge badge-draft';
+        plBadge.textContent = isCustom ? `💲 ${data.priceList.name}` : '⭐ Mặc định';
+      }
 
       const isAdmin = (this.state.currentRole === 'ADMIN');
       const isSales = (this.state.currentRole === 'SALES');
@@ -3314,11 +3330,28 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
   // ==========================================
   // 5. CUSTOMERS (CRM)
   // ==========================================
+  async loadPriceListOptions() {
+    try {
+      const res = await fetch('/api/price-lists/options');
+      if (!res.ok) return;
+      const lists = await res.json();
+      this.state.priceLists = lists;
+      const sel = document.getElementById('cust-price-list-id');
+      if (sel) {
+        const cur = sel.value;
+        sel.innerHTML = '<option value="">⭐ Bảng Giá Mặc Định (Hệ Thống)</option>' +
+          lists.map(pl => `<option value="${pl.id}">💲 ${pl.name} (${pl.code})</option>`).join('');
+        sel.value = cur;
+      }
+    } catch (e) { console.error('loadPriceListOptions:', e); }
+  },
+
   async loadCustomers() {
     try {
       const [res, tierStatusRes] = await Promise.all([
         fetch('/api/customers'),
-        fetch('/api/tier-policy-status').catch(() => null)
+        fetch('/api/tier-policy-status').catch(() => null),
+        this.loadPriceListOptions()
       ]);
       const customers = await res.json();
       let tierEnabled = true;
@@ -3328,6 +3361,15 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
       }
       this.state.tierSystemEnabled = tierEnabled;
       this.state.customers = customers;
+
+      // Đồng bộ dropdown chọn Khách hàng trong Bộ Tính Giá
+      const calcCustSel = document.getElementById('calc-customer-select');
+      if (calcCustSel) {
+        const curVal = calcCustSel.value;
+        calcCustSel.innerHTML = '<option value="">⭐ Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>' +
+          customers.map(c => `<option value="${c.id}">${c.name}${c.price_list_name ? ' • 💲 ' + c.price_list_name : ''}</option>`).join('');
+        calcCustSel.value = curVal;
+      }
 
       // Ẩn/hiện cột Hạng & DS Tháng và mục chọn hạng trong modal khi Admin tắt chính sách phân hạng
       document.querySelectorAll('#customers-main-table th.col-tier-info').forEach(th => {
@@ -3391,6 +3433,11 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
             <td class="cell-nowrap">${portalStatusHtml}</td>
             <td class="cell-nowrap">
               <span class="badge badge-quote" title="${tierEnabled ? 'Chiết khấu hiệu lực (cao nhất giữa mặc định và hạng thành viên)' : 'Chiết khấu mặc định'}">${displayDiscount}%</span>
+              <div style="margin-top:3px; font-size:10.5px;">
+                ${c.price_list_name
+                  ? `<span class="badge badge-partial" style="font-size:10px;" title="Đang áp dụng bảng giá riêng">💲 ${c.price_list_name}</span>`
+                  : '<span style="color:var(--text-dim);">⭐ Giá mặc định</span>'}
+              </div>
             </td>
             <td style="font-size:11.5px; max-width: 180px;" class="cell-wrap">
               ${c.tax_code ? `<div><strong>MST:</strong> ${c.tax_code}</div><div>${c.tax_company || ''}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
@@ -3615,6 +3662,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     document.getElementById('cust-default-show-cod').value = '1';
     const remEl = document.getElementById('cust-debt-reminder-days');
     if (remEl) remEl.value = '0';
+    const plEl = document.getElementById('cust-price-list-id');
+    if (plEl) plEl.value = '';
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -3645,6 +3694,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     document.getElementById('cust-default-show-cod').value = (c.default_show_cod === 0 || c.default_show_cod === '0') ? '0' : '1';
     const remEl = document.getElementById('cust-debt-reminder-days');
     if (remEl) remEl.value = String([0, 7, 15, 30].includes(Number(c.debt_reminder_days)) ? Number(c.debt_reminder_days) : 0);
+    const plEl = document.getElementById('cust-price-list-id');
+    if (plEl) plEl.value = c.price_list_id || '';
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = c.tier_override || '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -3679,6 +3730,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const taxEmail = document.getElementById('cust-tax-email').value;
     const defaultShowCod = parseInt(document.getElementById('cust-default-show-cod')?.value) ?? 1;
     const debtReminderDays = parseInt(document.getElementById('cust-debt-reminder-days')?.value) || 0;
+    const priceListId = document.getElementById('cust-price-list-id')?.value || '';
     const tierOverride = document.getElementById('cust-tier-override')?.value || '';
     const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
 
@@ -3693,6 +3745,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
       const payload = {
         name, code, customer_group: group, phone, default_discount: discount,
         default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
+        price_list_id: priceListId || null,
         tier_override: tierOverride || null,
         address, tax_company: taxCompany, tax_code: taxCode, tax_email: taxEmail
       };
@@ -4311,25 +4364,49 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
   // ==========================================
   // HELPERS & DYNAMIC CATALOG
   // ==========================================
+  onOffsetPaperChange() {
+    const offSel = document.getElementById('calc-off-paper');
+    const gsmEl = document.getElementById('calc-off-gsm');
+    if (!offSel || !gsmEl) return;
+    const opt = offSel.selectedOptions[0];
+    const gsmFromAttr = opt?.dataset?.gsm ? parseInt(opt.dataset.gsm) : 0;
+    const m = String(offSel.value || '').match(/(\d{2,3})/);
+    const nextGsm = gsmFromAttr || (m ? parseInt(m[1]) : 0);
+    if (nextGsm >= 40) gsmEl.value = nextGsm;
+  },
+
   async refreshPaperDropdowns() {
     try {
+      let papers = [];
       const res = await fetch('/api/admin/papers');
-      if (!res.ok) return;
-      const papers = await res.json();
-      if (!Array.isArray(papers) || papers.length === 0) return;
-
-      const digSelect = document.getElementById('calc-dig-paper');
-      if (digSelect) {
-        const curVal = digSelect.value;
-        const activePapers = papers.filter(p => p.is_active !== 0);
-        digSelect.innerHTML = activePapers.map(p => {
-          const priceNote = p.cost_per_sheet ? ` (${p.cost_per_sheet.toLocaleString('vi-VN')} đ/tờ)` : '';
-          return `<option value="${p.code}">${p.name}${priceNote}</option>`;
-        }).join('');
-        if (curVal && activePapers.some(p => p.code === curVal)) {
-          digSelect.value = curVal;
+      if (res.ok) {
+        papers = await res.json();
+      } else {
+        const pubRes = await fetch('/api/portal/catalog');
+        if (pubRes.ok) {
+          const cat = await pubRes.json();
+          papers = cat.papers || [];
         }
       }
+      if (!Array.isArray(papers) || papers.length === 0) return;
+
+      const activePapers = papers.filter(p => p.is_active !== 0);
+      const optionsHtml = activePapers.map(p => {
+        const priceNote = p.cost_per_sheet ? ` (${p.cost_per_sheet.toLocaleString('vi-VN')} đ/tờ)` : '';
+        const gsmAttr = p.gsm ? ` data-gsm="${p.gsm}"` : '';
+        return `<option value="${p.code}"${gsmAttr}>${p.name}${priceNote}</option>`;
+      }).join('');
+
+      ['calc-dig-paper', 'calc-off-paper'].forEach(selId => {
+        const sel = document.getElementById(selId);
+        if (!sel) return;
+        const curVal = sel.value;
+        sel.innerHTML = optionsHtml;
+        if (curVal && activePapers.some(p => p.code === curVal)) {
+          sel.value = curVal;
+        }
+      });
+      this.onOffsetPaperChange();
     } catch (e) {
       console.warn('Lỗi refreshPaperDropdowns:', e.message);
     }

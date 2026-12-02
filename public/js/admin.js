@@ -220,33 +220,294 @@ window.Admin = {
       </div>`;
   },
 
-  // ================= BẢNG GIÁ =================
+  // ================= BẢNG GIÁ (ĐA BẢNG GIÁ • SẮP XẾP • IMPORT/EXPORT EXCEL) =================
+  priceLists: [],
+  defaultPriceListInfo: null,
+  activePriceListId: 'DEFAULT',
+  priceCatFilter: 'ALL',
+
   async loadPrices() {
-    this.prices = await this.api('/price-configs');
-    document.getElementById('admin-prices-tbody').innerHTML = this.prices.map(p => {
-      const isBaseSizeOrPct = p.category === 'BASE_SIZE' || p.unit === '%';
-      const cost = Number(p.base_cost) || 0;
-      // Giá bán gợi ý với Margin 40%: Giá bán = Giá vốn / (1 - 0.4)
-      const sellingSuggested = isBaseSizeOrPct || cost <= 0 ? '—' : Math.round(cost / 0.6).toLocaleString('vi-VN') + ' đ';
-      return `
-      <tr data-id="${p.id}">
-        <td><span class="badge ${p.category === 'DOCUMENT' ? 'badge-producing' : 'badge-draft'}">${this.CATEGORY_LABEL[p.category] || p.category}</span></td>
-        <td><code style="font-size:11px; color:var(--text-dim);">${this.esc(p.code)}</code></td>
-        <td><input class="form-control price-name" value="${this.esc(p.name)}" style="min-width:240px;"></td>
-        <td><input type="number" min="0" step="50" class="form-control price-cost" value="${p.base_cost}" style="width:130px;" ${p.category === 'BASE_SIZE' ? 'disabled' : ''} oninput="Admin.updateRowSellingPrice(this)"></td>
-        <td><input class="form-control price-unit" value="${this.esc(p.unit)}" style="width:110px;"></td>
-        <td style="text-align:right; font-weight:600; color:var(--accent-green);" class="row-selling-price">${sellingSuggested}</td>
-      </tr>`;
-    }).join('');
+    try {
+      const plRes = await this.api('/price-lists');
+      this.defaultPriceListInfo = plRes.default_list;
+      this.priceLists = plRes.price_lists || [];
+      this.renderPriceListSelector();
+    } catch (e) {
+      console.error('loadPriceLists error:', e);
+    }
+    await this.loadActivePriceListItems();
   },
 
-  updateRowSellingPrice(inputEl) {
+  renderPriceListSelector() {
+    const sel = document.getElementById('admin-pl-select');
+    if (!sel) return;
+    const def = this.defaultPriceListInfo || { total_items: 0, customers_count: 0 };
+    const opts = [
+      `<option value="DEFAULT">⭐ Bảng Giá Mặc Định (Hệ Thống) — ${def.customers_count || 0} KH</option>`,
+      ...this.priceLists.map(pl =>
+        `<option value="${this.esc(pl.id)}">💲 ${this.esc(pl.name)} (${this.esc(pl.code)}) — ${pl.override_count || 0} giá riêng • ${pl.customers_count || 0} KH</option>`
+      )
+    ];
+    sel.innerHTML = opts.join('');
+    if (this.activePriceListId !== 'DEFAULT' && !this.priceLists.some(p => p.id === this.activePriceListId)) {
+      this.activePriceListId = 'DEFAULT';
+    }
+    sel.value = this.activePriceListId;
+
+    const isDefault = this.activePriceListId === 'DEFAULT';
+    const pl = this.priceLists.find(p => p.id === this.activePriceListId);
+    const metaEl = document.getElementById('admin-pl-meta');
+    if (metaEl) {
+      if (isDefault) {
+        metaEl.textContent = `Áp dụng cho ${def.customers_count || 0} khách hàng chưa gán bảng giá riêng`;
+      } else if (pl) {
+        const marginTxt = (pl.default_margin_pct !== null && pl.default_margin_pct !== undefined) ? ` • Margin: ${pl.default_margin_pct}%` : '';
+        metaEl.textContent = `${pl.description ? pl.description + ' • ' : ''}${pl.override_count || 0} mục giá riêng • ${pl.customers_count || 0} KH${marginTxt}`;
+      }
+    }
+    const btnEdit = document.getElementById('btn-pl-edit-meta');
+    const btnDel = document.getElementById('btn-pl-delete');
+    const btnPrev = document.getElementById('btn-pl-preview-impact');
+    const ovWrap = document.getElementById('admin-pl-only-ov-wrap');
+    if (btnEdit) btnEdit.style.display = isDefault ? 'none' : '';
+    if (btnDel) btnDel.style.display = isDefault ? 'none' : '';
+    if (btnPrev) btnPrev.style.display = isDefault ? '' : 'none';
+    if (ovWrap) ovWrap.style.display = isDefault ? 'none' : 'flex';
+  },
+
+  async selectPriceList(id) {
+    this.activePriceListId = id || 'DEFAULT';
+    this.renderPriceListSelector();
+    await this.loadActivePriceListItems();
+  },
+
+  async loadActivePriceListItems() {
+    const data = await this.api(`/price-lists/${encodeURIComponent(this.activePriceListId)}/items`);
+    this.prices = data.items || [];
+    this.renderPricesTable();
+  },
+
+  setPriceCatFilter(cat) {
+    this.priceCatFilter = cat || 'ALL';
+    document.querySelectorAll('#admin-prices-cat-tabs .filter-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.pcat === this.priceCatFilter);
+    });
+    this.renderPricesTable();
+  },
+
+  renderPricesTable() {
+    const thead = document.getElementById('admin-prices-thead');
+    const tbody = document.getElementById('admin-prices-tbody');
+    if (!tbody || !thead) return;
+
+    const isDefault = this.activePriceListId === 'DEFAULT';
+    const pl = this.priceLists.find(p => p.id === this.activePriceListId);
+    const marginPct = (!isDefault && pl && pl.default_margin_pct !== null && pl.default_margin_pct !== undefined)
+      ? Number(pl.default_margin_pct) : 40;
+    const marginDiv = Math.max(0.1, 1 - marginPct / 100);
+
+    if (isDefault) {
+      thead.innerHTML = `<tr>
+        <th style="width:155px;">Nhóm</th>
+        <th style="width:160px;">Mã</th>
+        <th>Tên Hạng Mục</th>
+        <th style="width:145px;">Giá Vốn NCC (đ)</th>
+        <th style="width:115px;">Đơn Vị</th>
+        <th style="color:var(--accent-green); text-align:right; width:155px;">Giá Bán Gợi Ý (Margin ${marginPct}%)</th>
+      </tr>`;
+    } else {
+      thead.innerHTML = `<tr>
+        <th style="width:155px;">Nhóm</th>
+        <th style="width:150px;">Mã</th>
+        <th>Tên Hạng Mục</th>
+        <th style="text-align:right; width:125px;">Giá Mặc Định</th>
+        <th style="width:185px;">Giá Riêng (Trống = Mặc định)</th>
+        <th style="width:95px;">Đơn Vị</th>
+        <th style="color:var(--accent-green); text-align:right; width:145px;">Giá Bán (Margin ${marginPct}%)</th>
+      </tr>`;
+    }
+
+    const q = (document.getElementById('admin-prices-search')?.value || '').trim().toLowerCase();
+    const onlyOv = !isDefault && !!document.getElementById('admin-pl-only-ov')?.checked;
+
+    const filtered = this.prices.filter(p => {
+      if (this.priceCatFilter !== 'ALL' && p.category_group !== this.priceCatFilter) return false;
+      if (onlyOv && !p.is_overridden) return false;
+      if (q && !(String(p.code || '').toLowerCase().includes(q) || String(p.name || '').toLowerCase().includes(q))) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="${isDefault ? 6 : 7}" style="text-align:center; color:var(--text-dim); padding:24px;">Không tìm thấy hạng mục nào phù hợp.</td></tr>`;
+      return;
+    }
+
+    let lastCat = null;
+    const rowsHtml = [];
+    for (const p of filtered) {
+      if (p.category !== lastCat) {
+        lastCat = p.category;
+        rowsHtml.push(`
+          <tr style="background:rgba(56,189,248,0.08);">
+            <td colspan="${isDefault ? 6 : 7}" style="font-weight:700; font-size:12.5px; color:var(--primary-light); padding:8px 12px;">
+              ${this.esc(p.category_label || this.CATEGORY_LABEL[p.category] || p.category)}
+            </td>
+          </tr>
+        `);
+      }
+
+      const isNonMoney = p.category === 'BASE_SIZE' || p.unit === '%' || p.unit === 'mm';
+      const effCost = Number(p.effective_cost) || 0;
+      const sellingSuggested = isNonMoney || effCost <= 0 ? '—' : Math.round(effCost / marginDiv).toLocaleString('vi-VN') + ' đ';
+
+      if (isDefault) {
+        rowsHtml.push(`
+          <tr data-id="${p.id}" data-code="${this.esc(p.code)}">
+            <td><span class="badge ${p.category === 'DOCUMENT' ? 'badge-producing' : 'badge-draft'}">${this.esc(this.CATEGORY_LABEL[p.category] || p.category)}</span></td>
+            <td><code style="font-size:11px; color:var(--text-dim);">${this.esc(p.code)}</code></td>
+            <td><input class="form-control price-name" value="${this.esc(p.name)}" style="min-width:220px;"></td>
+            <td><input type="number" min="0" step="50" class="form-control price-cost" value="${p.base_cost}" style="width:130px;" ${p.category === 'BASE_SIZE' ? 'disabled' : ''} oninput="Admin.updateRowSellingPrice(this, ${marginDiv})"></td>
+            <td><input class="form-control price-unit" value="${this.esc(p.unit)}" style="width:105px;"></td>
+            <td style="text-align:right; font-weight:600; color:var(--accent-green);" class="row-selling-price">${sellingSuggested}</td>
+          </tr>
+        `);
+      } else {
+        const ovVal = p.is_overridden ? p.override_cost : '';
+        rowsHtml.push(`
+          <tr data-id="${p.id}" data-code="${this.esc(p.code)}" style="${p.is_overridden ? 'background:rgba(245,158,11,0.07);' : ''}">
+            <td><span class="badge ${p.is_overridden ? 'badge-partial' : 'badge-draft'}">${p.is_overridden ? '★ Giá riêng' : 'Mặc định'}</span></td>
+            <td><code style="font-size:11px; color:var(--text-dim);">${this.esc(p.code)}</code></td>
+            <td style="font-size:13px; font-weight:500;">${this.esc(p.name)}</td>
+            <td style="text-align:right; color:var(--text-muted); font-size:12.5px;">${Number(p.default_cost).toLocaleString('vi-VN')}</td>
+            <td>
+              <div style="display:flex; gap:4px; align-items:center;">
+                <input type="number" min="0" step="50" class="form-control form-control-sm price-override"
+                  value="${ovVal}" placeholder="${p.default_cost}" style="width:125px;"
+                  ${p.category === 'BASE_SIZE' ? 'disabled' : ''}
+                  oninput="Admin.updateRowSellingPrice(this, ${marginDiv}, ${p.default_cost})">
+                ${p.category === 'BASE_SIZE' ? '' : `<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 7px;" title="Xóa giá riêng (về mặc định)" onclick="Admin.resetRowOverride(this, ${marginDiv}, ${p.default_cost})">↺</button>`}
+              </div>
+            </td>
+            <td style="font-size:12px; color:var(--text-muted);">${this.esc(p.unit)}</td>
+            <td style="text-align:right; font-weight:600; color:var(--accent-green);" class="row-selling-price">${sellingSuggested}</td>
+          </tr>
+        `);
+      }
+    }
+    tbody.innerHTML = rowsHtml.join('');
+  },
+
+  updateRowSellingPrice(inputEl, marginDiv = 0.6, fallbackCost = 0) {
     const tr = inputEl.closest('tr');
     if (!tr) return;
-    const cost = Number(inputEl.value) || 0;
+    const raw = inputEl.value.trim();
+    const cost = raw === '' ? Number(fallbackCost) || 0 : (Number(raw) || 0);
     const targetTd = tr.querySelector('.row-selling-price');
     if (targetTd) {
-      targetTd.textContent = cost > 0 ? Math.round(cost / 0.6).toLocaleString('vi-VN') + ' đ' : '—';
+      targetTd.textContent = cost > 0 ? Math.round(cost / (marginDiv || 0.6)).toLocaleString('vi-VN') + ' đ' : '—';
+    }
+  },
+
+  resetRowOverride(btnEl, marginDiv, defaultCost) {
+    const tr = btnEl.closest('tr');
+    const inp = tr?.querySelector('.price-override');
+    if (inp) {
+      inp.value = '';
+      this.updateRowSellingPrice(inp, marginDiv, defaultCost);
+    }
+  },
+
+  openPriceListModal(editId = null) {
+    const isEdit = !!editId && editId !== 'DEFAULT';
+    const pl = isEdit ? this.priceLists.find(p => p.id === editId) : null;
+    document.getElementById('modal-pl-title').textContent = isEdit ? `✏️ Sửa Bảng Giá [${pl?.code || ''}]` : '💲 Tạo Bảng Giá Riêng Mới';
+    document.getElementById('pl-id').value = isEdit ? pl.id : '';
+    document.getElementById('pl-name').value = isEdit ? (pl.name || '') : '';
+    document.getElementById('pl-code').value = isEdit ? (pl.code || '') : '';
+    document.getElementById('pl-code').disabled = isEdit;
+    document.getElementById('pl-desc').value = isEdit ? (pl.description || '') : '';
+    document.getElementById('pl-margin').value = (isEdit && pl.default_margin_pct !== null && pl.default_margin_pct !== undefined) ? pl.default_margin_pct : '';
+    document.getElementById('pl-adjust').value = '0';
+    const adjWrap = document.getElementById('pl-adjust-wrap');
+    if (adjWrap) adjWrap.style.display = isEdit ? 'none' : '';
+    document.getElementById('modal-price-list').classList.add('active');
+  },
+
+  async savePriceListMeta() {
+    const id = document.getElementById('pl-id').value;
+    const name = document.getElementById('pl-name').value.trim();
+    const code = document.getElementById('pl-code').value.trim();
+    const description = document.getElementById('pl-desc').value.trim();
+    const marginVal = document.getElementById('pl-margin').value.trim();
+    const adjustPct = Number(document.getElementById('pl-adjust').value) || 0;
+    if (!name) { alert('Vui lòng nhập tên bảng giá!'); return; }
+
+    try {
+      if (id) {
+        await this.api(`/price-lists/${id}`, 'PUT', {
+          name, description,
+          default_margin_pct: marginVal === '' ? null : Number(marginVal)
+        });
+      } else {
+        const created = await this.api('/price-lists', 'POST', {
+          name, code, description,
+          default_margin_pct: marginVal === '' ? null : Number(marginVal),
+          adjust_pct: adjustPct
+        });
+        this.activePriceListId = created.id;
+      }
+      if (window.App && App.closeModals) App.closeModals();
+      await this.loadPrices();
+      if (window.App && App.loadPriceListOptions) App.loadPriceListOptions();
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async deleteActivePriceList() {
+    if (this.activePriceListId === 'DEFAULT') return;
+    const pl = this.priceLists.find(p => p.id === this.activePriceListId);
+    if (!confirm(`Xóa bảng giá "${pl?.name || ''}"?\nCác khách hàng đang gán bảng giá này sẽ tự động chuyển về Bảng Giá Mặc Định.`)) return;
+    try {
+      await this.api(`/price-lists/${this.activePriceListId}`, 'DELETE');
+      this.activePriceListId = 'DEFAULT';
+      await this.loadPrices();
+      if (window.App && App.loadPriceListOptions) App.loadPriceListOptions();
+      if (window.App && App.loadCustomers) App.loadCustomers();
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  exportPriceListExcel() {
+    window.location.href = `/api/admin/price-lists/${encodeURIComponent(this.activePriceListId)}/export`;
+  },
+
+  triggerImportPriceListExcel() {
+    const inp = document.getElementById('admin-pl-import-file');
+    if (inp) { inp.value = ''; inp.click(); }
+  },
+
+  async handleImportPriceListExcel(inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    const plName = this.activePriceListId === 'DEFAULT'
+      ? 'Bảng Giá Mặc Định (Hệ Thống)'
+      : (this.priceLists.find(p => p.id === this.activePriceListId)?.name || 'Bảng giá riêng');
+    if (!confirm(`Nhập đơn giá từ file "${file.name}" vào "${plName}"?`)) return;
+    try {
+      const res = await fetch(`/api/admin/price-lists/${encodeURIComponent(this.activePriceListId)}/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Import thất bại');
+      await this.loadPrices();
+      if (this.activePriceListId === 'DEFAULT') await this.runChecks(true);
+      alert(`✅ Nhập Excel bảng giá thành công!\n• Đã cập nhật: ${data.updated} mục\n• Đưa về mặc định: ${data.cleared || 0} mục\n• Không đổi: ${data.unchanged} mục\n• Bỏ qua (mã không khớp): ${data.skipped} mục`);
+    } catch (err) {
+      alert('❌ Lỗi Import Excel: ' + err.message);
     }
   },
 
@@ -317,27 +578,47 @@ window.Admin = {
   },
 
   async savePrices() {
-    const rows = document.querySelectorAll('#admin-prices-tbody tr');
+    const rows = document.querySelectorAll('#admin-prices-tbody tr[data-code]');
     try {
-      // Cảnh báo nếu thay đổi làm lệch các ca đang đúng
-      const impact = Object.keys(this.collectChanges()).length ? await this.previewImpact() : null;
-      if (impact && impact.newlyBad.length &&
-          !confirm(`${impact.newlyBad.length} ca kiểm tra sẽ bị LỆCH khỏi giá chuẩn:\n- ${impact.newlyBad.map(r => r.name).join('\n- ')}\n\nVẫn lưu bảng giá?`)) return;
-      for (const r of rows) {
-        const orig = this.prices.find(p => p.id === r.dataset.id);
-        const body = {
-          name: r.querySelector('.price-name').value,
-          base_cost: Number(r.querySelector('.price-cost').value) || 0,
-          unit: r.querySelector('.price-unit').value
-        };
-        if (body.name !== orig.name || body.base_cost !== orig.base_cost || body.unit !== orig.unit) {
-          await this.api(`/price-configs/${orig.id}`, 'PUT', body);
+      if (this.activePriceListId === 'DEFAULT') {
+        const impact = Object.keys(this.collectChanges()).length ? await this.previewImpact() : null;
+        if (impact && impact.newlyBad.length &&
+            !confirm(`${impact.newlyBad.length} ca kiểm tra sẽ bị LỆCH khỏi giá chuẩn:\n- ${impact.newlyBad.map(r => r.name).join('\n- ')}\n\nVẫn lưu bảng giá?`)) return;
+        const items = [];
+        for (const r of rows) {
+          const orig = this.prices.find(p => p.id === r.dataset.id);
+          if (!orig) continue;
+          const body = {
+            id: orig.id,
+            code: orig.code,
+            name: r.querySelector('.price-name')?.value ?? orig.name,
+            base_cost: Number(r.querySelector('.price-cost')?.value) || 0,
+            unit: r.querySelector('.price-unit')?.value ?? orig.unit
+          };
+          if (body.name !== orig.name || body.base_cost !== Number(orig.base_cost) || body.unit !== orig.unit) {
+            items.push(body);
+          }
         }
+        if (items.length) {
+          await this.api('/price-lists/DEFAULT/items', 'PUT', { items });
+        }
+        await this.loadPrices();
+        await this.runChecks(true);
+        alert('✅ Đã lưu Bảng Giá Mặc Định! Bộ Tính Giá sẽ áp dụng đơn giá mới ngay.');
+      } else {
+        const items = [];
+        for (const r of rows) {
+          const code = r.dataset.code;
+          const inp = r.querySelector('.price-override');
+          if (!code || !inp || inp.disabled) continue;
+          const raw = inp.value.trim();
+          items.push({ code, override_cost: raw === '' ? null : Number(raw) });
+        }
+        await this.api(`/price-lists/${encodeURIComponent(this.activePriceListId)}/items`, 'PUT', { items });
+        await this.loadPrices();
+        alert('✅ Đã lưu Bảng Giá Riêng thành công! Các khách hàng được gán bảng giá này sẽ tự động áp dụng ngay.');
       }
-      await this.loadPrices();
-      await this.runChecks(true);
-      alert('Đã lưu bảng giá! Bộ Tính Giá sẽ áp dụng đơn giá mới ngay. Xem kết quả đối chiếu tại tab "Kiểm Tra & Lịch Sử Giá".');
-    } catch (e) { alert(e.message); }
+    } catch (e) { alert('❌ ' + e.message); }
   },
 
   // ================= KIỂM TRA & LỊCH SỬ GIÁ =================

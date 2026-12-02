@@ -43,6 +43,7 @@ app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), adminRoutes);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), debtReminder.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), aiAssistant.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), tiers.router);
+app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), require('./price-lists').router);
 app.use('/api/admin/backup', auth.requireAuth, auth.requireRole('ADMIN'), backupRoutes);
 app.use('/api/excel', auth.requireAuth, excelRoutes);
 app.use('/api/finance', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT'));

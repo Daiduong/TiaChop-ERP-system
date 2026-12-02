@@ -292,9 +292,12 @@ router.get('/catalog', (req, res) => {
 router.post('/quote', (req, res) => {
   try {
     const input = req.body || {};
-    const calc = calculatePrice(db, input);
-
     const customer = getPortalCustomer(req);
+    const calc = calculatePrice(db, {
+      ...input,
+      customer_id: customer?.id || null,
+      price_list_id: customer?.price_list_id || null
+    });
     const tierEnabled = isTierSystemEnabled();
     const tier = tierEnabled
       ? (customer ? computeCustomerTier(customer) : { ...getTierConfig()[0], effective_discount_pct: 0 })
@@ -405,7 +408,11 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const customer = req.portalCustomer;
     const b = req.body || {};
     const pricingInput = b.pricing_input || b;
-    const calc = calculatePrice(db, pricingInput);
+    const calc = calculatePrice(db, {
+      ...pricingInput,
+      customer_id: customer.id,
+      price_list_id: customer.price_list_id || null
+    });
 
     const tierEnabled = isTierSystemEnabled();
     const tier = tierEnabled ? computeCustomerTier(customer) : null;

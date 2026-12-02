@@ -137,17 +137,28 @@ router.get('/tier-policy-status', (req, res) => {
   }
 });
 
+// Danh sách bảng giá (dùng cho dropdown gán khách hàng & bộ tính giá)
+router.get('/price-lists/options', (req, res) => {
+  try {
+    const rows = db.prepare('SELECT id, code, name, description, default_margin_pct FROM price_lists WHERE is_active = 1 ORDER BY name ASC').all();
+    res.json(rows);
+  } catch (err) {
+    res.json([]);
+  }
+});
+
 // ==========================================
 // 2. API KHÁCH HÀNG (CUSTOMERS & CONTACTS)
 // ==========================================
 router.get('/customers', (req, res) => {
   try {
     const customers = db.prepare(`
-      SELECT c.*, 
+      SELECT c.*, pl.name AS price_list_name, pl.code AS price_list_code,
         (SELECT COUNT(*) FROM orders WHERE customer_id = c.id) as orders_count,
         (SELECT COALESCE(SUM(remaining_amount), 0) FROM orders WHERE customer_id = c.id AND payment_status != 'PAID') as total_debt,
         (SELECT COUNT(*) FROM portal_sessions ps WHERE ps.customer_id = c.id AND ps.expires_at > ?) as portal_active_sessions
       FROM customers c
+      LEFT JOIN price_lists pl ON pl.id = c.price_list_id AND pl.is_active = 1
       ${isSalesUser(req) ? 'WHERE c.created_by_user_id = ?' : ''}
       ORDER BY c.created_at DESC
     `).all(...(isSalesUser(req) ? [Date.now(), req.user.id] : [Date.now()]));
@@ -184,21 +195,22 @@ router.get('/customers', (req, res) => {
 
 router.post('/customers', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, notes, contacts } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, notes, contacts } = req.body;
     const id = generateId('kh');
     const autoCode = code || `KH${Date.now().toString().slice(-4)}`;
     const showCod = (default_show_cod === 0 || default_show_cod === '0' || default_show_cod === false) ? 0 : 1;
     const parsedReminder = [0, 7, 15, 30].includes(Number(debt_reminder_days)) ? Number(debt_reminder_days) : 0;
     const validTiers = ['', 'STANDARD', 'SILVER', 'GOLD', 'DIAMOND'];
     const parsedTier = validTiers.includes(String(tier_override || '')) ? String(tier_override || '') : '';
+    const parsedPriceListId = (price_list_id && price_list_id !== 'DEFAULT') ? String(price_list_id).trim() : null;
     const { hashPin } = require('./portal');
     const pinHash = (portal_pin && String(portal_pin).trim().length >= 4) ? hashPin(String(portal_pin).trim()) : null;
 
     const insert = db.prepare(`
-      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, notes, created_by_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, notes, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, notes || '', req.user?.id || null);
+    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, notes || '', req.user?.id || null);
 
     // Lưu người liên hệ nếu có
     if (Array.isArray(contacts)) {
@@ -222,7 +234,7 @@ router.post('/customers', (req, res) => {
 // Cập nhật thông tin khách hàng
 router.put('/customers/:id', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, notes } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, notes } = req.body;
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
 
@@ -238,6 +250,10 @@ router.put('/customers/:id', (req, res) => {
     const nextTier = (tier_override !== undefined && validTiers.includes(String(tier_override)))
       ? String(tier_override)
       : (existing.tier_override || '');
+
+    const nextPriceListId = price_list_id !== undefined
+      ? ((price_list_id && price_list_id !== 'DEFAULT') ? String(price_list_id).trim() : null)
+      : (existing.price_list_id || null);
 
     let nextPinHash = existing.portal_pin_hash || null;
     if (portal_pin !== undefined && String(portal_pin).trim() !== '') {
@@ -264,6 +280,7 @@ router.put('/customers/:id', (req, res) => {
         debt_reminder_days = ?,
         tier_override = ?,
         portal_pin_hash = ?,
+        price_list_id = ?,
         notes = COALESCE(?, notes)
       WHERE id = ?
     `).run(
@@ -274,6 +291,7 @@ router.put('/customers/:id', (req, res) => {
       reminderDays,
       nextTier,
       nextPinHash,
+      nextPriceListId,
       notes !== undefined ? notes : null,
       req.params.id
     );

@@ -498,6 +498,7 @@ initDatabase();
     'ALTER TABLE customers ADD COLUMN portal_pin_hash TEXT',
     'ALTER TABLE customers ADD COLUMN portal_disabled INTEGER DEFAULT 0',
     'ALTER TABLE customers ADD COLUMN portal_last_login DATETIME',
+    'ALTER TABLE customers ADD COLUMN price_list_id TEXT',
     "ALTER TABLE orders ADD COLUMN source TEXT DEFAULT 'ERP'",
     "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'"
   ];

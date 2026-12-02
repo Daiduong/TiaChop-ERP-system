@@ -1,5 +1,17 @@
 // server/zalo-personal.js - Kết nối Zalo Cá Nhân qua Quét Mã QR (zca-js) cho CSKH Đa Kênh
-const { Zalo, LoginQRCallbackEventType, ThreadType } = require('zca-js');
+let Zalo = null;
+let LoginQRCallbackEventType = {};
+let ThreadType = { User: 0, Group: 1 };
+let zcaLoadError = null;
+try {
+  const zca = require('zca-js');
+  Zalo = zca.Zalo;
+  LoginQRCallbackEventType = zca.LoginQRCallbackEventType || {};
+  ThreadType = zca.ThreadType || ThreadType;
+} catch (err) {
+  zcaLoadError = 'Chưa cài đặt thư viện zca-js trên server. Vui lòng chạy: npm install && pm2 restart erp-app';
+  console.warn('⚠️ [Zalo Cá Nhân]', zcaLoadError);
+}
 const { db } = require('./db');
 
 const CHANNEL_ID = 'channel_zalo_personal';
@@ -237,6 +249,11 @@ async function attachApi(api, credsToSave = null) {
 
 async function startQRLogin() {
   ensureZaloChannel();
+  if (!Zalo) {
+    state.status = 'ERROR';
+    state.lastError = zcaLoadError;
+    return getStatus();
+  }
   // Hủy phiên QR cũ nếu đang chờ
   try { state.abortQR?.(); } catch (e) { /* ignore */ }
   try { state.api?.listener?.stop?.(); } catch (e) { /* ignore */ }
@@ -323,6 +340,11 @@ async function startQRLogin() {
 
 async function reconnectSaved() {
   ensureZaloChannel();
+  if (!Zalo) {
+    state.status = 'ERROR';
+    state.lastError = zcaLoadError;
+    return getStatus();
+  }
   const row = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(CHANNEL_ID);
   if (!row || !row.access_token) {
     state.status = 'DISCONNECTED';
@@ -353,6 +375,7 @@ async function reconnectSaved() {
 
 function initAutoReconnect() {
   ensureZaloChannel();
+  if (!Zalo) return;
   const row = db.prepare("SELECT access_token, status FROM chat_channels WHERE id = ?").get(CHANNEL_ID);
   if (row && row.status === 'ACTIVE' && row.access_token) {
     console.log('🔄 [Zalo Cá Nhân] Đang tự động khôi phục phiên đã lưu...');

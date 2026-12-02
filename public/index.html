@@ -347,6 +347,18 @@
                 <button type="button" class="filter-btn" data-pricing-group="DOCUMENT_SPIRAL" id="pg-doc-spiral">📚 Tài liệu & Đóng lò xo</button>
               </div>
 
+              <div class="form-row" style="margin-bottom:8px;">
+                <div class="form-group" style="flex:1;">
+                  <label class="form-label" style="margin-bottom:4px;">👤 Áp dụng Bảng Giá theo Khách Hàng (tùy chọn — bỏ trống dùng Bảng Giá Mặc Định)</label>
+                  <div style="display:flex; gap:8px; align-items:center;">
+                    <select id="calc-customer-select" class="form-control form-control-sm" onchange="App.onCalcCustomerChange()">
+                      <option value="">⭐ Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>
+                    </select>
+                    <span id="calc-pricelist-badge" class="badge badge-draft" style="white-space:nowrap;">⭐ Mặc định</span>
+                  </div>
+                </div>
+              </div>
+
               <div class="form-row">
                 <div class="form-group" style="flex: 2;">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -448,14 +460,18 @@
                     </select>
                   </div>
                   <div class="form-group">
-                    <label class="form-label">Loại giấy</label>
-                    <select id="calc-off-paper" class="form-control">
-                      <option value="COUCHE">Couche</option>
-                      <option value="FORT">Fort / Ford</option>
-                      <option value="IVORY">Ivory / Duplex</option>
+                    <label class="form-label">Giấy</label>
+                    <select id="calc-off-paper" class="form-control" onchange="App.onOffsetPaperChange()">
+                      <option value="C115" data-gsm="115">Couche 115 gsm</option>
+                      <option value="C150" data-gsm="150" selected>Couche 150 gsm</option>
+                      <option value="C200" data-gsm="200">Couche 200 gsm</option>
+                      <option value="C250" data-gsm="250">Couche 250 gsm</option>
+                      <option value="C300" data-gsm="300">Couche 300 gsm</option>
+                      <option value="F80" data-gsm="80">Fort 80 gsm</option>
+                      <option value="DECAL" data-gsm="120">Decal giấy / nhựa sữa</option>
                     </select>
                   </div>
-                  <div class="form-group">
+                  <div class="form-group" style="max-width:130px;">
                     <label class="form-label">Định lượng (gsm)</label>
                     <input type="number" id="calc-off-gsm" class="form-control" value="150" min="40" step="10">
                   </div>
@@ -484,14 +500,24 @@
                     </select>
                   </div>
                 </div>
-                <div class="checkbox-group">
+                <div class="checkbox-group" style="margin-bottom:6px;">
                   <label class="checkbox-label"><input type="checkbox" id="calc-off-wt"> In trở nhíp (1 bộ kẽm)</label>
-                  <label class="checkbox-label"><input type="checkbox" value="DIE_CUT"> Bế</label>
-                  <label class="checkbox-label"><input type="checkbox" value="FOLD"> Gấp</label>
-                  <label class="checkbox-label"><input type="checkbox" value="STAPLE_SADDLE"> Đóng ghim</label>
-                  <label class="checkbox-label"><input type="checkbox" value="PERFECT_BIND"> Keo gáy</label>
-                  <label class="checkbox-label"><input type="checkbox" value="GLUE_BOX"> Dán hộp/bao thư</label>
                 </div>
+                </div>
+                <div class="form-group" style="margin-top:6px;">
+                  <label class="form-label" style="margin-bottom:6px;">Gia công sau in (đầy đủ như In Nhanh + Offset)</label>
+                  <div class="checkbox-group">
+                    <label class="checkbox-label"><input type="checkbox" value="CORNER_ROUND"> Bo góc</label>
+                    <label class="checkbox-label"><input type="checkbox" value="DIE_CUT_DEMI"> Bế demi</label>
+                    <label class="checkbox-label"><input type="checkbox" value="DIE_CUT"> Bế (khuôn)</label>
+                    <label class="checkbox-label"><input type="checkbox" value="FOLD"> Gấp</label>
+                    <label class="checkbox-label"><input type="checkbox" value="STAPLE_SADDLE"> Đóng ghim</label>
+                    <label class="checkbox-label"><input type="checkbox" value="SPIRAL_BIND"> Lò xo</label>
+                    <label class="checkbox-label"><input type="checkbox" value="GLUE_BIND_A4"> Ép keo nhiệt A4</label>
+                    <label class="checkbox-label"><input type="checkbox" value="GLUE_BIND_A5"> Ép keo nhiệt A5</label>
+                    <label class="checkbox-label"><input type="checkbox" value="PERFECT_BIND"> Keo gáy</label>
+                    <label class="checkbox-label"><input type="checkbox" value="GLUE_BOX"> Dán hộp/bao thư</label>
+                  </div>
                 </div>
               </div>
 
@@ -1902,21 +1928,65 @@
             </div>
           </div>
 
-          <!-- PRICES -->
+          <!-- PRICES (SẮP XẾP ĐA BẢNG GIÁ • IMPORT / EXPORT EXCEL • GÁN THEO KHÁCH HÀNG) -->
           <div class="card-panel admin-sub" id="admin-sub-prices" style="display:none;">
-            <div class="panel-header">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
               <div>
-                <h2 class="panel-title">💲 Bảng Giá Vật Tư & Gia Công (Giá Vốn Xưởng &amp; Giá Bán Gợi Ý)</h2>
-                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">Đơn giá tại đây được dùng trực tiếp cho Bộ Tính Giá & Bình Bài. Sửa giá vốn xưởng hoặc tỷ suất lợi nhuận rồi bấm Lưu.</p>
+                <h2 class="panel-title">💲 Quản Lý Bảng Giá (Mặc Định &amp; Bảng Giá Riêng Theo Khách Hàng)</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  Sắp xếp gọn theo từng nhóm sản xuất • Hỗ trợ Xuất / Nhập Excel (<code>.xlsx</code>) • Gán bảng giá riêng cho từng khách hàng trong tab <strong>👥 Khách Hàng</strong> (không gán sẽ tự lấy <strong>Bảng Giá Mặc Định</strong>).
+                </p>
               </div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary btn-sm" onclick="Admin.previewImpact()">🔍 Xem Trước Tác động</button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="Admin.exportPriceListExcel()" title="Xuất bảng giá đang chọn ra Excel">📥 Xuất Excel</button>
+                <button class="btn btn-secondary btn-sm" onclick="Admin.triggerImportPriceListExcel()" title="Nhập đơn giá từ file Excel (.xlsx)">📤 Nhập Excel</button>
+                <input type="file" id="admin-pl-import-file" accept=".xlsx" style="display:none;" onchange="Admin.handleImportPriceListExcel(this)">
+                <button class="btn btn-secondary btn-sm" id="btn-pl-preview-impact" onclick="Admin.previewImpact()">🔍 Xem Trước Tác Động</button>
                 <button class="btn btn-primary btn-sm" onclick="Admin.savePrices()">💾 Lưu Bảng Giá</button>
               </div>
             </div>
+
+            <!-- Thanh chọn Bảng Giá & Tạo / Sửa / Xóa Bảng Giá Riêng -->
+            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:12px 14px; margin-bottom:14px; background:rgba(56,189,248,0.07); border:1px solid var(--border-subtle); border-radius:8px;">
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex:1; min-width:260px;">
+                <label style="font-size:12.5px; font-weight:700; color:var(--primary-light); white-space:nowrap;">📑 Đang xem bảng giá:</label>
+                <select id="admin-pl-select" class="form-control form-control-sm" style="min-width:250px; max-width:340px; font-weight:600;" onchange="Admin.selectPriceList(this.value)">
+                  <option value="DEFAULT">⭐ Bảng Giá Mặc Định (Hệ Thống)</option>
+                </select>
+                <span id="admin-pl-meta" style="font-size:12px; color:var(--text-muted);"></span>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" onclick="Admin.openPriceListModal()">+ Tạo Bảng Giá Mới</button>
+                <button class="btn btn-secondary btn-sm" id="btn-pl-edit-meta" style="display:none;" onclick="Admin.openPriceListModal(Admin.activePriceListId)">✏️ Sửa Thông Tin</button>
+                <button class="btn btn-secondary btn-sm" id="btn-pl-delete" style="display:none; color:var(--accent-rose);" onclick="Admin.deleteActivePriceList()">🗑️ Xóa</button>
+              </div>
+            </div>
+
+            <!-- Bộ lọc nhóm bảng giá đã sắp xếp + Tìm kiếm -->
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px;">
+              <div style="display:flex; flex-wrap:wrap; gap:6px;" id="admin-prices-cat-tabs">
+                <button class="filter-btn active" data-pcat="ALL" onclick="Admin.setPriceCatFilter('ALL')">Tất cả</button>
+                <button class="filter-btn" data-pcat="PAPER" onclick="Admin.setPriceCatFilter('PAPER')">📄 Giấy In</button>
+                <button class="filter-btn" data-pcat="DIGITAL" onclick="Admin.setPriceCatFilter('DIGITAL')">🖨️ In Nhanh KTS</button>
+                <button class="filter-btn" data-pcat="DOCUMENT" onclick="Admin.setPriceCatFilter('DOCUMENT')">📚 Tài Liệu &amp; Lò Xo</button>
+                <button class="filter-btn" data-pcat="FINISHING" onclick="Admin.setPriceCatFilter('FINISHING')">✂️ Gia Công</button>
+                <button class="filter-btn" data-pcat="OFFSET" onclick="Admin.setPriceCatFilter('OFFSET')">🏭 In Offset</button>
+                <button class="filter-btn" data-pcat="LARGE_FORMAT" onclick="Admin.setPriceCatFilter('LARGE_FORMAT')">🪧 Quảng Cáo</button>
+                <button class="filter-btn" data-pcat="OTHER" onclick="Admin.setPriceCatFilter('OTHER')">🚚 Vận Chuyển &amp; Chung</button>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <label id="admin-pl-only-ov-wrap" style="display:none; font-size:12px; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
+                  <input type="checkbox" id="admin-pl-only-ov" onchange="Admin.renderPricesTable()"> Chỉ xem mục giá riêng
+                </label>
+                <input type="text" id="admin-prices-search" class="form-control form-control-sm" style="width:210px;" placeholder="🔍 Tìm mã hoặc tên..." oninput="Admin.renderPricesTable()">
+              </div>
+            </div>
+
             <div class="table-responsive">
-              <table class="data-table">
-                <thead><tr><th>Nhóm</th><th>Mã</th><th>Tên Hạng Mục</th><th>Giá Vốn NCC (đ)</th><th>Đơn Vị</th><th style="color:var(--accent-green); text-align:right;">Giá Bán Gợi Ý (Margin 40%)</th></tr></thead>
+              <table class="data-table" id="admin-prices-table">
+                <thead id="admin-prices-thead">
+                  <tr><th>Nhóm</th><th>Mã</th><th>Tên Hạng Mục</th><th>Giá Vốn NCC (đ)</th><th>Đơn Vị</th><th style="color:var(--accent-green); text-align:right;">Giá Bán Gợi Ý (Margin 40%)</th></tr>
+                </thead>
                 <tbody id="admin-prices-tbody"></tbody>
               </table>
             </div>
@@ -2441,6 +2511,13 @@
           </div>
         </div>
 
+        <div class="form-group" style="margin-top: 10px;">
+          <label class="form-label">💲 Bảng Giá Áp Dụng (Để mặc định nếu khách dùng bảng giá chung)</label>
+          <select id="cust-price-list-id" class="form-control">
+            <option value="">⭐ Bảng Giá Mặc Định (Hệ Thống)</option>
+          </select>
+        </div>
+
         <div class="form-row" style="margin-top: 10px;">
           <div class="form-group" id="cust-tier-override-group">
             <label class="form-label">Hạng Khách Hàng (Tier System)</label>
@@ -2634,6 +2711,48 @@
         <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
         <button type="button" class="btn btn-secondary" onclick="Reports.saveStatement(false)">💾 Lưu Bảng Kê</button>
         <button type="button" class="btn btn-primary" onclick="Reports.saveStatement(true)">🖨️ Lưu &amp; In Bảng Kê</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: TẠO / SỬA BẢNG GIÁ RIÊNG ==================== -->
+  <div class="modal-overlay" id="modal-price-list">
+    <div class="modal-dialog" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 id="modal-pl-title">💲 Tạo Bảng Giá Riêng Mới</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="pl-id">
+        <div class="form-row">
+          <div class="form-group" style="flex:2;">
+            <label class="form-label">Tên Bảng Giá *</label>
+            <input type="text" id="pl-name" class="form-control" placeholder="VD: Bảng Giá Đại Lý / Bảng Giá Khách VIP">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Mã Bảng Giá</label>
+            <input type="text" id="pl-code" class="form-control" placeholder="VD: BG_VIP">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Mô Tả / Ghi Chú</label>
+          <input type="text" id="pl-desc" class="form-control" placeholder="VD: Áp dụng cho chuỗi F&amp;B, chiết khấu sâu trên giấy &amp; KTS">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Tỷ Suất Lợi Nhuận Mặc Định (% — để trống dùng 40%)</label>
+            <input type="number" id="pl-margin" class="form-control" min="0" max="85" step="1" placeholder="Mặc định 40%">
+          </div>
+          <div class="form-group" id="pl-adjust-wrap">
+            <label class="form-label">Điều Chỉnh Nhanh So Với Mặc Định (%)</label>
+            <input type="number" id="pl-adjust" class="form-control" min="-50" max="100" step="1" value="0" placeholder="VD: -10 giảm 10%">
+            <div style="font-size:11px; color:var(--text-dim); margin-top:2px;">Nhập 0 để kế thừa mặc định rồi tự chỉnh từng mục / Import Excel.</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="Admin.savePriceListMeta()">💾 Lưu Bảng Giá</button>
       </div>
     </div>
   </div>

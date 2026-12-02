@@ -142,6 +142,46 @@ function tablePrice(points, qty) {
   }
 }
 
+function appendOffsetFinishings(lines, fin, { qty, baseSheets, hasBackCover, P }) {
+  if (!Array.isArray(fin) || !fin.length) return;
+  if (fin.includes('CORNER_ROUND')) {
+    lines.push({ group: 'Gia công', name: `Bo 4 góc (${qty.toLocaleString('vi-VN')} cái)`, cost: round(qty * P('CORNER_ROUND', 150)) });
+  }
+  if (fin.includes('DIE_CUT_DEMI')) {
+    const sheets = Math.max(1, baseSheets || Math.ceil(qty / 10));
+    const demi = DEMI_TIERS.find(t => sheets <= t[0]) || DEMI_TIERS[DEMI_TIERS.length - 1];
+    lines.push({ group: 'Gia công', name: `Bế demi (${sheets.toLocaleString('vi-VN')} tờ × ${fmt(demi[1])})`, cost: Math.max(P('DIE_CUT_DEMI_MIN', 50000), round(sheets * demi[1])) });
+  }
+  if (fin.includes('DIE_CUT')) {
+    const sheets = Math.max(1, baseSheets || Math.ceil(qty / 4));
+    lines.push({ group: 'Gia công', name: 'Khuôn bế', cost: P('OFF_DIE_MOLD', 350000) });
+    lines.push({ group: 'Gia công', name: `Công bế (${sheets.toLocaleString('vi-VN')} tờ)`, cost: Math.max(P('OFF_DIE_MIN', 150000), round(Math.ceil(sheets / 1000) * P('OFF_DIE_PER_1000', 120000))) });
+  }
+  if (fin.includes('FOLD')) {
+    lines.push({ group: 'Gia công', name: `Gấp (${qty.toLocaleString('vi-VN')} tờ)`, cost: Math.max(P('OFF_FOLD_MIN', 50000), round(qty * P('OFF_FOLD', 30))) });
+  }
+  if (fin.includes('STAPLE_SADDLE')) {
+    lines.push({ group: 'Gia công', name: `Đóng ghim (${qty.toLocaleString('vi-VN')} cuốn)`, cost: round(qty * P('OFF_STAPLE', 400)) });
+  }
+  if (fin.includes('SPIRAL_BIND')) {
+    lines.push({ group: 'Gia công', name: `Đóng lò xo (${qty.toLocaleString('vi-VN')} cuốn)`, cost: round(qty * P('SPIRAL_BIND', 7000)) });
+  }
+  if (fin.includes('GLUE_BIND_A4') || fin.includes('GLUE_BIND_A5')) {
+    const a4 = fin.includes('GLUE_BIND_A4');
+    const tiers = a4 ? GLUE_A4 : GLUE_A5;
+    const unit = (tiers.find(t => qty <= t[0]) || tiers[tiers.length - 1])[1];
+    lines.push({ group: 'Gia công', name: `Ép keo nhiệt ${a4 ? 'A4' : 'A5'} (${qty.toLocaleString('vi-VN')} cuốn × ${fmt(unit)})`, cost: round(qty * unit) });
+    if (a4 && qty <= 20) lines.push({ group: 'Thiết lập', name: 'Phí mở máy keo nhiệt', cost: 40000 });
+    if (hasBackCover) lines.push({ group: 'Gia công', name: `Bìa 2 mặt (${qty.toLocaleString('vi-VN')} × ${fmt(a4 ? 4000 : 2000)})`, cost: round(qty * (a4 ? 4000 : 2000)) });
+  }
+  if (fin.includes('PERFECT_BIND')) {
+    lines.push({ group: 'Gia công', name: `Đóng keo gáy (${qty.toLocaleString('vi-VN')} cuốn)`, cost: round(qty * P('OFF_PERFECT_BIND', 2500)) });
+  }
+  if (fin.includes('GLUE_BOX')) {
+    lines.push({ group: 'Gia công', name: `Dán hộp/bao thư (${qty.toLocaleString('vi-VN')} cái)`, cost: Math.max(100000, round(qty * P('OFF_GLUE', 150))) });
+  }
+}
+
 function calcOffsetTable(input, P) {
   const qty = Math.max(1, parseInt(input.quantity) || 1);
   const tbl = OFFSET_PRICE_TABLES[input.offsetProduct];
@@ -149,6 +189,8 @@ function calcOffsetTable(input, P) {
   const { cost, note } = tablePrice(tbl.variants[variantKey], qty);
   const variantLabel = variantKey.startsWith('P') ? `${variantKey.slice(1)} trang` : variantKey;
   const lines = [{ group: 'In', name: `${tbl.label} — ${variantLabel}, ${qty.toLocaleString('vi-VN')} ${tbl.unit} (${note})`, cost }];
+  const fin = Array.isArray(input.finishing) ? input.finishing : [];
+  appendOffsetFinishings(lines, fin, { qty, baseSheets: Math.max(1, Math.ceil(qty / 10)), hasBackCover: false, P });
   return {
     lines,
     finalizeArgs: { minOrder: 0 },
@@ -174,10 +216,15 @@ const LF_MATERIALS = {
   POSTER: { name: 'Poster giấy ảnh', code: 'LF_POSTER', cost: 40000, rolls: [610, 914, 1070] }
 };
 
-function buildPriceLookup(db) {
+function buildPriceLookup(db, priceListId = null) {
   const map = {};
   try {
     db.prepare('SELECT code, base_cost FROM print_configs').all().forEach(r => { map[r.code] = r.base_cost; });
+    if (priceListId && priceListId !== 'DEFAULT') {
+      db.prepare('SELECT config_code, base_cost FROM price_list_items WHERE price_list_id = ?')
+        .all(priceListId)
+        .forEach(r => { map[r.config_code] = r.base_cost; });
+    }
   } catch (e) { /* bảng chưa có -> dùng giá dự phòng */ }
   return (code, fallback) => (map[code] !== undefined && map[code] !== null ? Number(map[code]) : fallback);
 }
@@ -317,7 +364,13 @@ function calcOffset(input, P) {
   const colorsFront = Math.max(0, Math.min(6, parseInt(input.colorsFront ?? 4)));
   const colorsBack = Math.max(0, Math.min(6, parseInt(input.colorsBack ?? 4)));
   const workAndTurn = !!input.workAndTurn && colorsBack > 0; // trở nhíp: 1 bộ kẽm in 2 mặt
-  const gsm = parseFloat(input.gsm) || 150;
+  // Giấy: hỗ trợ chọn mã giấy giống In Nhanh (C150, C300, F80, DECAL, I300...) hoặc nhóm giấy (COUCHE/FORT/IVORY)
+  const rawPaper = String(input.paper || input.paperType || 'C150').toUpperCase();
+  const gsmMatch = rawPaper.match(/(\d{2,3})/);
+  const gsm = parseFloat(input.gsm) || (gsmMatch ? parseInt(gsmMatch[1]) : 150);
+  const paperCategory = (rawPaper === 'FORT' || rawPaper.startsWith('F')) ? 'FORT'
+    : ((rawPaper === 'IVORY' || rawPaper.startsWith('I') || rawPaper.startsWith('B') || rawPaper.startsWith('D')) ? 'IVORY' : 'COUCHE');
+  const paperLabel = ['COUCHE', 'FORT', 'IVORY'].includes(rawPaper) ? `${rawPaper} ${gsm}gsm` : `${rawPaper} (${gsm}gsm)`;
   const margin = P('OFF_GRIPPER_MM', 5); // nhíp + lề
   const gap = P('OFF_GAP_MM', 0);         // tràn lề 3mm mỗi cạnh
 
@@ -337,11 +390,14 @@ function calcOffset(input, P) {
   const wasteSheets = Math.ceil(totalColors * wastePerColor + baseSheets * (wastePct + finishingWaste) / 100);
   const totalSheets = baseSheets + wasteSheets;
 
-  // Giấy: tính theo kg = m² × gsm / 1000
+  // Giấy: tính theo kg = m² × gsm / 1000 (hoặc theo tờ nếu là Decal)
   const sheetM2 = areaM2(sheet.w, sheet.h);
   const sheetKg = sheetM2 * gsm / 1000;
-  const paperKgPrice = P(`OFF_PAPER_KG_${input.paperType || 'COUCHE'}`, input.paperType === 'FORT' ? 24000 : 26000);
-  const paperCost = round(totalSheets * sheetKg * paperKgPrice);
+  const isDecalOff = rawPaper.includes('DECAL');
+  const paperKgPrice = P(`OFF_PAPER_KG_${paperCategory}`, paperCategory === 'FORT' ? 24000 : 26000);
+  const paperCost = isDecalOff
+    ? round(totalSheets * P(rawPaper, P('DECAL', 2000)) * (sheetM2 / areaM2(320, 430)))
+    : round(totalSheets * sheetKg * paperKgPrice);
 
   // Kẽm
   const plateUnit = sheet.w * sheet.h > 450 * 650 ? P('OFF_PLATE_LARGE', 180000) : P('OFF_PLATE', 120000);
@@ -354,7 +410,9 @@ function calcOffset(input, P) {
   const printCost = runThousands * runUnit * totalColors;
 
   const lines = [];
-  lines.push({ group: 'Vật tư', name: `Giấy ${gsm}gsm (${totalSheets} tờ × ${sheetKg.toFixed(3)}kg × ${fmt(paperKgPrice)}/kg)`, cost: paperCost });
+  lines.push({ group: 'Vật tư', name: isDecalOff
+    ? `Giấy ${paperLabel} (${totalSheets} tờ khổ ${sheet.label})`
+    : `Giấy ${paperLabel} (${totalSheets} tờ × ${sheetKg.toFixed(3)}kg × ${fmt(paperKgPrice)}/kg)`, cost: paperCost });
   lines.push({ group: 'Thiết lập', name: `Kẽm ${plates} tấm × ${fmt(plateUnit)}`, cost: plateCost });
   lines.push({ group: 'Thiết lập', name: 'Bình bản, ra phim/CTP', cost: P('OFF_IMPOSE', 50000) });
   lines.push({ group: 'In', name: `Công in ${totalColors} màu × ${runThousands}.000 lượt × ${fmt(runUnit)}`, cost: round(printCost) });
@@ -368,14 +426,7 @@ function calcOffset(input, P) {
   }
   const fin = Array.isArray(input.finishing) ? input.finishing : [];
   lines.push({ group: 'Gia công', name: 'Xén thành phẩm', cost: Math.max(P('OFF_CUT_MIN', 30000), round(baseSheets * P('OFF_CUT_PER_SHEET', 30))) });
-  if (fin.includes('DIE_CUT')) {
-    lines.push({ group: 'Gia công', name: 'Khuôn bế', cost: P('OFF_DIE_MOLD', 350000) });
-    lines.push({ group: 'Gia công', name: `Công bế (${baseSheets} tờ)`, cost: Math.max(P('OFF_DIE_MIN', 150000), round(Math.ceil(baseSheets / 1000) * P('OFF_DIE_PER_1000', 120000))) });
-  }
-  if (fin.includes('FOLD')) lines.push({ group: 'Gia công', name: `Gấp (${qty} tờ)`, cost: Math.max(P('OFF_FOLD_MIN', 50000), round(qty * P('OFF_FOLD', 30))) });
-  if (fin.includes('STAPLE_SADDLE')) lines.push({ group: 'Gia công', name: `Đóng ghim (${qty} cuốn)`, cost: round(qty * P('OFF_STAPLE', 400)) });
-  if (fin.includes('PERFECT_BIND')) lines.push({ group: 'Gia công', name: `Đóng keo gáy (${qty} cuốn)`, cost: round(qty * P('OFF_PERFECT_BIND', 2500)) });
-  if (fin.includes('GLUE_BOX')) lines.push({ group: 'Gia công', name: `Dán hộp/bao thư (${qty} cái)`, cost: Math.max(100000, round(qty * P('OFF_GLUE', 150))) });
+  appendOffsetFinishings(lines, fin, { qty, baseSheets, hasBackCover: colorsBack > 0, P });
 
   const colorLabel = `${colorsFront}/${colorsBack}${workAndTurn ? ' (trở nhíp)' : ''}`;
   return {
@@ -394,7 +445,7 @@ function calcOffset(input, P) {
       ['Giấy tiêu hao', `${(totalSheets * sheetKg).toFixed(1)} kg`]
     ],
     impositionNote: `Offset ${sheet.label}: ${layout.ups} con/tờ, in ${colorLabel}, ${plates} kẽm → ${baseSheets} tờ + ${wasteSheets} hao = ${totalSheets} tờ.`,
-    specs: `Offset, ${w}x${h}mm, giấy ${gsm}gsm, in ${colorLabel}, tờ in ${sheet.label}`
+    specs: `Offset, ${w}x${h}mm, giấy ${paperLabel}, in ${colorLabel}, tờ in ${sheet.label}`
   };
 }
 
@@ -691,7 +742,21 @@ function calcDocumentSpiral(input, P) {
 const GROUP_LABEL = { DIGITAL: 'In nhanh kỹ thuật số', OFFSET: 'In offset', LARGE_FORMAT: 'In quảng cáo', DOCUMENT_SPIRAL: 'Tài liệu & Đóng lò xo' };
 
 function calculatePrice(db, input) {
-  const P = buildPriceLookup(db);
+  // Tự động lấy bảng giá riêng của khách hàng nếu có (khách không gán thì dùng bảng giá mặc định)
+  let resolvedPL = null;
+  try {
+    let targetPlId = input.price_list_id || input.priceListId || null;
+    const custId = input.customer_id || input.customerId || null;
+    if (!targetPlId && custId) {
+      const cRow = db.prepare('SELECT price_list_id FROM customers WHERE id = ?').get(custId);
+      if (cRow && cRow.price_list_id) targetPlId = cRow.price_list_id;
+    }
+    if (targetPlId && targetPlId !== 'DEFAULT') {
+      resolvedPL = db.prepare('SELECT id, code, name, default_margin_pct FROM price_lists WHERE id = ? AND is_active = 1').get(targetPlId) || null;
+    }
+  } catch (e) { /* fallback mặc định */ }
+
+  const P = buildPriceLookup(db, resolvedPL?.id || null);
   const group = GROUP_LABEL[input.group] ? input.group : 'DIGITAL';
   const qty = Math.max(1, parseInt(input.quantity || input.so_luong_cuon) || 1);
   
@@ -701,11 +766,15 @@ function calculatePrice(db, input) {
       ? (OFFSET_PRICE_TABLES[input.offsetProduct] ? calcOffsetTable(input, P) : calcOffset(input, P)) 
       : (group === 'LARGE_FORMAT' ? calcLargeFormat(input, P) : calcDigital(input, P)));
 
+  const defaultMargin = (resolvedPL && resolvedPL.default_margin_pct !== null && resolvedPL.default_margin_pct !== undefined)
+    ? Number(resolvedPL.default_margin_pct)
+    : 40;
+
   const fin = finalize({
     lines: r.lines,
     quantity: qty,
     overheadPercent: input.overheadPercent ?? (group === 'DOCUMENT_SPIRAL' ? 0 : P('OVERHEAD_PCT', 10)),
-    marginPercent: input.marginPercent ?? 40,
+    marginPercent: input.marginPercent ?? defaultMargin,
     ...r.finalizeArgs
   });
 
@@ -715,6 +784,7 @@ function calculatePrice(db, input) {
     productName: input.productName || input.ten_san_pham || GROUP_LABEL[group],
     quantity: qty,
     baseUnit: input.unit || (group === 'DOCUMENT_SPIRAL' ? 'cuốn' : (group === 'LARGE_FORMAT' ? 'tấm' : 'tờ')),
+    priceList: resolvedPL ? { id: resolvedPL.id, code: resolvedPL.code, name: resolvedPL.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng giá mặc định' },
     lines: r.lines,
     metrics: r.metrics.map(([label, value]) => ({ label, value })),
     layout: r.layout,
