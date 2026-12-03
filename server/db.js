@@ -500,7 +500,9 @@ initDatabase();
     'ALTER TABLE customers ADD COLUMN portal_last_login DATETIME',
     'ALTER TABLE customers ADD COLUMN price_list_id TEXT',
     "ALTER TABLE orders ADD COLUMN source TEXT DEFAULT 'ERP'",
-    "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'"
+    "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'",
+    "ALTER TABLE orders ADD COLUMN delivery_time_text TEXT",
+    "ALTER TABLE order_items ADD COLUMN delivery_time TEXT"
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (e) { /* cột đã tồn tại */ }

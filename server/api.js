@@ -799,6 +799,7 @@ router.post('/orders', (req, res) => {
       customer_id,
       contact_id,
       delivery_deadline,
+      delivery_time_text,
       shipping_address,
       shipping_fee = 0,
       shipping_payer = 'CUSTOMER',
@@ -878,15 +879,15 @@ router.post('/orders', (req, res) => {
 
     const insertOrder = db.prepare(`
       INSERT INTO orders (
-        id, code, type, customer_id, contact_id, status, delivery_deadline, shipping_address,
+        id, code, type, customer_id, contact_id, status, delivery_deadline, delivery_time_text, shipping_address,
         shipping_fee, shipping_payer, shipping_method, tracking_code, recipient_name, recipient_phone, delivery_notes,
         vat_rate, vat_amount, discount_amount, total_selling, total_cost, gross_profit,
         deposit_amount, remaining_amount, payment_status, notes, created_by, created_by_user_id, show_cod_on_delivery
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     insertOrder.run(
-      id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, shipping_address || '',
+      id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
       parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
       parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost, gross_profit,
       parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod
@@ -896,8 +897,8 @@ router.post('/orders', (req, res) => {
     const insertItem = db.prepare(`
       INSERT INTO order_items (
         id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
-        supplier_id, file_url, unit_cost, total_cost, unit_price, total_price, profit, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     items.forEach(it => {
@@ -911,7 +912,7 @@ router.post('/orders', (req, res) => {
       insertItem.run(
         generateId('item'), id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
         it.paper_gsm || '', it.specs || '', it.imposition_info || '',
-        it.supplier_id || null, it.file_url || '',
+        it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
         uCost, tCost, uPrice, tPrice, profit, 'PENDING'
       );
     });
@@ -946,6 +947,7 @@ router.put('/orders/:id', (req, res) => {
       customer_id,
       contact_id,
       delivery_deadline,
+      delivery_time_text,
       shipping_address,
       shipping_fee = 0,
       shipping_payer = 'CUSTOMER',
@@ -1000,14 +1002,14 @@ router.put('/orders/:id', (req, res) => {
     // Update bảng orders
     db.prepare(`
       UPDATE orders SET
-        customer_id = ?, contact_id = ?, delivery_deadline = ?, shipping_address = ?,
+        customer_id = ?, contact_id = ?, delivery_deadline = ?, delivery_time_text = ?, shipping_address = ?,
         shipping_fee = ?, shipping_payer = ?, shipping_method = ?, tracking_code = ?, recipient_name = ?, recipient_phone = ?, delivery_notes = ?,
         vat_rate = ?, vat_amount = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
         gross_profit = ?, remaining_amount = ?, payment_status = ?, notes = ?, show_cod_on_delivery = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
-      customer_id, contact_id || null, delivery_deadline || null, shipping_address || '',
+      customer_id, contact_id || null, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
       parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
       parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost,
       gross_profit, remaining_amount, payment_status, notes, showCodVal,
