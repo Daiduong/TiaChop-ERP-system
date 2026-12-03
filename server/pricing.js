@@ -32,47 +32,210 @@ function fitOnSheet(sheetW, sheetH, itemW, itemH, margin = 0, gap = 0) {
 const sheetsNeeded = (qty, ups) => Math.ceil(qty / Math.max(1, ups));
 
 // ---------- Danh mục mặc định (giá dự phòng nếu bảng giá chưa có) ----------
-// ---------- BẢNG GIÁ NGỌC MINH 2026 (In nhanh kỹ thuật số) ----------
-// Bậc số lượng tờ (cận trên của từng bậc)
+// ---------- BẢNG GIÁ NGỌC MINH 2026 (In nhanh kỹ thuật số — Chuẩn 100% từ bảng giá 9 trang) ----------
+// Bậc số lượng tờ (12 bậc chính + bậc 13 giữ giá bậc 12)
 const DIG_TIER_MAX = [10, 30, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000];
-const DIG_TIER_LABELS = ['1-10', '11-30', '31-100', '101-150', '151-200', '201-300', '301-500', '501-750', '751-1.000', '1.001-1.500', '1.501-2.000', '2.001-3.000', '3.001-5.000'];
+const DIG_TIER_LABELS = ['1 - 10', '11 - 30', '31 - 100', '101 - 150', '151 - 200', '201 - 300', '301 - 500', '501 - 750', '751 - 1.000', '1.001 - 1.500', '1.501 - 2.000', '2.001 - 3.000', '3.001 - 5.000'];
 const digitalTierIndex = (sheets) => {
   const i = DIG_TIER_MAX.findIndex(m => sheets <= m);
   return i < 0 ? DIG_TIER_MAX.length - 1 : i;
 };
 
-// Khổ 32.5x43: đủ bảng (12 bậc, bậc 13 giữ giá bậc 12)
+// Trang 7-8: In gia công trên giấy (đơn giá in 1 mặt, chưa gồm giấy) — đủ 12 bậc chính xác cho cả 4 khổ
+const PRINT_330 = [4480, 4256, 2912, 2542, 2352, 2167, 1870, 1736, 1669, 1546, 1478, 1383];
+const LAM_330   = [5140, 4806, 3517, 3092, 2847, 2607, 2255, 2066, 1999, 1876, 1808, 1713];
+
 const PRINT_325 = [5936, 5600, 4189, 3853, 3640, 3506, 3343, 3086, 2951, 2766, 2621, 2391];
-const LAM_325 = [7256, 6755, 4849, 4458, 4201, 4034, 3783, 3465, 3331, 3146, 2923, 2771];
-// Khổ 33x36 và 32x48.7: bảng gốc chỉ có bậc đầu và bậc cuối -> nội suy theo đường cong khổ 32.5x43.
-// ⚠ Cần cập nhật số liệu từng bậc từ bảng Ngọc Minh để chính xác 100%.
-function interpCurve(base, first, last) {
-  const f0 = first / base[0], f1 = last / base[base.length - 1];
-  const n = base.length - 1;
-  const arr = base.map((v, i) => Math.round(v * (f0 + (f1 - f0) * i / n)));
-  arr[0] = first; arr[n] = last;
-  return arr;
-}
-const PRINT_330 = interpCurve(PRINT_325, 4480, 1383), LAM_330 = interpCurve(LAM_325, 5140, 1713);
-const PRINT_320 = interpCurve(PRINT_325, 6467, 2949), LAM_320 = interpCurve(LAM_325, 7567, 3449);
+const LAM_325   = [7256, 6755, 4849, 4458, 4201, 4034, 3783, 3465, 3331, 3146, 2923, 2771];
+
+const PRINT_320 = [6467, 6133, 4683, 4359, 4153, 4024, 3867, 3619, 3489, 3311, 3171, 2949];
+const LAM_320   = [7567, 7263, 5633, 5209, 4933, 4724, 4467, 4119, 3989, 3811, 3671, 3449];
+
+const PRINT_650 = [8904, 8400, 6284, 5780, 5460, 5259, 5015, 4629, 4427, 4149, 3932, 3587];
+const LAM_650   = [10884, 10133, 7274, 6687, 6302, 6051, 5675, 5198, 4997, 4719, 4385, 4157];
+
 const pad = (a) => [...a, a[a.length - 1]]; // bậc 3.001-5.000: giữ giá bậc cuối
 
 const DIGITAL_SHEETS = {
-  '330x360': { w: 330, h: 360, label: 'Khổ 33 x 36 cm', lot: 100000, side2: 2000, lamSurcharge: 800,
+  '330x360': {
+    w: 330, h: 360, label: 'Khổ 33 x 36 cm', printArea: '31.7 x 34.7 cm',
+    lot: 100000, side2: 2000, lamSurcharge: 800,
     print: { plain: pad(PRINT_330), lam: pad(LAM_330) },
-    paper: { C115: 450, C150: 650, C200: 860, C250: 1090, C300: 1290 } },
-  '325x430': { w: 325, h: 430, label: 'Khổ 32.5 x 43 cm', lot: 120000, side2: 4000, lamSurcharge: 1100,
+    paper: { C115: 450, C150: 650, C200: 860, C250: 1090, C300: 1290 }
+  },
+  '325x430': {
+    w: 325, h: 430, label: 'Khổ 32.5 x 43 cm', printArea: '31.7 x 42.4 cm',
+    lot: 120000, side2: 4000, lamSurcharge: 1100,
     print: { plain: pad(PRINT_325), lam: pad(LAM_325) },
-    paper: { C115: 482, C150: 680, C200: 900, C250: 1150, C300: 1400 } },
-  '320x487': { w: 320, h: 487, label: 'Khổ 32 x 48.7 cm', lot: 150000, side2: 4000, lamSurcharge: 1100,
+    paper: { C115: 482, C150: 680, C200: 900, C250: 1150, C300: 1400, I300: 1500 }
+  },
+  '320x487': {
+    w: 320, h: 487, label: 'Khổ 32 x 46 / 32 x 48.7 cm', printArea: '31.7 x 45.5 - 48.1 cm',
+    lot: 150000, side2: 4000, lamSurcharge: 1100,
     print: { plain: pad(PRINT_320), lam: pad(LAM_320) },
-    paper: { C115: 760, C150: 970, C200: 1210, C250: 1500, C300: 1940 } }
+    paper: { C115: 760, C150: 970, C200: 1210, C250: 1500, C300: 1940 }
+  },
+  '325x650': {
+    w: 325, h: 650, label: 'Khổ 32.5 x 65 cm', printArea: '31.7 x 63.5 cm',
+    lot: 180000, side2: 5000, lamSurcharge: 1500,
+    print: { plain: pad(PRINT_650), lam: pad(LAM_650) },
+    paper: { C115: 900, C150: 1250, C200: 1650, C250: 2100, C300: 2550 }
+  }
 };
 // Tương thích đơn cũ
 DIGITAL_SHEETS['320x430'] = DIGITAL_SHEETS['325x430'];
 DIGITAL_SHEETS['330x487'] = DIGITAL_SHEETS['320x487'];
 // Fort/Ford đồng giá với Couche cùng định lượng; F80 tính theo C115
-const DIG_PAPER_ALIAS = { F80: 'C115', F100: 'C115', F120: 'C115' };
+const DIG_PAPER_ALIAS = { F80: 'C115', F100: 'C115', F120: 'C115', F150: 'C150', F200: 'C200', F250: 'C250', F300: 'C300' };
+
+// Trang 2-6: Bảng giá In Nhanh Decal Dạng Tờ (đã bao gồm tiền giấy, chưa VAT, phí bế demi tính riêng)
+const DECAL_TIER_MAX = [7, 10, 13, 50, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 10000];
+const DECAL_TIER_LABELS = ['1 - 7', '8 - 10', '11 - 13', '14 - 50', '51 - 100', '101 - 150', '151 - 200', '201 - 300', '301 - 500', '501 - 750', '751 - 1.000', '1.001 - 1.500', '1.501 - 2.000', '2.001 - 3.000', '3.001 - 5.000', '5.001 - 10.000'];
+const DECAL_DEMI_BY_TIER = [8000, 7000, 6000, 2500, 2200, 2000, 1800, 1600, 1400, 1200, 1100, 1000, 950, 850, null, null];
+
+const DECAL_TABLES = {
+  DECAL_GIAY: {
+    title: 'DECAL GIẤY DẠNG TỜ',
+    subtitle: 'DECAL GIẤY',
+    code: 'GFHV-70/80',
+    specs: [
+      'Mặt làm bằng giấy trắng mờ 70gsm đạt tiêu chuẩn FSC, có thể bị thấm nước, xé rách.',
+      'Lớp đế làm bằng giấy kraft trắng 80gsm, có in logo.',
+      'Lớp keo dán là loại keo nóng, bám dính chắc ngay sau khi dán. Bảo quản từ -40°C đến 70°C.'
+    ],
+    tierCount: 15,
+    sizes: [
+      {
+        key: '330x360', label: '33x36cm', printArea: '31.7 x 34.7cm',
+        plain: [5665, 5665, 5665, 5665, 4250, 3910, 3740, 3580, 3330, 3210, 3160, 3050, 3000, 2910, 2870],
+        lam:   [6315, 6315, 6315, 6315, 4800, 4410, 4190, 3980, 3680, 3510, 3460, 3350, 3300, 3210, 3170]
+      },
+      {
+        key: '325x430', label: '32x43cm', printArea: '31.7 x 42.4cm',
+        plain: [7520, 7520, 7520, 7520, 5660, 5360, 5170, 5050, 4925, 4695, 4585, 4420, 4290, 4085, 3850],
+        lam:   [8270, 8270, 8270, 8270, 6260, 5910, 5760, 5530, 5325, 5040, 4930, 4765, 4635, 4430, 4180]
+      },
+      {
+        key: '320x487', label: '33x48,7cm', printArea: '31.7 x 48.1cm',
+        plain: [7925, 7925, 7925, 7925, 6065, 5765, 5575, 5455, 5330, 5100, 4990, 4825, 4695, 4490, 4380],
+        lam:   [8925, 8925, 8925, 8925, 6915, 6515, 6255, 6055, 5830, 5500, 5390, 5225, 5095, 4890, 4680]
+      }
+    ]
+  },
+  DECAL_NHUA: {
+    title: 'DECAL NHỰA DẠNG TỜ',
+    subtitle: 'DECAL NHỰA MỜ',
+    code: 'NMWV-54/140',
+    specs: [
+      'Mặt decal là màng nhựa tổng hợp màu trắng mờ 54µm, kháng nước, không rách.',
+      'Lớp đế bằng giấy kraft trắng 140gsm, có in logo.',
+      'Lớp keo nước, mới dán có thể bóc ra dễ dàng. Sử dụng từ -20°C đến 80°C.'
+    ],
+    tierCount: 15,
+    sizes: [
+      {
+        key: '330x360', label: '33x36cm', printArea: '31.7 x 34.7cm',
+        plain: [6270, 6270, 6270, 6270, 4850, 4750, 4560, 4380, 4110, 3980, 3920, 3800, 3730, 3640, 3550],
+        lam:   [8140, 8140, 8140, 8140, 6390, 5850, 5495, 5205, 4880, 4726, 4646, 4526, 4456, 4366, 4275]
+      },
+      {
+        key: '330x390', label: '33x39cm', printArea: '31.7 x 37.8cm',
+        plain: [6615, 6615, 6615, 6615, 5200, 4860, 4690, 4530, 4280, 4160, 4110, 4000, 3950, 3860, 3820],
+        lam:   [8520, 8520, 8520, 8520, 6790, 6030, 5623, 5363, 5060, 4908, 4823, 4713, 4663, 4573, 4515]
+      },
+      {
+        key: '325x430', label: '32x43cm', printArea: '31.7 x 42.4cm',
+        plain: [8180, 8180, 8180, 8180, 6320, 6020, 5830, 5710, 5585, 5355, 5245, 5080, 4950, 4745, null],
+        lam:   [10180, 10180, 10180, 10180, 8020, 7320, 6820, 6610, 6435, 6165, 6005, 5840, 5710, 5505, null]
+      },
+      {
+        key: '320x487', label: '33x48,7cm', printArea: '31.7 x 48.1cm',
+        plain: [8610, 8610, 8610, 8610, 6750, 6450, 6260, 6140, 6015, 5785, 5675, 5510, 5380, 5175, null],
+        lam:   [11550, 11550, 11550, 11550, 8850, 8265, 7760, 7350, 7035, 6670, 6560, 6395, 6265, 6065, null]
+      }
+    ]
+  },
+  DECAL_7MAU: {
+    title: 'DECAL NHỰA 7 MÀU',
+    subtitle: 'DECAL XI 7 MÀU - KHỔ GIẤY 33 X 39CM',
+    code: 'XI-7MAU-33x39',
+    specs: [
+      'Mặt màng nhựa PET màu PP, độ dày 25µm, kháng nước, không rách.',
+      'Lớp đế giấy kraft trắng 170gsm, có in logo.',
+      'Lớp keo nước, mới dán có thể bóc ra dễ dàng. Bảo quản từ -20°C đến 60°C.'
+    ],
+    tierCount: 15,
+    sizes: [
+      {
+        key: '330x390', label: '33x39cm', printArea: '31.7 x 37.8cm',
+        plain: [6965, 6965, 6965, 6965, 5550, 5210, 5040, 4880, 4630, 4510, 4460, 4350, 4300, 4210, 4170],
+        lam:   [8870, 8870, 8870, 8870, 7140, 6380, 5973, 5713, 5410, 5258, 5173, 5063, 5013, 4923, 4865]
+      }
+    ]
+  },
+  DECAL_XIBAC: {
+    title: 'DECAL NHỰA XI BẠC',
+    subtitle: 'DECAL XI BẠC MỜ - KHỔ GIẤY 33 X 39CM',
+    code: 'XMWV-25/170',
+    specs: [
+      'Mặt màng nhựa PET màu bạc mờ, độ dày 25µm, kháng nước, không rách.',
+      'Lớp đế giấy kraft trắng 170gsm, có in logo.',
+      'Lớp keo nước, mới dán có thể bóc ra dễ dàng. Bảo quản từ -20°C đến 60°C.'
+    ],
+    tierCount: 15,
+    sizes: [
+      {
+        key: '330x390', label: '33x39cm', printArea: '31.7 x 37.8cm',
+        plain: [6815, 6815, 6815, 6815, 5400, 5060, 4890, 4730, 4480, 4360, 4310, 4200, 4150, 4060, 4020],
+        lam:   [8720, 8720, 8720, 8720, 6990, 6230, 5823, 5563, 5260, 5108, 5023, 4913, 4863, 4773, 4715]
+      }
+    ]
+  },
+  DECAL_VO: {
+    title: 'DECAL VỠ DẠNG TỜ',
+    subtitle: 'DECAL VỠ DẺO - KHỔ GIẤY 32 X 35.3CM',
+    code: 'VDWV-70/170',
+    specs: [
+      'Mặt niêm phong dày 20µm, sau khi dán lên sản phẩm dễ vỡ vụn khi bị bóc gỡ.',
+      'Lớp đế giấy kraft trắng 160gsm, có in logo.',
+      'Lớp keo dầu. Bảo quản, sử dụng từ -20°C đến 60°C.'
+    ],
+    tierCount: 16,
+    sizes: [
+      {
+        key: '320x353', label: '32x35.3cm', printArea: '31.7 x 34.7cm',
+        plain: [13200, 13200, 13200, 13200, 11700, 11600, 11450, 11250, 11000, 10850, 10800, 10700, 10600, 10500, 10400, 10300],
+        lam:   [15000, 15000, 15000, 15000, 13300, 12700, 12400, 12100, 11750, 11550, 11500, 11400, 11300, 11200, 11150, 11050]
+      }
+    ]
+  }
+};
+
+// Trang 1: In tài liệu giấy Fort & Ép keo
+const BOOK_PRINT_RATES = [
+  { stt: 1, name: 'Giấy For 70 - In trắng đen', unit: '1 tờ', cost: 300, note: '' },
+  { stt: 2, name: 'Giấy For 80 - In trắng đen', unit: '1 tờ', cost: 350, note: '' },
+  { stt: 3, name: 'Giấy For 80 - In Màu (Ít màu)', unit: '1 tờ - 2 mặt', cost: 2200, note: 'In sách SL nhiều' },
+  { stt: 4, name: 'Giấy For 80 - In Màu (Nhiều màu)', unit: '1 tờ - 2 mặt', cost: 2600, note: 'In Konica' },
+  { stt: 5, name: 'Giấy For 80 - In Màu (Nhiều màu)', unit: '1 tờ - 1 mặt', cost: 1500, note: 'In Konica' }
+];
+
+// Trang 9: Bảng giá In - Bế Máy Cắt Mẫu AVITECH (In 1 mặt)
+const AVITECH_TABLES = {
+  rows: [
+    { label: 'Từ 1 đến 5 tờ (tính theo lô)', isLot: true, p33x36: 100000, p32x43: 120000, p32x48: 150000 },
+    { label: 'Từ tờ thứ 6 đến 10', isLot: false, p33x36: 10500, p32x43: 12000, p32x48: 12500 },
+    { label: 'Từ tờ thứ 11 đến 20', isLot: false, p33x36: 9000, p32x43: 10500, p32x48: 11000 },
+    { label: 'Từ tờ thứ 21 đến 30', isLot: false, p33x36: 7500, p32x43: 9500, p32x48: 10000 },
+    { label: 'Từ tờ thứ 31 đến 50', isLot: false, p33x36: 6500, p32x43: 8500, p32x48: 9000 },
+    { label: 'Từ tờ thứ 51 đến 100', isLot: false, p33x36: 6000, p32x43: 8000, p32x48: 8500 }
+  ],
+  notes: [
+    'In 2 mặt: Khổ 33x36 cộng thêm 2.000đ/tờ; khổ 32x43cm / 33x48cm cộng thêm 4.000đ/tờ.',
+    'Cán màng: Khổ 33x36 cộng thêm 800đ/tờ; khổ 32x43cm / 33x48cm cộng thêm 1.100đ/tờ.',
+    'Công thức tính: VD 15 tờ = Giá 10 tờ × đơn giá + Giá lô 1-5 tờ. Trên 100 tờ không tính tiền lô.'
+  ]
+};
 
 // Phí bế demi theo số tờ: [cận trên, đ/tờ]
 const DEMI_TIERS = [[7, 8000], [10, 7000], [13, 6000], [50, 2500], [100, 2200], [150, 2000], [200, 1800], [300, 1600], [500, 1400], [750, 1200], [1000, 1100], [1500, 1000], [2000, 950], [3000, 850]];
@@ -289,32 +452,56 @@ function calcDigital(input, P) {
   const tierLabel = DIG_TIER_LABELS[tierIdx];
 
   const paperCode = input.paper || 'C150';
-  const isDecal = paperCode === 'DECAL';
+  const decalKey = paperCode === 'DECAL' ? 'DECAL_GIAY'
+    : (DECAL_TABLES[paperCode] ? paperCode : (paperCode.includes('DECAL') ? 'DECAL_GIAY' : null));
+  const isDecal = !!decalKey;
   const lam = input.lamination || 'NONE';
-  const hasLam = lam !== 'NONE' && !isDecal;
+  const hasLam = lam !== 'NONE';
   const lamSides = lam.endsWith('_1S') ? 1 : 2;
 
   const lines = [];
-  // 1) Tiền in (đơn giá theo khổ & bậc số lượng, 1 mặt; không cán / có cán)
-  const printUnit = sheet.print[hasLam ? 'lam' : 'plain'][tierIdx];
-  let printCost;
-  if (impressions <= 5) {
-    printCost = sheet.lot; // ≤5 tờ: tiền lô cố định
-    lines.push({ group: 'In', name: `In ${impressions} lượt ${sheet.label} — tiền lô cố định`, cost: printCost });
+  if (isDecal) {
+    // Bảng giá Decal dạng tờ Ngọc Minh 2026 (đã bao gồm tiền giấy decal, chưa gồm bế demi)
+    const dTbl = DECAL_TABLES[decalKey];
+    const dSize = dTbl.sizes.find(s => s.key === (input.sheetSize || '325x430')) || dTbl.sizes[0];
+    const dTierIdx = (() => {
+      const idx = DECAL_TIER_MAX.findIndex((m, i) => i < dTbl.tierCount && sheets <= m);
+      return idx < 0 ? dTbl.tierCount - 1 : idx;
+    })();
+    const arr = hasLam ? dSize.lam : dSize.plain;
+    let unit = arr[dTierIdx];
+    // Nếu bậc cuối null (VD 3.001-5.000 khổ lớn Decal nhựa) thì lấy bậc gần nhất có giá
+    if (unit === null || unit === undefined) {
+      for (let i = dTierIdx - 1; i >= 0; i--) { if (arr[i] != null) { unit = arr[i]; break; } }
+    }
+    const dTierLbl = DECAL_TIER_LABELS[dTierIdx] || tierLabel;
+    lines.push({
+      group: 'In',
+      name: `${dTbl.subtitle} ${dSize.label} ${hasLam ? '(In + cán màng)' : '(In không cán)'} — ${sheets} tờ × ${fmt(unit)} (bậc ${dTierLbl}, đã gồm giấy)`,
+      cost: round(sheets * (unit || 0))
+    });
   } else {
-    printCost = impressions * printUnit;
-    lines.push({ group: 'In', name: `In ${sides === 2 ? '2 mặt' : '1 mặt'}${hasLam ? ' + cán' : ''} (${sheets} tờ × ${sides} mặt = ${impressions} lượt × ${fmt(printUnit)}, bậc ${tierLabel})`, cost: round(printCost) });
-  }
-  if (hasLam && lamSides === 2) {
-    lines.push({ group: 'Gia công', name: `Phụ phí cán 2 mặt (${sheets} tờ × ${fmt(sheet.lamSurcharge)})`, cost: round(sheets * sheet.lamSurcharge) });
-  }
+    // 1) Tiền in trên giấy (đơn giá theo khổ & bậc số lượng, 1 mặt; không cán / có cán)
+    const printUnit = sheet.print[hasLam ? 'lam' : 'plain'][tierIdx];
+    let printCost;
+    if (impressions <= 5) {
+      printCost = sheet.lot; // ≤5 tờ: tiền lô cố định
+      lines.push({ group: 'In', name: `In ${impressions} lượt ${sheet.label} — tiền lô cố định`, cost: printCost });
+    } else {
+      printCost = impressions * printUnit;
+      lines.push({ group: 'In', name: `In ${sides === 2 ? '2 mặt' : '1 mặt'}${hasLam ? ' + cán' : ''} (${sheets} tờ × ${sides} mặt = ${impressions} lượt × ${fmt(printUnit)}, bậc ${tierLabel})`, cost: round(printCost) });
+    }
+    if (hasLam && lamSides === 2) {
+      lines.push({ group: 'Gia công', name: `Phụ phí cán 2 mặt (${sheets} tờ × ${fmt(sheet.lamSurcharge)})`, cost: round(sheets * sheet.lamSurcharge) });
+    }
 
-  // 2) Tiền giấy (tính riêng theo khổ & định lượng). Ưu tiên đơn giá cập nhật từ print_configs nếu có
-  const configuredPaper = P(paperCode, null);
-  const paperUnit = isDecal
-    ? P('DECAL', 2000)
-    : (configuredPaper !== null ? configuredPaper : (sheet.paper[paperCode] ?? sheet.paper[DIG_PAPER_ALIAS[paperCode]] ?? sheet.paper.C150));
-  lines.push({ group: 'Vật tư', name: `Giấy ${paperCode} (${sheets} tờ × ${fmt(paperUnit)})`, cost: round(sheets * paperUnit) });
+    // 2) Tiền giấy (tính riêng theo khổ & định lượng). Ưu tiên đơn giá cập nhật từ print_configs nếu có
+    const configuredPaper = P(paperCode, null);
+    const paperUnit = configuredPaper !== null
+      ? configuredPaper
+      : (sheet.paper[paperCode] ?? sheet.paper[DIG_PAPER_ALIAS[paperCode]] ?? sheet.paper.C150);
+    lines.push({ group: 'Vật tư', name: `Giấy ${paperCode} (${sheets} tờ × ${fmt(paperUnit)})`, cost: round(sheets * paperUnit) });
+  }
 
   // 3) Gia công
   const fin = Array.isArray(input.finishing) ? input.finishing : [];
@@ -794,4 +981,9 @@ function calculatePrice(db, input) {
   };
 }
 
-module.exports = { calculatePrice, fitOnSheet, sheetsNeeded, areaM2, inchToMm, DIGITAL_SHEETS, OFFSET_SHEETS, OFFSET_PRICE_TABLES, LF_MATERIALS, calcDocumentSpiral };
+module.exports = {
+  calculatePrice, fitOnSheet, sheetsNeeded, areaM2, inchToMm,
+  DIG_TIER_LABELS, DIGITAL_SHEETS, DECAL_TIER_LABELS, DECAL_DEMI_BY_TIER, DECAL_TABLES,
+  BOOK_PRINT_RATES, AVITECH_TABLES, DEMI_TIERS, GLUE_A4, GLUE_A5,
+  OFFSET_SHEETS, OFFSET_PRICE_TABLES, LF_MATERIALS, calcDocumentSpiral
+};

@@ -236,6 +236,7 @@ window.Admin = {
       console.error('loadPriceLists error:', e);
     }
     await this.loadActivePriceListItems();
+    if (this.activePriceView === 'kts') await this.loadKtsCatalogView();
   },
 
   renderPriceListSelector() {
@@ -279,6 +280,159 @@ window.Admin = {
     this.activePriceListId = id || 'DEFAULT';
     this.renderPriceListSelector();
     await this.loadActivePriceListItems();
+    if (this.activePriceView === 'kts') await this.loadKtsCatalogView();
+  },
+
+  activePriceView: 'kts',
+
+  switchPriceView(view) {
+    this.activePriceView = view === 'items' ? 'items' : 'kts';
+    document.getElementById('btn-pv-kts')?.classList.toggle('active', this.activePriceView === 'kts');
+    document.getElementById('btn-pv-items')?.classList.toggle('active', this.activePriceView === 'items');
+    const ktsEl = document.getElementById('admin-prices-kts-view');
+    const itemsEl = document.getElementById('admin-prices-items-view');
+    const modeBar = document.getElementById('admin-kts-mode-bar');
+    if (ktsEl) ktsEl.style.display = this.activePriceView === 'kts' ? '' : 'none';
+    if (itemsEl) itemsEl.style.display = this.activePriceView === 'items' ? '' : 'none';
+    if (modeBar) modeBar.style.display = this.activePriceView === 'kts' ? 'flex' : 'none';
+    if (this.activePriceView === 'kts') this.loadKtsCatalogView();
+  },
+
+  printPriceBookPDF(mode = 'selling') {
+    const id = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+    window.open(`/api/admin/price-lists/${id}/print?mode=${encodeURIComponent(mode)}`, '_blank');
+  },
+
+  async loadKtsCatalogView() {
+    const container = document.getElementById('admin-kts-sections');
+    if (!container) return;
+    const mode = document.getElementById('admin-kts-mode')?.value || 'selling';
+    try {
+      const data = await this.api(`/price-lists/${encodeURIComponent(this.activePriceListId || 'DEFAULT')}/kts-catalog?mode=${mode}`);
+      const fmt = n => (n === null || n === undefined) ? '-' : Math.round(n).toLocaleString('vi-VN');
+      const modeBadge = data.mode === 'cost'
+        ? '<span class="badge badge-unpaid">🏭 Giá Vốn Nội Bộ</span>'
+        : `<span class="badge badge-paid">💰 Giá Bán Cho Khách (Margin ${data.margin_pct}%)</span>`;
+
+      const sections = [];
+
+      // 1. In Tài Liệu & Ép Keo A4 / A5
+      sections.push(`
+        <details open style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center;">
+            <span>📚 Mục 1: In Tài Liệu Giấy Fort &amp; Ép Keo Nhiệt A4 / A5</span>
+            ${modeBadge}
+          </summary>
+          <div style="margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px;">
+            <div class="table-responsive">
+              <div style="font-size:12px; font-weight:700; margin-bottom:6px;">In tài liệu Fort 70/80</div>
+              <table class="data-table">
+                <thead><tr><th>Nội dung</th><th>ĐVT</th><th style="text-align:right;">Đơn giá</th></tr></thead>
+                <tbody>${data.bookRates.map(r => `<tr><td>${this.esc(r.name)}</td><td>${this.esc(r.unit)}</td><td style="text-align:right; font-weight:700;">${fmt(r.price)} đ</td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+            <div class="table-responsive">
+              <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Ép keo nhiệt A4 (Bìa 1 mặt + keo + cắt)</div>
+              <table class="data-table">
+                <thead><tr><th>Số lượng</th><th style="text-align:right;">Đơn giá / cuốn</th></tr></thead>
+                <tbody>${data.glueA4.map(r => `<tr><td>${this.esc(r.label)}</td><td style="text-align:right; font-weight:700;">${fmt(r.price)} đ</td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+            <div class="table-responsive">
+              <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Ép keo nhiệt A5 (Bìa 1 mặt + keo + cắt)</div>
+              <table class="data-table">
+                <thead><tr><th>Số lượng</th><th style="text-align:right;">Đơn giá / cuốn</th></tr></thead>
+                <tbody>${data.glueA5.map(r => `<tr><td>${this.esc(r.label)}</td><td style="text-align:right; font-weight:700;">${fmt(r.price)} đ</td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      `);
+
+      // 2-6. 5 Bảng giá Decal Dạng Tờ
+      data.decals.forEach((d, idx) => {
+        const thead = d.sizes.length > 1
+          ? `<thead>
+              <tr><th rowspan="2">Số lượng (tờ)</th>${d.sizes.map(sz => `<th colspan="2" style="text-align:center;">${this.esc(sz.label)}</th>`).join('')}<th rowspan="2" style="text-align:right;">Bế demi</th></tr>
+              <tr>${d.sizes.map(() => '<th style="text-align:right;">Không cán</th><th style="text-align:right;">+ Cán màng</th>').join('')}</tr>
+            </thead>`
+          : `<thead><tr><th>Số lượng (tờ)</th><th style="text-align:right;">In không cán</th><th style="text-align:right;">In + cán màng</th><th style="text-align:right;">Bế demi</th></tr></thead>`;
+
+        const rows = d.tiers.map((tLbl, ti) => `
+          <tr>
+            <td><strong>${this.esc(tLbl)}</strong></td>
+            ${d.sizes.map(sz => `<td style="text-align:right;">${fmt(sz.plain[ti])}</td><td style="text-align:right; color:var(--primary-light); font-weight:600;">${fmt(sz.lam[ti])}</td>`).join('')}
+            <td style="text-align:right; color:var(--accent-amber);">${d.demi[ti] == null ? 'Liên hệ' : fmt(d.demi[ti])}</td>
+          </tr>`).join('');
+
+        sections.push(`
+          <details ${idx === 0 ? 'open' : ''} style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+            <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center;">
+              <span>🏷️ Mục ${idx + 2}: ${this.esc(d.subtitle)} (${this.esc(d.code)}) — Đã gồm tiền giấy</span>
+              <span style="font-size:11.5px; color:var(--text-muted);">${d.sizes.map(s => s.label).join(' • ')}</span>
+            </summary>
+            <div style="font-size:11.5px; color:var(--text-muted); margin:8px 0;">${d.specs.map(s => `• ${this.esc(s)}`).join(' &nbsp; ')}</div>
+            <div class="table-responsive"><table class="data-table">${thead}<tbody>${rows}</tbody></table></div>
+          </details>
+        `);
+      });
+
+      // 7-8. In Gia Công Trên Giấy (4 khổ)
+      const sheetCards = data.paperSheets.map(sh => {
+        const paperSummary = Object.entries(sh.paper).map(([k, v]) => `${k}: <strong>${fmt(v)}đ</strong>`).join(' • ');
+        const rows = sh.tiers.map((tLbl, i) => `
+          <tr>
+            <td><strong>${this.esc(tLbl)}</strong></td>
+            <td style="text-align:right;">${fmt(sh.plain[i])} đ</td>
+            <td style="text-align:right; color:var(--primary-light); font-weight:600;">${fmt(sh.lam[i])} đ</td>
+          </tr>`).join('');
+        return `
+          <div style="border:1px solid var(--border-subtle); border-radius:8px; padding:10px; background:rgba(0,0,0,0.18);">
+            <div style="font-weight:700; font-size:13px; color:#38bdf8; margin-bottom:4px;">📄 ${this.esc(sh.label)} <span style="font-size:11px; color:var(--text-dim); font-weight:400;">(Vùng in: ${this.esc(sh.printArea)})</span></div>
+            <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Tiền giấy/tờ: ${paperSummary}</div>
+            <div class="table-responsive"><table class="data-table"><thead><tr><th>SL (tờ)</th><th style="text-align:right;">Không cán</th><th style="text-align:right;">+ Cán màng</th></tr></thead><tbody>${rows}</tbody></table></div>
+          </div>`;
+      }).join('');
+
+      sections.push(`
+        <details open style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center;">
+            <span>🖨️ Mục 7 &amp; 8: In Gia Công Trên Giấy — Đủ 4 Khổ Chuẩn (Đơn giá 1 mặt, cộng thêm tiền giấy)</span>
+            ${modeBadge}
+          </summary>
+          <div style="margin-top:12px; display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:12px;">
+            ${sheetCards}
+          </div>
+        </details>
+      `);
+
+      // 9. In - Bế Máy Cắt Mẫu Avitech
+      sections.push(`
+        <details style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center;">
+            <span>✂️ Mục 9: Bảng Giá In - Bế Máy Cắt Mẫu AVITECH (3 Khổ)</span>
+            ${modeBadge}
+          </summary>
+          <div class="table-responsive" style="margin-top:10px;">
+            <table class="data-table">
+              <thead><tr><th>Số lượng</th><th style="text-align:right;">33 x 36 cm</th><th style="text-align:right;">32 x 43 cm</th><th style="text-align:right;">32 x 48 cm</th></tr></thead>
+              <tbody>
+                ${data.avitech.rows.map(r => {
+                  const pfx = r.isLot ? '' : '+ ';
+                  const sfx = r.isLot ? ' đ/lô' : ' đ/tờ';
+                  return `<tr><td><strong>${this.esc(r.label)}</strong></td><td style="text-align:right;">${pfx}${fmt(r.p33x36)}${sfx}</td><td style="text-align:right;">${pfx}${fmt(r.p32x43)}${sfx}</td><td style="text-align:right;">${pfx}${fmt(r.p32x48)}${sfx}</td></tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:8px;">${data.avitech.notes.map(n => `<div>• ${this.esc(n)}</div>`).join('')}</div>
+        </details>
+      `);
+
+      container.innerHTML = sections.join('');
+    } catch (e) {
+      container.innerHTML = `<div style="color:var(--accent-rose); padding:16px;">❌ Lỗi tải bảng giá KTS: ${this.esc(e.message)}</div>`;
+    }
   },
 
   async loadActivePriceListItems() {

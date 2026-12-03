@@ -309,7 +309,7 @@ router.post('/quote', (req, res) => {
     const listPrice = Math.round(Number(calc.suggestedSellingPrice) || 0);
     const discountAmount = Math.round(listPrice * discountPct / 100);
     const afterDiscount = Math.max(0, listPrice - discountAmount);
-    const vatRate = input.include_vat ? 8 : 0;
+    const vatRate = 8;
     const vatAmount = Math.round(afterDiscount * vatRate / 100);
     const finalTotal = afterDiscount + vatAmount;
     const qty = Math.max(1, Number(calc.quantity) || 1);
@@ -424,7 +424,7 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const listPrice = Math.round(Number(calc.suggestedSellingPrice) || 0);
     const discountAmount = Math.round(listPrice * discountPct / 100);
     const afterDiscount = Math.max(0, listPrice - discountAmount);
-    const vatRate = b.include_vat ? 8 : 0;
+    const vatRate = 8;
     const vatAmount = Math.round(afterDiscount * vatRate / 100);
     const grandTotal = afterDiscount + vatAmount;
 

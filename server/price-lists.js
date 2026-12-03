@@ -534,6 +534,534 @@ router.post('/price-lists/:id/import', requireRole('ADMIN'), async (req, res) =>
   }
 });
 
+// ==========================================
+// BẢNG GIÁ IN NHANH KTS 2026 (9 MỤC DỄ HIỂU + XUẤT MẪU PDF 9 TRANG)
+// ==========================================
+function getCompanySettings() {
+  const rows = db.prepare('SELECT key, value FROM settings').all();
+  const s = {};
+  rows.forEach(r => { s[r.key] = r.value; });
+  return s;
+}
+
+function getEffectiveMarginAndFactor(priceListId, queryMode, queryMargin) {
+  let pl = null;
+  if (priceListId && priceListId !== 'DEFAULT') {
+    pl = db.prepare('SELECT * FROM price_lists WHERE id = ?').get(priceListId) || null;
+  }
+  const mode = queryMode === 'cost' ? 'cost' : 'selling';
+  const defaultMargin = (pl && pl.default_margin_pct !== null && pl.default_margin_pct !== undefined)
+    ? Number(pl.default_margin_pct) : 40;
+  const marginPct = (queryMargin !== undefined && queryMargin !== '' && !Number.isNaN(Number(queryMargin)))
+    ? Math.min(85, Math.max(0, Number(queryMargin)))
+    : defaultMargin;
+  const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - marginPct / 100);
+  const priceFn = (v, roundStep = 50) => {
+    if (v === null || v === undefined) return null;
+    if (mode === 'cost') return Math.round(Number(v));
+    const raw = Number(v) / div;
+    return Math.round(raw / roundStep) * roundStep;
+  };
+  return { pl, mode, marginPct, priceFn };
+}
+
+router.get('/price-lists/:id/kts-catalog', requireRole('ADMIN'), (req, res) => {
+  try {
+    const pricing = require('./pricing');
+    const { pl, mode, marginPct, priceFn } = getEffectiveMarginAndFactor(req.params.id, req.query.mode, req.query.margin);
+
+    const mapArr = (arr, step = 50) => arr.map(v => priceFn(v, step));
+    const paperSheets = ['330x360', '325x430', '320x487', '325x650'].map(k => {
+      const sh = pricing.DIGITAL_SHEETS[k];
+      const paperPrices = {};
+      Object.entries(sh.paper).forEach(([pk, pv]) => { paperPrices[pk] = priceFn(pv, 10); });
+      return {
+        key: k,
+        label: sh.label,
+        printArea: sh.printArea,
+        tiers: pricing.DIG_TIER_LABELS.slice(0, 12),
+        plain: mapArr(sh.print.plain.slice(0, 12), 50),
+        lam: mapArr(sh.print.lam.slice(0, 12), 50),
+        paper: paperPrices
+      };
+    });
+
+    const decals = Object.entries(pricing.DECAL_TABLES).map(([key, d]) => ({
+      key,
+      title: d.title,
+      subtitle: d.subtitle,
+      code: d.code,
+      specs: d.specs,
+      tiers: pricing.DECAL_TIER_LABELS.slice(0, d.tierCount),
+      demi: pricing.DECAL_DEMI_BY_TIER.slice(0, d.tierCount).map(v => v === null ? null : priceFn(v, 50)),
+      sizes: d.sizes.map(sz => ({
+        key: sz.key,
+        label: sz.label,
+        printArea: sz.printArea,
+        plain: mapArr(sz.plain, 50),
+        lam: mapArr(sz.lam, 50)
+      }))
+    }));
+
+    const bookRates = pricing.BOOK_PRINT_RATES.map(r => ({ ...r, price: priceFn(r.cost, 50) }));
+    const glueA4 = pricing.GLUE_A4.map(([max, c], idx) => ({
+      label: idx === 0 ? '1 cuốn' : (idx === 1 ? '2 cuốn' : (idx === 2 ? '3 - 10 cuốn' : (idx === 3 ? '11 - 50 cuốn' : (idx === 4 ? '51 - 100 cuốn' : 'Từ 101 cuốn trở lên')))),
+      price: priceFn(c, 500)
+    }));
+    const glueA5 = pricing.GLUE_A5.map(([max, c], idx) => ({
+      label: idx === 0 ? '1 - 5 cuốn' : (idx === 1 ? '6 - 10 cuốn' : (idx === 2 ? '11 - 50 cuốn' : (idx === 3 ? '51 - 100 cuốn' : 'Từ 101 cuốn trở lên'))),
+      price: priceFn(c, 500)
+    }));
+    const avitech = {
+      rows: pricing.AVITECH_TABLES.rows.map(r => ({
+        ...r,
+        p33x36: priceFn(r.p33x36, r.isLot ? 1000 : 500),
+        p32x43: priceFn(r.p32x43, r.isLot ? 1000 : 500),
+        p32x48: priceFn(r.p32x48, r.isLot ? 1000 : 500)
+      })),
+      notes: pricing.AVITECH_TABLES.notes
+    };
+
+    res.json({
+      price_list: pl ? { id: pl.id, code: pl.code, name: pl.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng Giá Mặc Định' },
+      mode,
+      margin_pct: marginPct,
+      bookRates,
+      glueA4,
+      glueA5,
+      decals,
+      paperSheets,
+      avitech
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Xuất Bảng Giá KTS 9 trang đẹp chuẩn mẫu PDF (In / Lưu PDF)
+router.get('/price-lists/:id/print', requireRole('ADMIN'), (req, res) => {
+  try {
+    const pricing = require('./pricing');
+    const S = getCompanySettings();
+    const { pl, mode, marginPct, priceFn } = getEffectiveMarginAndFactor(req.params.id, req.query.mode, req.query.margin);
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmt = n => (n === null || n === undefined) ? '-' : Math.round(n).toLocaleString('en-US');
+
+    const companyName = S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const companySlogan = S.company_slogan || 'Dịch Vụ & Thương Mại In Ấn Chuyên Nghiệp';
+    const companyAddr = S.company_address || 'TP. Hồ Chí Minh';
+    const companyHotline = S.company_hotline || '0917 667 937';
+    const companyEmail = S.company_email || 'in@tiachop.com';
+    const year = new Date().getFullYear();
+    const plBadge = pl ? `${pl.name} (${pl.code})` : (mode === 'cost' ? 'GIÁ VỐN NỘI BỘ' : 'BẢNG GIÁ KHÁCH HÀNG');
+
+    const pageHeader = (bigTitle, subTitle) => `
+      <div class="pg-top">
+        <div class="brand-box">
+          <div class="brand-logo">⚡</div>
+          <div>
+            <div class="brand-name">${esc(companyName)}</div>
+            <div class="brand-sub">${esc(companySlogan)}</div>
+          </div>
+        </div>
+        <div class="year-badge">
+          <div class="yb-title">BẢNG GIÁ ${year}</div>
+          <div class="yb-pill">${esc(plBadge)}</div>
+        </div>
+      </div>
+      <div class="hero-title">${bigTitle}</div>
+      ${subTitle ? `<div class="hero-sub">${subTitle}</div>` : ''}
+      <div class="hero-line"></div>
+    `;
+
+    const pageFooter = (pageNo) => `
+      <div class="pg-footer">
+        <div>
+          <div style="font-weight:700; font-size:10.5pt; letter-spacing:0.3px;">${esc(companyName)}</div>
+          <div style="font-size:8.5pt; opacity:0.9; margin-top:2px;">${esc(companyAddr)} • Hotline: ${esc(companyHotline)} • Email: ${esc(companyEmail)}</div>
+        </div>
+        <div class="pg-num">Trang ${pageNo}/9</div>
+      </div>
+    `;
+
+    // ---- TRANG 1: BẢNG TÍNH IN SÁCH / FORT & ÉP KEO A4 / A5 ----
+    const p1BookRows = pricing.BOOK_PRINT_RATES.map(r => `
+      <tr>
+        <td class="tc">${r.stt}</td>
+        <td>${esc(r.name)}</td>
+        <td class="tc">${esc(r.unit)}</td>
+        <td class="tr fw">${fmt(priceFn(r.cost, 50))}</td>
+        <td class="tc">${esc(r.note)}</td>
+      </tr>
+    `).join('');
+
+    const glueA4Labels = ['1 cuốn', '2 cuốn', '3 - 10 cuốn', '11 - 50 cuốn', 'Từ 51 - 100 cuốn', 'Từ 101 cuốn trở lên'];
+    const p1GlueA4 = pricing.GLUE_A4.map(([, c], i) => `
+      <tr>
+        <td class="tc">${i + 1}</td>
+        <td>${glueA4Labels[i]}</td>
+        <td class="tc">Cuốn</td>
+        <td class="tr fw">${fmt(priceFn(c, 500))} đ</td>
+      </tr>
+    `).join('');
+
+    const glueA5Labels = ['1 - 5 cuốn', '6 - 10 cuốn', '11 - 50 cuốn', '51 - 100 cuốn', '101 cuốn trở lên'];
+    const p1GlueA5 = pricing.GLUE_A5.map(([, c], i) => `
+      <tr>
+        <td class="tc">${i + 1}</td>
+        <td>${glueA5Labels[i]}</td>
+        <td class="tc">Cuốn</td>
+        <td class="tr fw">${fmt(priceFn(c, 500))} đ</td>
+      </tr>
+    `).join('');
+
+    const page1 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ IN TÀI LIỆU &amp; ÉP KEO', `${esc(companyAddr)} • Tel: ${esc(companyHotline)}`)}
+          <table class="ptable">
+            <thead><tr><th style="width:45px;">STT</th><th>Nội dung</th><th style="width:120px;">Đơn vị tính</th><th style="width:110px;">Đơn giá (đ)</th><th style="width:140px;">Ghi chú</th></tr></thead>
+            <tbody>${p1BookRows}</tbody>
+          </table>
+
+          <div class="p1-grid">
+            <div>
+              <div class="sec-pill">Ép keo nhiệt — Thành phẩm A4</div>
+              <table class="ptable">
+                <thead><tr><th style="width:42px;">STT</th><th>Số lượng</th><th style="width:70px;">ĐVT</th><th style="width:110px;">Đơn giá</th></tr></thead>
+                <tbody>${p1GlueA4}</tbody>
+              </table>
+
+              <div class="sec-pill" style="margin-top:14px;">Ép keo nhiệt — Thành phẩm A5</div>
+              <table class="ptable">
+                <thead><tr><th style="width:42px;">STT</th><th>Số lượng</th><th style="width:70px;">ĐVT</th><th style="width:110px;">Đơn giá</th></tr></thead>
+                <tbody>${p1GlueA5}</tbody>
+              </table>
+            </div>
+            <div class="note-card">
+              <div class="note-card-title">Lưu ý Ép keo nhiệt</div>
+              <p>+ Cộng thêm <strong>${fmt(priceFn(40000, 1000))}đ</strong> (Phí mở máy) vào tổng đơn hàng rồi chia lại số cuốn (áp dụng đơn ≤ 20 cuốn).</p>
+              <p>+ Với những cuốn nhiều file, giá tính theo khung số lượng của từng file tương ứng.</p>
+              <p><em>Ví dụ: 2 file - Mỗi file 1 cuốn áp dụng khung 1 cuốn; 2 file - Mỗi file 2 cuốn áp dụng khung 2 cuốn.</em></p>
+              <p>+ Đơn giá đã bao gồm <strong>in Bìa 1 mặt + Vô keo + Cắt thành phẩm</strong>.</p>
+              <p>+ Bìa 2 mặt: cộng <strong>${fmt(priceFn(4000, 500))}đ/bìa (A4)</strong>; cộng <strong>${fmt(priceFn(2000, 500))}đ/bìa (A5)</strong>.</p>
+            </div>
+          </div>
+
+          <div class="bottom-note">
+            <div class="bn-title">LƯU Ý</div>
+            <div class="bn-list">
+              <div>✓ A5 - Trắng đen số lượng ít: <strong>${fmt(priceFn(200, 50))}đ / tờ</strong> (Fort 70/80).</div>
+              <div>✓ Số lượng <strong>trên 20 cuốn</strong> — miễn phí phí mở máy ${fmt(priceFn(40000, 1000))}đ.</div>
+              <div>✓ Đơn giá chưa bao gồm thuế VAT.</div>
+            </div>
+          </div>
+        </div>
+        ${pageFooter(1)}
+      </div>
+    `;
+
+    // ---- TRANG 2 - 6: 5 TRANG BẢNG GIÁ DECAL DẠNG TỜ ----
+    const decalKeys = ['DECAL_GIAY', 'DECAL_NHUA', 'DECAL_7MAU', 'DECAL_XIBAC', 'DECAL_VO'];
+    const decalPages = decalKeys.map((dk, idx) => {
+      const d = pricing.DECAL_TABLES[dk];
+      const pageNo = idx + 2;
+      const multiSize = d.sizes.length > 1;
+
+      let theadHtml = '';
+      if (multiSize) {
+        theadHtml = `
+          <thead>
+            <tr>
+              <th rowspan="2" style="width:105px;">Số lượng (tờ)</th>
+              ${d.sizes.map(sz => `<th colspan="2">${esc(sz.label)}</th>`).join('')}
+              <th rowspan="2" style="width:76px;">Bế demi<br>(đ/tờ)</th>
+            </tr>
+            <tr>
+              ${d.sizes.map(() => '<th>In không cán</th><th>In + cán màng</th>').join('')}
+            </tr>
+          </thead>`;
+      } else {
+        theadHtml = `
+          <thead>
+            <tr>
+              <th style="width:130px;">Số lượng (tờ)</th>
+              <th>In không cán màng</th>
+              <th>In và cán màng</th>
+              <th style="width:120px;">Bế demi (đ/tờ)</th>
+            </tr>
+          </thead>`;
+      }
+
+      const bodyRows = [];
+      for (let t = 0; t < d.tierCount; t++) {
+        const demiRaw = pricing.DECAL_DEMI_BY_TIER[t];
+        const demiTxt = demiRaw === null ? 'Liên hệ' : fmt(priceFn(demiRaw, 50));
+        const cells = d.sizes.map(sz => `
+          <td class="tc">${sz.plain[t] == null ? '-' : fmt(priceFn(sz.plain[t], 50))}</td>
+          <td class="tc">${sz.lam[t] == null ? '-' : fmt(priceFn(sz.lam[t], 50))}</td>
+        `).join('');
+        bodyRows.push(`<tr><td class="tc fw">${pricing.DECAL_TIER_LABELS[t]}</td>${cells}<td class="tc fw">${demiTxt}</td></tr>`);
+      }
+
+      const areaRow = `
+        <tr class="area-row">
+          <td class="tc fw">Vùng in</td>
+          ${d.sizes.map(sz => `<td colspan="2" class="tc fw">${esc(sz.printArea)}</td>`).join('')}
+          <td class="tc">-</td>
+        </tr>`;
+
+      return `
+        <div class="a4-page">
+          <div class="pg-body">
+            ${pageHeader(`BẢNG GIÁ IN NHANH<br>${esc(d.title)}`, `NĂM ${year}`)}
+            <div class="sec-banner">
+              <span class="sb-ico">❖</span>
+              <div>
+                <div class="sb-main">${esc(d.subtitle)}</div>
+                <div class="sb-code">Mã decal: ${esc(d.code)}</div>
+              </div>
+            </div>
+            <div class="spec-box">
+              <div class="spec-title">ĐẶC ĐIỂM KỸ THUẬT</div>
+              <div class="spec-cols">
+                ${d.specs.map(sp => `<div class="spec-item"><span class="dot">●</span><span>${esc(sp)}</span></div>`).join('')}
+              </div>
+            </div>
+            <div class="unit-line">ĐVT: VNĐ/tờ &nbsp;•&nbsp; Giá chưa bao gồm VAT &nbsp;•&nbsp; Phí bế demi tính riêng theo số tờ</div>
+            <table class="ptable ${multiSize ? 'ptable-compact' : ''}">
+              ${theadHtml}
+              <tbody>${bodyRows.join('')}${areaRow}</tbody>
+            </table>
+            <div class="bottom-note">
+              <div class="bn-title">LƯU Ý</div>
+              <div class="bn-list">
+                <div>✓ Giá in trên đã bao gồm tiền giấy decal và chưa bao gồm VAT. Phí bế demi cộng riêng theo cột Bế demi; trên 3.000 tờ vui lòng liên hệ xác nhận.</div>
+                <div>✓ Vùng in cần chừa lề an toàn tối thiểu 5mm mỗi cạnh. File gửi in đã được bình sẵn hoàn chỉnh, định dạng PDF.</div>
+              </div>
+            </div>
+          </div>
+          ${pageFooter(pageNo)}
+        </div>
+      `;
+    }).join('');
+
+    // ---- TRANG 7 & 8: IN GIA CÔNG TRÊN GIẤY (4 KHỔ) ----
+    const renderPaperSheetBlock = (sheetKey) => {
+      const sh = pricing.DIGITAL_SHEETS[sheetKey];
+      const tiers = pricing.DIG_TIER_LABELS.slice(0, 12);
+      const paperLines = Object.entries(sh.paper)
+        .map(([k, v]) => `${k.replace(/^C/, '')}gsm - ${fmt(priceFn(v, 10))}đ`)
+        .join('<br>');
+
+      const trs = tiers.map((lbl, i) => `
+        <tr>
+          ${i === 0 ? `<td rowspan="${tiers.length}" class="tc fw" style="background:#f8fafc;">${esc(sh.label.replace('Khổ ', ''))}</td>` : ''}
+          <td class="tc">${lbl}</td>
+          <td class="tc fw">${fmt(priceFn(sh.print.plain[i], 50))}</td>
+          <td class="tc fw">${fmt(priceFn(sh.print.lam[i], 50))}</td>
+          ${i === 0 ? `<td rowspan="${tiers.length}" class="tc" style="font-size:8.5pt; line-height:1.55; background:#f8fafc;"><strong>Couche / Fort cùng giá</strong><br>${paperLines}</td>` : ''}
+        </tr>
+      `).join('');
+
+      return `
+        <div class="sec-pill" style="margin-top:10px;">IN GIA CÔNG TRÊN GIẤY — ${esc(sh.label.toUpperCase())}</div>
+        <table class="ptable ptable-compact">
+          <thead>
+            <tr>
+              <th style="width:115px;">KÍCH THƯỚC</th>
+              <th style="width:115px;">Số lượng (tờ)</th>
+              <th>In không cán màng</th>
+              <th>In và cán màng</th>
+              <th style="width:165px;">Tiền giấy</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${trs}
+            <tr class="area-row">
+              <td class="tc fw">Vùng in</td>
+              <td colspan="3" class="tc fw">${esc(sh.printArea)}</td>
+              <td class="tc">-</td>
+            </tr>
+          </tbody>
+        </table>
+      `;
+    };
+
+    const page7 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader(`BẢNG GIÁ IN GIA CÔNG<br>TRÊN GIẤY - NĂM ${year}`, `Kính gửi Quý khách hàng bảng giá in nhanh kỹ thuật số dạng tờ:`)}
+          ${renderPaperSheetBlock('330x360')}
+          ${renderPaperSheetBlock('325x430')}
+          <div class="note-strip"><strong>GHI CHÚ:</strong> • Đơn giá in 1 mặt. &nbsp;• Chi phí in chưa bao gồm giấy (cộng thêm cột Tiền giấy) và chưa gồm VAT.</div>
+        </div>
+        ${pageFooter(7)}
+      </div>
+    `;
+
+    const page8 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader(`BẢNG GIÁ IN GIA CÔNG<br>TRÊN GIẤY - NĂM ${year}`, '')}
+          ${renderPaperSheetBlock('320x487')}
+          ${renderPaperSheetBlock('325x650')}
+          <div class="note-strip"><strong>GHI CHÚ:</strong> • Đơn giá in 1 mặt. &nbsp;• Chi phí in chưa bao gồm giấy (cộng thêm cột Tiền giấy) và chưa gồm VAT.</div>
+        </div>
+        ${pageFooter(8)}
+      </div>
+    `;
+
+    // ---- TRANG 9: IN - BẾ MÁY CẮT MẪU AVITECH ----
+    const aviRows = pricing.AVITECH_TABLES.rows.map(r => {
+      const sfx = r.isLot ? 'đ/ lô' : 'đ / tờ';
+      const pfx = r.isLot ? '' : '+ ';
+      const step = r.isLot ? 1000 : 500;
+      return `
+        <tr>
+          <td class="tc fw">${esc(r.label)}</td>
+          <td class="tc">${pfx}${fmt(priceFn(r.p33x36, step))}${sfx}</td>
+          <td class="tc">${pfx}${fmt(priceFn(r.p32x43, step))}${sfx}</td>
+          <td class="tc">${pfx}${fmt(priceFn(r.p32x48, step))}${sfx}</td>
+        </tr>`;
+    }).join('');
+
+    const page9 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ IN - BẾ<br>MÁY CẮT MẪU AVITECH', 'Đơn giá (In 1 mặt)')}
+          <table class="ptable" style="margin-top:16px;">
+            <thead>
+              <tr>
+                <th style="width:210px;">Số lượng</th>
+                <th>33 x 36 cm</th>
+                <th>32 x 43 cm</th>
+                <th>32 x 48 cm</th>
+              </tr>
+            </thead>
+            <tbody>${aviRows}</tbody>
+          </table>
+
+          <div class="bottom-note" style="margin-top:26px;">
+            <div class="bn-title">GHI CHÚ</div>
+            <div class="bn-list">
+              <div>✓ In 2 mặt: Khổ 33x36 cộng thêm <strong>${fmt(priceFn(2000, 500))}đ/tờ</strong>; khổ 32x43cm / 33x48cm cộng thêm <strong>${fmt(priceFn(4000, 500))}đ/tờ</strong>.</div>
+              <div>✓ Cán màng: Khổ 33x36 cộng thêm <strong>${fmt(priceFn(800, 100))}đ/tờ</strong>; khổ 32x43cm / 33x48cm cộng thêm <strong>${fmt(priceFn(1100, 100))}đ/tờ</strong>.</div>
+              <div>✓ <strong>Công thức tính:</strong> VD 15 tờ = Giá 10 tờ × đơn giá + Giá lô 1-5 tờ. Trên 100 tờ không tính tiền lô.</div>
+            </div>
+          </div>
+        </div>
+        ${pageFooter(9)}
+      </div>
+    `;
+
+    const plIdEnc = encodeURIComponent(req.params.id || 'DEFAULT');
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Bảng Giá In Nhanh KTS ${year} — ${esc(companyName)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; background: #cbd5e1; color: #0f172a; }
+  .toolbar { position: sticky; top: 0; z-index: 99; background: #0f172a; color: #f8fafc; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; box-shadow: 0 2px 10px rgba(0,0,0,0.25); }
+  .toolbar-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .tbtn { border: none; border-radius: 6px; padding: 7px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  .tbtn-primary { background: #0284c7; color: #fff; }
+  .tbtn-secondary { background: #334155; color: #f8fafc; }
+  .tbtn-active { background: #16a34a; color: #fff; }
+  .tinput { background: #1e293b; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 6px 8px; width: 70px; font-size: 13px; }
+  .a4-page { width: 210mm; min-height: 297mm; margin: 14px auto; background: #fff; box-shadow: 0 6px 24px rgba(15,23,42,0.22); display: flex; flex-direction: column; justify-content: space-between; page-break-after: always; overflow: hidden; }
+  .a4-page:last-child { page-break-after: auto; }
+  .pg-body { padding: 10mm 12mm 6mm 12mm; flex: 1; }
+  .pg-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 6px; }
+  .brand-box { display: flex; align-items: center; gap: 10px; }
+  .brand-logo { width: 42px; height: 42px; border-radius: 10px; background: linear-gradient(135deg, #0284c7, #0c4a6e); color: #facc15; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 800; }
+  .brand-name { font-size: 13pt; font-weight: 800; color: #0c4a6e; }
+  .brand-sub { font-size: 8.5pt; color: #475569; }
+  .year-badge { background: #e0f2fe; border-radius: 10px; padding: 7px 14px; text-align: center; min-width: 145px; }
+  .yb-title { font-size: 10.5pt; font-weight: 800; color: #0c4a6e; border-bottom: 2px solid #0c4a6e; padding-bottom: 3px; margin-bottom: 4px; }
+  .yb-pill { background: #bae6fd; color: #0c4a6e; font-size: 7.5pt; font-weight: 700; padding: 2px 8px; border-radius: 6px; }
+  .hero-title { font-size: 20pt; font-weight: 900; color: #0b4f8a; line-height: 1.15; margin-top: 4px; }
+  .hero-sub { font-size: 10pt; color: #334155; margin-top: 3px; }
+  .hero-line { height: 2.5px; width: 170px; background: #0b4f8a; margin: 7px 0 10px 0; }
+  .sec-banner { background: #dbeafe; border-radius: 10px; padding: 8px 14px; display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .sb-ico { width: 32px; height: 32px; border-radius: 50%; background: #0b4f8a; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 14pt; flex-shrink: 0; }
+  .sb-main { font-size: 12.5pt; font-weight: 800; color: #0b4f8a; }
+  .sb-code { font-size: 9pt; font-weight: 700; color: #1e40af; }
+  .sec-pill { background: #dbeafe; color: #0b4f8a; font-weight: 800; font-size: 10.5pt; padding: 6px 14px; border-radius: 8px; margin-bottom: 6px; }
+  .spec-box { background: #eff6ff; border-radius: 10px; padding: 8px 12px; margin-bottom: 7px; }
+  .spec-title { font-size: 10.5pt; font-weight: 800; color: #0b4f8a; margin-bottom: 6px; }
+  .spec-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; font-size: 8.3pt; line-height: 1.4; color: #1e293b; }
+  .spec-item { display: flex; gap: 6px; align-items: flex-start; }
+  .spec-item .dot { color: #0b4f8a; font-size: 10pt; line-height: 1.1; }
+  .unit-line { font-size: 8.5pt; font-weight: 700; color: #0b4f8a; margin-bottom: 5px; }
+  .ptable { width: 100%; border-collapse: collapse; font-size: 9pt; }
+  .ptable th { background: #0b4f8a; color: #fff; padding: 6px 5px; border: 1px solid #93c5fd; font-weight: 700; text-align: center; }
+  .ptable td { padding: 4.5px 6px; border: 1px solid #bfdbfe; color: #0f172a; }
+  .ptable tbody tr:nth-child(even) { background: #f0f9ff; }
+  .ptable-compact { font-size: 8.2pt; }
+  .ptable-compact th { padding: 4.5px 4px; }
+  .ptable-compact td { padding: 3px 4px; }
+  .area-row td { background: #dbeafe !important; color: #0b4f8a !important; }
+  .tc { text-align: center; }
+  .tr { text-align: right; }
+  .fw { font-weight: 700; }
+  .p1-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 14px; margin-top: 12px; align-items: start; }
+  .note-card { background: #eff6ff; border-radius: 10px; padding: 12px 14px; font-size: 8.7pt; line-height: 1.5; color: #1e293b; }
+  .note-card-title { font-size: 12pt; font-weight: 800; color: #0b4f8a; margin-bottom: 8px; }
+  .note-card p { margin-bottom: 7px; }
+  .bottom-note { background: #e0f2fe; border-radius: 10px; padding: 10px 14px; margin-top: 10px; display: flex; gap: 14px; align-items: center; }
+  .bn-title { font-size: 11.5pt; font-weight: 900; color: #0b4f8a; white-space: nowrap; border-right: 2px solid #0b4f8a; padding-right: 12px; }
+  .bn-list { font-size: 8.3pt; line-height: 1.5; color: #0f172a; }
+  .note-strip { background: #e0f2fe; border-radius: 6px; padding: 6px 12px; margin-top: 8px; font-size: 8.5pt; color: #0b4f8a; }
+  .pg-footer { background: #0b4f8a; color: #fff; padding: 8px 12mm; display: flex; justify-content: space-between; align-items: center; }
+  .pg-num { font-weight: 700; font-size: 9.5pt; border-left: 1.5px solid rgba(255,255,255,0.5); padding-left: 12px; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none !important; }
+    .a4-page { margin: 0; box-shadow: none; width: 100%; min-height: 295mm; }
+    @page { size: A4 portrait; margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <strong>📑 Bảng Giá KTS ${year} (${esc(pl ? pl.name : 'Mặc Định')})</strong>
+      <button class="tbtn ${mode === 'selling' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadBook('selling')">💰 Giá Bán Cho Khách</button>
+      <button class="tbtn ${mode === 'cost' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadBook('cost')">🏭 Giá Vốn Nội Bộ</button>
+      ${mode === 'selling' ? `
+        <span>Margin (%):</span>
+        <input type="number" id="tb-margin" class="tinput" value="${marginPct}" min="0" max="85" step="1">
+        <button class="tbtn tbtn-secondary" onclick="reloadBook('selling')">Áp dụng</button>
+      ` : ''}
+    </div>
+    <div class="toolbar-group">
+      <button class="tbtn tbtn-primary" onclick="window.print()">🖨️ In / Lưu File PDF (9 Trang)</button>
+    </div>
+  </div>
+  ${page1}
+  ${decalPages}
+  ${page7}
+  ${page8}
+  ${page9}
+  <script>
+    function reloadBook(m) {
+      const mg = document.getElementById('tb-margin') ? document.getElementById('tb-margin').value : '${marginPct}';
+      window.location.href = '/api/admin/price-lists/${plIdEnc}/print?mode=' + m + '&margin=' + encodeURIComponent(mg);
+    }
+  </script>
+</body>
+</html>`;
+
+    res.type('html').send(html);
+  } catch (err) {
+    res.status(500).send('Lỗi xuất bảng giá mẫu: ' + err.message);
+  }
+});
+
 module.exports = {
   router,
   CATEGORY_ORDER,

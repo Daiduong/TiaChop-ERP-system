@@ -22,16 +22,142 @@ window.Portal = {
     return isNaN(dt) ? s : dt.toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   },
 
+  PRODUCT_CARDS: {
+    flyer_a5: {
+      name: 'Tờ rơi A5', group: 'DIGITAL', w: 148, h: 210, qty: 500, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', diecut: false, fold: false,
+      qtys: [100, 300, 500, 1000, 2000]
+    },
+    namecard: {
+      name: 'Namecard C300 (hộp 100 cái)', group: 'DIGITAL', w: 90, h: 54, qty: 5, unit: 'hộp', pcs: 100,
+      paper: 'C300', sides: 2, lam: 'MATTE_2S', diecut: false, fold: false,
+      qtys: [2, 5, 10, 20, 50]
+    },
+    sticker: {
+      name: 'Tem Decal / Sticker 6x6cm', group: 'DIGITAL', w: 60, h: 60, qty: 500, unit: 'tem', pcs: 1,
+      paper: 'DECAL', sides: 1, lam: 'MATTE_1S', diecut: true, fold: false,
+      qtys: [100, 300, 500, 1000, 2000]
+    },
+    flyer_a4: {
+      name: 'Tờ rơi A4', group: 'DIGITAL', w: 210, h: 297, qty: 500, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', diecut: false, fold: false,
+      qtys: [100, 300, 500, 1000, 2000]
+    },
+    banner: {
+      name: 'Bạt Hiflex / Standee', group: 'LARGE_FORMAT', w: 2000, h: 1000, qty: 1, unit: 'tấm', pcs: 1,
+      material: 'HIFLEX',
+      qtys: [1, 2, 5, 10, 20]
+    },
+    custom: {
+      name: 'Ấn phẩm tùy chỉnh', group: 'DIGITAL', w: 148, h: 210, qty: 200, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', diecut: false, fold: false,
+      qtys: [100, 200, 500, 1000], openAdvanced: true
+    }
+  },
+
   async init() {
     this.setupDragDrop();
     await Promise.all([this.loadCatalog(), this.loadMe()]);
-    this.triggerQuote();
+    this.selectProductCard('flyer_a5');
     // Tự động cập nhật trạng thái đơn hàng mỗi 15 giây khi đang ở tab Đơn Hàng
     this.state.pollTimer = setInterval(() => {
       if (!document.hidden && this.state.activeSection === 'orders' && this.state.customer) {
         this.loadMyOrders(true);
       }
     }, 15000);
+  },
+
+  selectProductCard(cardKey) {
+    const cfg = this.PRODUCT_CARDS[cardKey] || this.PRODUCT_CARDS.flyer_a5;
+    this.state.activeCard = cardKey;
+    document.querySelectorAll('#portal-product-cards .prod-card').forEach(b => {
+      b.classList.toggle('active', b.dataset.card === cardKey);
+    });
+
+    document.getElementById('wp-group').value = cfg.group;
+    this.onGroupChange(false);
+    document.getElementById('wp-name').value = cfg.name;
+    document.getElementById('wp-width').value = cfg.w;
+    document.getElementById('wp-height').value = cfg.h;
+    document.getElementById('wp-qty').value = cfg.qty;
+    this.state.unit = cfg.unit;
+    this.state.pcsPerUnit = cfg.pcs || 1;
+    const unitLbl = document.getElementById('wp-qty-unit-label');
+    if (unitLbl) unitLbl.textContent = cfg.unit;
+
+    if (cfg.group === 'DIGITAL') {
+      const pSel = document.getElementById('wp-paper');
+      if (pSel && [...pSel.options].some(o => o.value === cfg.paper)) pSel.value = cfg.paper;
+      document.getElementById('wp-sides').value = String(cfg.sides || 2);
+      document.getElementById('wp-lam').value = cfg.lam || 'NONE';
+      document.getElementById('wp-diecut').checked = !!cfg.diecut;
+      document.getElementById('wp-fold').checked = !!cfg.fold;
+    } else if (cfg.group === 'LARGE_FORMAT') {
+      const lfSel = document.getElementById('wp-lf-material');
+      if (lfSel && cfg.material) lfSel.value = cfg.material;
+    }
+
+    this.renderQtyChips(cfg.qtys || [100, 300, 500, 1000], cfg.unit, cfg.qty);
+    this.toggleAdvancedSpecs(!!cfg.openAdvanced);
+    this.updateSpecSummary();
+    this.triggerQuote();
+  },
+
+  renderQtyChips(qtys, unit, activeQty) {
+    const el = document.getElementById('portal-qty-chips');
+    if (!el) return;
+    el.innerHTML = qtys.map(q => `
+      <button type="button" class="qty-chip ${Number(q) === Number(activeQty) ? 'active' : ''}" data-q="${q}" onclick="Portal.pickQuickQty(${q})">
+        ${Number(q).toLocaleString('vi-VN')} ${this.esc(unit)}
+      </button>
+    `).join('');
+  },
+
+  pickQuickQty(qty) {
+    document.getElementById('wp-qty').value = qty;
+    document.querySelectorAll('#portal-qty-chips .qty-chip').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.q) === Number(qty));
+    });
+    this.triggerQuote();
+  },
+
+  onCustomQtyInput() {
+    const val = Number(document.getElementById('wp-qty').value) || 0;
+    document.querySelectorAll('#portal-qty-chips .qty-chip').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.q) === val);
+    });
+    this.triggerQuote();
+  },
+
+  toggleAdvancedSpecs(forceOpen) {
+    const box = document.getElementById('wp-advanced-box');
+    const btn = document.getElementById('btn-toggle-advanced');
+    if (!box) return;
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : (box.style.display === 'none');
+    box.style.display = nextOpen ? 'block' : 'none';
+    if (btn) btn.textContent = nextOpen ? '▲ Thu gọn' : '⚙️ Tùy chỉnh';
+  },
+
+  updateSpecSummary() {
+    const el = document.getElementById('wp-spec-summary');
+    if (!el) return;
+    const g = document.getElementById('wp-group')?.value || 'DIGITAL';
+    const w = document.getElementById('wp-width')?.value || '';
+    const h = document.getElementById('wp-height')?.value || '';
+    if (g === 'LARGE_FORMAT') {
+      const matTxt = document.getElementById('wp-lf-material')?.selectedOptions[0]?.textContent || 'Bạt Hiflex';
+      el.innerHTML = `<strong>Quy cách:</strong> ${w}×${h}mm • ${this.esc(matTxt)}`;
+    } else if (g === 'DOCUMENT_SPIRAL') {
+      el.innerHTML = `<strong>Quy cách:</strong> Tài liệu A4 • Đóng lò xo`;
+    } else {
+      const paperTxt = document.getElementById('wp-paper')?.selectedOptions[0]?.textContent || 'Couche 150gsm';
+      const sidesTxt = document.getElementById('wp-sides')?.value === '1' ? 'In 1 mặt' : 'In 2 mặt';
+      const lamTxt = document.getElementById('wp-lam')?.selectedOptions[0]?.textContent || 'Không cán màng';
+      const extras = [];
+      if (document.getElementById('wp-diecut')?.checked) extras.push('Bế demi');
+      if (document.getElementById('wp-fold')?.checked) extras.push('Cấn gấp');
+      el.innerHTML = `<strong>Quy cách:</strong> ${w}×${h}mm • ${this.esc(paperTxt)} • ${sidesTxt} • ${this.esc(lamTxt)}${extras.length ? ' • ' + extras.join(', ') : ''}`;
+    }
   },
 
   setupDragDrop() {
@@ -193,7 +319,7 @@ window.Portal = {
         group, productName, width, height, quantity,
         material: document.getElementById('wp-lf-material').value,
         unit: this.state.unit || 'tấm',
-        include_vat: document.getElementById('wp-lf-vat').checked
+        include_vat: true
       };
     }
     if (group === 'DOCUMENT_SPIRAL') {
@@ -201,7 +327,7 @@ window.Portal = {
         group, productName, width, height, quantity,
         so_luong_cuon: quantity, so_to_ruot: 50,
         unit: 'cuốn',
-        include_vat: document.getElementById('wp-vat').checked
+        include_vat: true
       };
     }
     const finishing = [];
@@ -216,11 +342,12 @@ window.Portal = {
       printSides: Number(document.getElementById('wp-sides').value) || 2,
       lamination: document.getElementById('wp-lam').value || 'NONE',
       finishing,
-      include_vat: document.getElementById('wp-vat').checked
+      include_vat: true
     };
   },
 
   triggerQuote() {
+    this.updateSpecSummary();
     clearTimeout(this.state.quoteTimer);
     this.state.quoteTimer = setTimeout(() => this.fetchQuote(), 180);
   },

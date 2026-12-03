@@ -399,6 +399,7 @@
                       <option value="325x430">32.5 x 43 cm</option>
                       <option value="330x360">33 x 36 cm</option>
                       <option value="320x487">32 x 48.7 cm</option>
+                      <option value="325x650">32.5 x 65 cm</option>
                     </select>
                   </div>
                   <div class="form-group">
@@ -1938,6 +1939,7 @@
                 </p>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" style="border-color:var(--primary-light); color:var(--primary-light);" onclick="Admin.printPriceBookPDF('selling')" title="Xuất Bảng Giá 9 trang chuẩn mẫu PDF (In / Lưu PDF)">🖨️ Xuất Bảng Giá Mẫu (PDF)</button>
                 <button class="btn btn-secondary btn-sm" onclick="Admin.exportPriceListExcel()" title="Xuất bảng giá đang chọn ra Excel">📥 Xuất Excel</button>
                 <button class="btn btn-secondary btn-sm" onclick="Admin.triggerImportPriceListExcel()" title="Nhập đơn giá từ file Excel (.xlsx)">📤 Nhập Excel</button>
                 <input type="file" id="admin-pl-import-file" accept=".xlsx" style="display:none;" onchange="Admin.handleImportPriceListExcel(this)">
@@ -1962,6 +1964,31 @@
               </div>
             </div>
 
+            <!-- Chuyển nhanh: Xem Bảng Giá KTS Dễ Hiểu (9 mục chuẩn mẫu PDF) vs Chỉnh Sửa Đơn Giá Chi Tiết -->
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:14px; padding-bottom:10px; border-bottom:1px solid var(--border-subtle);">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="filter-btn active" id="btn-pv-kts" onclick="Admin.switchPriceView('kts')">📊 Bảng Giá KTS Dễ Hiểu (9 Mục — Chuẩn Mẫu PDF)</button>
+                <button class="filter-btn" id="btn-pv-items" onclick="Admin.switchPriceView('items')">⚙️ Chi Tiết Đơn Giá Vật Tư (Chỉnh Sửa / Import)</button>
+              </div>
+              <div id="admin-kts-mode-bar" style="display:flex; gap:6px; align-items:center; font-size:12px;">
+                <span style="color:var(--text-muted);">Hiển thị:</span>
+                <select id="admin-kts-mode" class="form-control form-control-sm" style="width:auto;" onchange="Admin.loadKtsCatalogView()">
+                  <option value="selling" selected>💰 Giá Bán Cho Khách</option>
+                  <option value="cost">🏭 Giá Vốn Xưởng (Nội Bộ)</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" onclick="Admin.printPriceBookPDF(document.getElementById('admin-kts-mode').value)">🖨️ In / Lưu PDF</button>
+              </div>
+            </div>
+
+            <!-- VIEW 1: BẢNG GIÁ KTS DỄ HIỂU (9 MỤC THEO BẬC SỐ LƯỢNG) -->
+            <div id="admin-prices-kts-view">
+              <div id="admin-kts-sections" style="display:flex; flex-direction:column; gap:16px;">
+                <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải bảng giá KTS 2026...</div>
+              </div>
+            </div>
+
+            <!-- VIEW 2: CHI TIẾT ĐƠN GIÁ VẬT TƯ (CHỈNH SỬA / IMPORT EXCEL) -->
+            <div id="admin-prices-items-view" style="display:none;">
             <!-- Bộ lọc nhóm bảng giá đã sắp xếp + Tìm kiếm -->
             <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; margin-bottom:12px;">
               <div style="display:flex; flex-wrap:wrap; gap:6px;" id="admin-prices-cat-tabs">
@@ -1989,6 +2016,7 @@
                 </thead>
                 <tbody id="admin-prices-tbody"></tbody>
               </table>
+            </div>
             </div>
           </div>
 
