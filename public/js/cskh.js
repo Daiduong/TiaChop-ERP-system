@@ -128,7 +128,8 @@
 
       listEl.innerHTML = S.conversations.map(c => {
         const sel = c.id === S.currentConvId;
-        const icon = c.platform === 'FACEBOOK' ? '🔵' : (c.platform === 'ZALO' ? '💬' : '🌐');
+        const isGroup = String(c.sender_id || '').startsWith('grp_') || c.tags === 'GROUP';
+        const icon = c.platform === 'FACEBOOK' ? '🔵' : (c.platform === 'ZALO' ? (isGroup ? '👥' : '💬') : '🌐');
         return `
           <div data-conv="${esc(c.id)}" class="cskh-conv-item"
             style="padding:10px; border-radius:8px; cursor:pointer; display:flex; gap:10px; align-items:center;
@@ -163,7 +164,7 @@
       if (conv) {
         document.getElementById('cskh-current-name').textContent = conv.sender_name || 'Khách hàng';
         document.getElementById('cskh-current-avatar').textContent = (conv.sender_name || 'K').charAt(0).toUpperCase();
-        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}`;
+        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}`;
         document.getElementById('cskh-chat-actions').style.display = 'flex';
         document.getElementById('cskh-reply-box').style.display = 'block';
 
@@ -324,7 +325,8 @@
       if (!S.currentConvId || !draftEl) return;
       const text = draftEl.value.trim();
       if (!text) return;
-      if (!confirm('Gửi nội dung báo giá này tới khách hàng qua Messenger?')) return;
+      const chName = S.currentConv?.platform === 'ZALO' ? 'Zalo' : 'Messenger';
+      if (!confirm(`Gửi nội dung báo giá này tới khách hàng qua ${chName}?`)) return;
 
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi...'; }
       try {
@@ -336,7 +338,7 @@
         if (data.warning) {
           alert('⚠ Tin đã lưu nhưng CHƯA gửi được tới khách:\n' + data.warning);
         } else {
-          alert('✅ Đã gửi tin nhắn báo giá tới khách hàng trên Messenger!');
+          alert(`✅ Đã gửi tin nhắn báo giá tới khách hàng trên ${chName}!`);
         }
         S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/messages`);
         this.renderCSKHMessages();

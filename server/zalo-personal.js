@@ -24,7 +24,8 @@ const state = {
   lastError: null,
   api: null,
   abortQR: null,
-  userCache: new Map()
+  userCache: new Map(),
+  groupCache: new Map()
 };
 
 function ensureZaloChannel() {
@@ -93,6 +94,28 @@ async function resolveZaloUser(api, uid, fallbackName = '') {
   return entry;
 }
 
+async function resolveZaloGroup(api, groupId) {
+  const key = String(groupId || '');
+  if (!key) return { name: 'Nhóm Zalo', avatar: null };
+  const cached = state.groupCache.get(key);
+  if (cached && (Date.now() - cached.ts) < 3600000) return cached;
+
+  let name = `Nhóm Zalo #${key.slice(-4)}`;
+  let avatar = null;
+  try {
+    const info = await api.getGroupInfo(key);
+    const grp = info?.gridInfoMap?.[key] || Object.values(info?.gridInfoMap || {})[0];
+    if (grp) {
+      if (grp.name) name = grp.name;
+      if (grp.fullAvt || grp.avt) avatar = grp.fullAvt || grp.avt;
+    }
+  } catch (e) { /* bỏ qua nếu không lấy được thông tin nhóm */ }
+
+  const entry = { name, avatar, ts: Date.now() };
+  state.groupCache.set(key, entry);
+  return entry;
+}
+
 function extractMessagePayload(msg) {
   const content = msg?.data?.content;
   const msgType = String(msg?.data?.msgType || '');
@@ -133,10 +156,52 @@ function extractMessagePayload(msg) {
   return { text, attachments };
 }
 
+function upsertZaloConversation({ convKey, convName, avatar, preview, isSelf, isGroup, senderName, text, attachments, mid }) {
+  try {
+    const existing = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'ZALO' AND sender_id = ?").get(convKey);
+    let convId;
+
+    if (!existing) {
+      convId = generateId('conv');
+      db.prepare(`
+        INSERT INTO chat_conversations (id, channel_id, platform, sender_id, sender_name, sender_avatar, last_message, last_message_at, unread_count, tags)
+        VALUES (?, ?, 'ZALO', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?)
+      `).run(convId, CHANNEL_ID, convKey, convName, avatar, preview, isSelf ? 0 : 1, isGroup ? 'GROUP' : null);
+    } else {
+      convId = existing.id;
+      db.prepare(`
+        UPDATE chat_conversations
+        SET sender_name = CASE
+              WHEN (sender_name LIKE 'Khách Zalo%' OR sender_name LIKE 'Nhóm Zalo%') AND ? != '' THEN ?
+              ELSE sender_name
+            END,
+            sender_avatar = COALESCE(?, sender_avatar),
+            last_message = ?,
+            last_message_at = CURRENT_TIMESTAMP,
+            unread_count = unread_count + ?,
+            tags = COALESCE(?, tags),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(convName, convName, avatar, preview, isSelf ? 0 : 1, isGroup ? 'GROUP' : null, convId);
+    }
+
+    const msgId = generateId('zmsg');
+    const senderType = isSelf ? 'AGENT' : 'CUSTOMER';
+
+    db.prepare(`
+      INSERT OR IGNORE INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, status, mid)
+      VALUES (?, ?, ?, ?, ?, ?, 'SENT', ?)
+    `).run(msgId, convId, senderType, senderName, text, attachments.length ? JSON.stringify(attachments) : null, mid);
+  } catch (dbErr) {
+    console.warn('[Zalo CSKH save message]', dbErr.message);
+  }
+}
+
 function handleIncomingMessage(api, msg) {
   try {
-    // Chỉ đồng bộ tin nhắn 1-1 cá nhân (User) để tránh rác từ các nhóm chat
-    if (msg.type !== ThreadType.User) return;
+    const isGroup = msg.type === ThreadType.Group;
+    const isUser = msg.type === ThreadType.User;
+    if (!isUser && !isGroup) return;
 
     const threadId = String(msg.threadId || '');
     if (!threadId) return;
@@ -148,46 +213,47 @@ function handleIncomingMessage(api, msg) {
     if (!text && !attachments.length) return;
 
     const fallbackName = (!isSelf && msg.data?.dName) ? msg.data.dName : '';
+    const previewBody = text || '[Tệp đính kèm]';
 
-    // Chạy async resolve user profile rồi lưu SQLite
-    resolveZaloUser(api, threadId, fallbackName).then(profile => {
-      try {
-        const existing = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'ZALO' AND sender_id = ?").get(threadId);
-        let convId;
-        const preview = text || '[Tệp đính kèm]';
-
-        if (!existing) {
-          convId = generateId('conv');
-          db.prepare(`
-            INSERT INTO chat_conversations (id, channel_id, platform, sender_id, sender_name, sender_avatar, last_message, last_message_at, unread_count)
-            VALUES (?, ?, 'ZALO', ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
-          `).run(convId, CHANNEL_ID, threadId, profile.name, profile.avatar, preview, isSelf ? 0 : 1);
-        } else {
-          convId = existing.id;
-          db.prepare(`
-            UPDATE chat_conversations
-            SET sender_name = CASE WHEN sender_name LIKE 'Khách Zalo%' AND ? != '' THEN ? ELSE sender_name END,
-                sender_avatar = COALESCE(?, sender_avatar),
-                last_message = ?,
-                last_message_at = CURRENT_TIMESTAMP,
-                unread_count = unread_count + ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-          `).run(profile.name, profile.name, profile.avatar, preview, isSelf ? 0 : 1, convId);
-        }
-
-        const msgId = generateId('zmsg');
-        const senderType = isSelf ? 'AGENT' : 'CUSTOMER';
-        const senderName = isSelf ? (state.account?.name || 'Zalo Tia Chớp') : profile.name;
-
-        db.prepare(`
-          INSERT OR IGNORE INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, status, mid)
-          VALUES (?, ?, ?, ?, ?, ?, 'SENT', ?)
-        `).run(msgId, convId, senderType, senderName, text, attachments.length ? JSON.stringify(attachments) : null, mid);
-      } catch (dbErr) {
-        console.warn('[Zalo CSKH save message]', dbErr.message);
-      }
-    }).catch(() => {});
+    if (isGroup) {
+      const senderUid = String(msg.data?.uidFrom || '');
+      Promise.all([
+        resolveZaloGroup(api, threadId),
+        isSelf
+          ? Promise.resolve({ name: state.account?.name || 'Zalo Tia Chớp' })
+          : (fallbackName ? Promise.resolve({ name: fallbackName }) : resolveZaloUser(api, senderUid, ''))
+      ]).then(([groupProfile, memberProfile]) => {
+        const memberName = memberProfile?.name || fallbackName || 'Thành viên nhóm';
+        const convName = `[Nhóm] ${groupProfile.name}`;
+        upsertZaloConversation({
+          convKey: `grp_${threadId}`,
+          convName,
+          avatar: groupProfile.avatar,
+          preview: `${memberName}: ${previewBody}`,
+          isSelf,
+          isGroup: true,
+          senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : memberName,
+          text,
+          attachments,
+          mid
+        });
+      }).catch(() => {});
+    } else {
+      resolveZaloUser(api, threadId, fallbackName).then(profile => {
+        upsertZaloConversation({
+          convKey: threadId,
+          convName: profile.name,
+          avatar: profile.avatar,
+          preview: previewBody,
+          isSelf,
+          isGroup: false,
+          senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : profile.name,
+          text,
+          attachments,
+          mid
+        });
+      }).catch(() => {});
+    }
   } catch (err) {
     console.warn('[Zalo CSKH message handler]', err.message);
   }
@@ -397,11 +463,14 @@ function disconnect() {
   return getStatus();
 }
 
-async function sendTextMessage(threadId, text) {
+async function sendTextMessage(senderId, text) {
   if (!state.api || state.status !== 'CONNECTED') {
     throw new Error('Zalo cá nhân chưa được kết nối. Vui lòng vào Quản Trị → Kênh Kết Nối để quét mã QR.');
   }
-  return state.api.sendMessage(String(text), String(threadId), ThreadType.User);
+  const sid = String(senderId || '');
+  const isGroup = sid.startsWith('grp_');
+  const realThreadId = isGroup ? sid.slice(4) : sid;
+  return state.api.sendMessage(String(text), realThreadId, isGroup ? ThreadType.Group : ThreadType.User);
 }
 
 function getStatus() {
