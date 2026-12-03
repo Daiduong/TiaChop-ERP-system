@@ -1989,6 +1989,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const now = new Date();
     document.getElementById('form-order-deadline').value =
       `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const dtEl = document.getElementById('form-order-delivery-time');
+    if (dtEl) dtEl.value = prefill.delivery_time_text || '2 - 3 ngày làm việc';
     this.toggleQuickContact(false);
     this.toggleQuickCustomer(false);
 
@@ -2052,6 +2054,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
       document.getElementById('form-order-contact').value = o.contact_id || '';
       document.getElementById('form-order-deadline').value = o.delivery_deadline ? o.delivery_deadline.substring(0, 10) : '';
+      const dtEl = document.getElementById('form-order-delivery-time');
+      if (dtEl) dtEl.value = o.delivery_time_text || '';
       document.getElementById('form-order-address').value = o.shipping_address || '';
       document.getElementById('form-order-shipping-fee').value = o.shipping_fee || 0;
       document.getElementById('form-order-shipping-payer').value = o.shipping_payer || 'CUSTOMER';
@@ -2275,10 +2279,14 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
           </div>
         </div>
 
-        <div style="display:grid; grid-template-columns: ${isSales ? '1fr' : '2fr 1.5fr 1.5fr'}; gap:10px; margin-top:10px;">
+        <div style="display:grid; grid-template-columns: ${isSales ? '2fr 1fr' : '2fr 1.2fr 1.2fr 1.2fr'}; gap:10px; margin-top:10px;">
           <div>
             <label class="form-label" style="font-size:11px;">Quy Cách Kỹ Thuật / Mô Tả (Báo Cho Khách - Nhấn Enter để xuống dòng)</label>
             <textarea class="form-control item-specs" rows="3" style="resize:vertical; line-height:1.4;" placeholder="C300, cán màng mờ 2 mặt...&#10;Nhấn Enter để xuống dòng cho các hạng mục chi tiết">${String(data.specs || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
+          </div>
+          <div>
+            <label class="form-label" style="font-size:11px; color:var(--primary-light);">⏱ Thời Gian Hẹn Giao (Món này)</label>
+            <input type="text" class="form-control item-delivery-time" list="delivery-time-presets" value="${String(data.delivery_time || '').replace(/"/g, '&quot;')}" placeholder="VD: 1-2 ngày, Trong ngày...">
           </div>
           ${!isSales ? `
           <div>
@@ -2412,6 +2420,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const type = document.getElementById('form-order-type').value;
     const contactId = document.getElementById('form-order-contact').value;
     const deadline = document.getElementById('form-order-deadline').value;
+    const deliveryTimeText = (document.getElementById('form-order-delivery-time')?.value || '').trim();
     const address = document.getElementById('form-order-address').value;
     const shippingFee = parseFloat(document.getElementById('form-order-shipping-fee')?.value) || 0;
     const shippingPayer = document.getElementById('form-order-shipping-payer')?.value || 'CUSTOMER';
@@ -2436,6 +2445,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
           unit_cost: parseFloat(r.querySelector('.item-cost').value) || 0,
           unit_price: parseFloat(r.querySelector('.item-price').value) || 0,
           specs: r.querySelector('.item-specs').value || '',
+          delivery_time: (r.querySelector('.item-delivery-time')?.value || '').trim(),
           imposition_info: r.querySelector('.item-imposition')?.value || '',
           supplier_id: r.querySelector('.item-supplier').value || null,
           file_url: r.querySelector('.item-file').value || ''
@@ -2464,6 +2474,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
         customer_id: customerId,
         contact_id: contactId,
         delivery_deadline: deadline,
+        delivery_time_text: deliveryTimeText,
         shipping_address: address,
         shipping_fee: shippingFee,
         shipping_payer: shippingPayer,
@@ -3929,10 +3940,13 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const lines = t => (t || '').split('\n').filter(Boolean).map(l => `<div>• ${l}</div>`).join('');
     const printable = document.getElementById('printable-area');
 
-    // Thời gian giao hàng: Nếu có hạn cụ thể thì hiển thị ngày kèm (hoặc ưu tiên dạng 5-7 ngày làm việc kể từ ngày chốt đơn khi báo giá)
-    const deliveryDeadlineText = isQuoteMode 
-      ? '5 - 7 ngày làm việc kể từ ngày chốt đơn & duyệt file'
-      : (order.delivery_deadline ? `${new Date(order.delivery_deadline).toLocaleDateString('vi-VN')} (5-7 ngày làm việc)` : '5 - 7 ngày làm việc');
+    // Thời gian giao hàng: ưu tiên giá trị chỉnh khi lập báo giá/đơn hàng
+    const hasItemDeliveryTimes = (order.items || []).some(it => it.delivery_time && String(it.delivery_time).trim());
+    const deliveryTimeSummary = (order.delivery_time_text && String(order.delivery_time_text).trim())
+      ? `${order.delivery_time_text} kể từ ngày chốt đơn & duyệt file.`
+      : (hasItemDeliveryTimes
+        ? 'Theo thời gian hẹn giao cụ thể của từng hạng mục ở bảng trên (tính từ lúc chốt đơn & duyệt file).'
+        : '5 - 7 ngày làm việc kể từ ngày chốt đơn & duyệt file.');
 
     printable.innerHTML = `
       <div class="print-header" style="border-bottom-color:${C};">
@@ -3981,6 +3995,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
               <td>
                 <strong style="color:#0f172a; font-size:9.5pt;">${it.item_name}</strong>
                 <div style="font-size:8.8pt; color:#475569; margin-top:2px; line-height:1.4; white-space:pre-line;">${this.cleanSpecsForCustomer(it.specs) || it.specs || ''}</div>
+                ${it.delivery_time ? `<div style="font-size:8.4pt; color:#0369a1; margin-top:3px;">⏱ <strong>Thời gian giao dự kiến:</strong> ${it.delivery_time}</div>` : ''}
               </td>
               <td style="text-align:center; font-weight:700;">${this.formatNumber(it.quantity)}</td>
               <td style="text-align:center;">${it.unit}</td>
@@ -4032,7 +4047,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
       <div class="print-terms">
         <div style="font-weight:700; color:#0f172a; margin-bottom:3px;">Điều khoản thanh toán &amp; Giao nhận:</div>
-        <div>• <strong>Thời gian giao hàng:</strong> 5 - 7 ngày làm việc kể từ ngày chốt đơn &amp; duyệt file.</div>
+        <div>• <strong>Thời gian giao hàng:</strong> ${deliveryTimeSummary}</div>
         ${lines(isQuoteMode ? (S.quote_terms || S.order_terms) : (S.order_terms || S.quote_terms))}
         <div style="margin-top:2px;">• Thông tin tài khoản: <strong>${S.bank_name || 'Vietcombank'} ${S.bank_account || '0721000556346'} - ${S.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP'}</strong>.</div>
       </div>

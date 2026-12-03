@@ -1035,8 +1035,8 @@ router.put('/orders/:id', (req, res) => {
     const insertItem = db.prepare(`
       INSERT INTO order_items (
         id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
-        supplier_id, file_url, unit_cost, total_cost, unit_price, total_price, profit, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     items.forEach(it => {
@@ -1065,7 +1065,7 @@ router.put('/orders/:id', (req, res) => {
       insertItem.run(
         generateId('item'), req.params.id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
         it.paper_gsm || '', it.specs || '', it.imposition_info || '',
-        it.supplier_id || null, it.file_url || '',
+        it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
         uCost, tCost, uPrice, tPrice, profit, itemStatus
       );
     });
