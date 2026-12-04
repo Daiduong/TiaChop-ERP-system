@@ -1420,3 +1420,71 @@ body {
 .login-card h1{font-size:17px;margin:0 0 4px}
 .login-sub{font-size:12px;opacity:.7;margin:0 0 16px}
 .login-error{display:none;color:#f87171;font-size:12px;margin-bottom:10px}
+
+/* ===== ERP Calculator — Portal-style Quick Input UX ===== */
+.erp-step-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 8px; }
+.erp-step-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 800; color: var(--text-main); }
+.erp-step-num {
+  width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; flex-shrink: 0;
+}
+.erp-prod-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+@media (max-width: 1100px) { .erp-prod-grid { grid-template-columns: repeat(2, 1fr); } }
+.erp-prod-card {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+  background: rgba(15, 23, 42, 0.55); border: 1.5px solid var(--border-subtle); border-radius: 10px;
+  cursor: pointer; transition: all 0.15s; text-align: left; color: var(--text-main);
+}
+.erp-prod-card:hover { border-color: var(--primary-light); background: rgba(14, 165, 233, 0.1); }
+.erp-prod-card.active {
+  border-color: var(--primary-light); background: rgba(14, 165, 233, 0.18);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+}
+.erp-prod-ico { font-size: 20px; line-height: 1; flex-shrink: 0; }
+.erp-prod-name { font-size: 12.5px; font-weight: 700; color: var(--text-main); line-height: 1.25; }
+.erp-prod-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.2; }
+
+.erp-qty-bar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin-bottom: 10px; }
+.erp-qty-chip {
+  background: rgba(15, 23, 42, 0.55); border: 1.5px solid var(--border-subtle); color: var(--text-main);
+  padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 700; cursor: pointer; transition: all 0.15s;
+}
+.erp-qty-chip:hover { border-color: var(--primary-light); color: var(--primary-light); }
+.erp-qty-chip.active { background: var(--primary); border-color: var(--primary-light); color: #fff; }
+.erp-qty-custom {
+  display: inline-flex; align-items: center; gap: 6px; background: rgba(15, 23, 42, 0.7);
+  border: 1.5px solid var(--border-subtle); border-radius: 9px; padding: 4px 10px;
+}
+.erp-qty-custom input {
+  width: 74px; border: none; outline: none; font-size: 13px; font-weight: 700; color: var(--text-main);
+  text-align: right; background: transparent;
+}
+.erp-qty-custom span { font-size: 11.5px; color: var(--text-muted); font-weight: 600; }
+
+.erp-speed-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 12px; }
+@media (max-width: 520px) { .erp-speed-bar { grid-template-columns: 1fr; } }
+.erp-speed-chip {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  background: rgba(15, 23, 42, 0.55); border: 1.5px solid var(--border-subtle); color: var(--text-main);
+  padding: 9px 12px; border-radius: 10px; cursor: pointer; text-align: center; transition: all 0.15s; line-height: 1.3;
+}
+.erp-speed-chip:hover { border-color: var(--primary-light); }
+.erp-speed-chip.active {
+  background: linear-gradient(135deg, #0284c7, #0ea5e9); border-color: #38bdf8; color: #fff;
+  box-shadow: 0 3px 12px rgba(2, 132, 199, 0.28);
+}
+.erp-speed-title { font-size: 13px; font-weight: 700; }
+.erp-speed-sub { font-size: 11px; color: var(--text-muted); }
+.erp-speed-chip.active .erp-speed-sub { color: rgba(255, 255, 255, 0.9); }
+
+.erp-spec-summary-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: rgba(15, 23, 42, 0.5); border: 1px solid var(--border-subtle); border-radius: 10px;
+  padding: 9px 12px; margin-bottom: 10px;
+}
+.erp-spec-summary-text { font-size: 12px; color: var(--text-secondary); line-height: 1.4; }
+.erp-spec-summary-text strong { color: var(--text-main); }
+.erp-advanced-box {
+  background: rgba(15, 23, 42, 0.35); border: 1px dashed var(--border-subtle); border-radius: 10px;
+  padding: 12px; margin-bottom: 12px;
+}

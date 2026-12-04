@@ -564,12 +564,18 @@ const App = {
     const trigger = () => { clearTimeout(timer); timer = setTimeout(() => this.triggerPricingCalculation(), 150); };
 
     document.querySelectorAll('[data-pricing-group]').forEach(btn => {
-      btn.addEventListener('click', () => this.setPricingGroup(btn.dataset.pricingGroup));
+      btn.addEventListener('click', () => {
+        this.state.erpCalcAutoCompare = false;
+        this.state.erpMarginManual = false;
+        this.setPricingGroup(btn.dataset.pricingGroup);
+      });
     });
 
     document.getElementById('calc-preset').addEventListener('change', (e) => {
+      this.state.erpMarginManual = false;
       const p = this.pricingPresets[this.state.pricingGroup].find(x => x.key === e.target.value);
       if (p) this.applyPricingPreset(p);
+      this.updateErpSpecSummary();
       trigger();
     });
 
@@ -579,6 +585,10 @@ const App = {
         if (el.id === 'calc-doc-size' || el.id === 'calc-doc-ruot-print') {
           this.updateDocRuotPriceTag();
         }
+        if (el.id === 'calc-margin-slider') {
+          this.state.erpMarginManual = true;
+        }
+        this.updateErpSpecSummary();
         trigger();
       });
     });
@@ -587,7 +597,8 @@ const App = {
       document.getElementById('margin-slider-value').textContent = `${e.target.value}%`;
     });
 
-    this.setPricingGroup(this.state.pricingGroup);
+    this.state.erpCalcSpeed = 'standard';
+    this.selectErpProductCard('flyer_a5');
     this.updateDocRuotPriceTag();
     this.loadPresetsFromApi();
   },
@@ -913,9 +924,188 @@ const App = {
       set('calc-lf-material', p.material || 'HIFLEX');
     }
     const lbl = document.getElementById('calc-qty-label');
-    lbl.textContent = `Số lượng (${p.unit || 'sản phẩm'})`;
+    if (lbl) lbl.textContent = `Chọn số lượng (${p.unit || 'sản phẩm'})`;
+    const uLbl = document.getElementById('erp-qty-unit-label');
+    if (uLbl) uLbl.textContent = p.unit || 'sản phẩm';
     this.state.pricingUnit = p.unit;
     this.state.pricingProductName = p.name;
+    this.updateErpSpecSummary();
+  },
+
+  // ================= GIAO DIỆN CHỌN NHANH CHUẨN PORTAL CHO ERP =================
+  ERP_PRODUCT_CARDS: {
+    flyer_a5: {
+      group: 'DIGITAL', presetKey: 'FLYER_A5', name: 'Tờ rơi A5', w: 148, h: 210, qty: 500, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', fin: [], autoCompare: true, qtys: [100, 300, 500, 1000, 2000]
+    },
+    namecard: {
+      group: 'DIGITAL', presetKey: 'NAMECARD', name: 'Namecard C300 (hộp 100 cái)', w: 90, h: 54, qty: 5, unit: 'hộp', pcs: 100,
+      paper: 'C300', sides: 2, lam: 'MATTE_2S', fin: [], autoCompare: true, qtys: [2, 5, 10, 20, 50]
+    },
+    sticker: {
+      group: 'DIGITAL', presetKey: 'STICKER', name: 'Tem / Sticker Decal', w: 50, h: 50, qty: 500, unit: 'cái', pcs: 1,
+      paper: 'DECAL', sides: 1, lam: 'GLOSS_1S', fin: ['DIE_CUT_DEMI'], autoCompare: false, qtys: [100, 300, 500, 1000, 2000]
+    },
+    flyer_a4: {
+      group: 'DIGITAL', presetKey: 'FLYER_A4', name: 'Tờ rơi A4', w: 210, h: 297, qty: 500, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', fin: [], autoCompare: true, qtys: [100, 300, 500, 1000, 2000]
+    },
+    banner: {
+      group: 'LARGE_FORMAT', presetKey: 'BANNER', name: 'Bạt Hiflex / Standee', w: 1000, h: 2000, qty: 2, unit: 'tấm', pcs: 1,
+      material: 'HIFLEX', fin: ['EYELET', 'HEM'], autoCompare: false, qtys: [1, 2, 5, 10]
+    },
+    doc_spiral: {
+      group: 'DOCUMENT_SPIRAL', presetKey: 'A4_BIA_CUNG_LOXO_KINH', name: 'Tài liệu A4 đóng lò xo', w: 210, h: 297, qty: 10, unit: 'cuốn', pcs: 1,
+      autoCompare: false, qtys: [1, 5, 10, 20, 50]
+    },
+    offset_catalog: {
+      group: 'OFFSET', presetKey: 'FOLDER', name: 'Folder / Bao thư / Catalogue', w: 220, h: 310, qty: 500, unit: 'cái', pcs: 1,
+      autoCompare: false, qtys: [200, 500, 1000, 2000, 5000]
+    },
+    custom: {
+      group: 'DIGITAL', presetKey: 'CUSTOM', name: 'Ấn phẩm theo yêu cầu', w: 148, h: 210, qty: 500, unit: 'tờ', pcs: 1,
+      paper: 'C150', sides: 2, lam: 'NONE', fin: [], autoCompare: true, qtys: [100, 500, 1000, 2000], openAdvanced: true
+    }
+  },
+
+  selectErpProductCard(cardKey) {
+    const cfg = this.ERP_PRODUCT_CARDS[cardKey] || this.ERP_PRODUCT_CARDS.flyer_a5;
+    this.state.erpCalcCard = cardKey;
+    this.state.erpCalcAutoCompare = !!cfg.autoCompare;
+    this.state.erpMarginManual = false;
+    document.querySelectorAll('#erp-product-cards .erp-prod-card').forEach(el => {
+      el.classList.toggle('active', el.dataset.ecard === cardKey);
+    });
+
+    // Cập nhật nhóm công nghệ mà chưa gọi tính ngay
+    this.state.pricingGroup = cfg.group;
+    document.querySelectorAll('[data-pricing-group]').forEach(b => b.classList.toggle('active', b.dataset.pricingGroup === cfg.group));
+    document.querySelectorAll('.pricing-group-fields').forEach(el => { el.style.display = el.dataset.group === cfg.group ? '' : 'none'; });
+    const pcsGrp = document.getElementById('fg-pcs-per-unit');
+    if (pcsGrp) pcsGrp.style.display = cfg.group === 'DIGITAL' ? '' : 'none';
+    const widthEl = document.getElementById('calc-width');
+    if (widthEl) {
+      const dimRow = widthEl.closest('.form-row');
+      if (dimRow) dimRow.style.display = cfg.group === 'DOCUMENT_SPIRAL' ? 'none' : '';
+    }
+    const supplierDefault = { DIGITAL: 'ncc_ngocminh', OFFSET: 'ncc_thanhdanh', LARGE_FORMAT: 'ncc_sackim', DOCUMENT_SPIRAL: 'ncc_ttl' };
+    const supEl = document.getElementById('calc-supplier');
+    if (supEl) supEl.value = supplierDefault[cfg.group] || 'ncc_ngocminh';
+
+    const presets = this.pricingPresets[cfg.group] || [];
+    const presetSel = document.getElementById('calc-preset');
+    if (presetSel) {
+      presetSel.innerHTML = presets.map(p => `<option value="${p.key}">${p.name}</option>`).join('');
+      const matched = presets.find(p => p.key === cfg.presetKey) || presets[0];
+      if (matched) {
+        presetSel.value = matched.key;
+        this.applyPricingPreset(matched);
+      }
+    }
+
+    // Ghi đè thông số chuẩn của card
+    const set = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = v; };
+    set('calc-quantity', cfg.qty);
+    if (cfg.group === 'DIGITAL') {
+      set('calc-width', cfg.w); set('calc-height', cfg.h);
+      set('calc-pcs-per-unit', cfg.pcs || 1);
+      set('calc-dig-paper', cfg.paper || 'C150');
+      set('calc-dig-sides', String(cfg.sides || 2));
+      set('calc-dig-lam', cfg.lam || 'NONE');
+      const fields = document.querySelector('.pricing-group-fields[data-group="DIGITAL"]');
+      if (fields) fields.querySelectorAll('input[type="checkbox"][value]').forEach(c => { c.checked = (cfg.fin || []).includes(c.value); });
+    } else if (cfg.group === 'LARGE_FORMAT') {
+      set('calc-width', cfg.w); set('calc-height', cfg.h);
+      set('calc-lf-material', cfg.material || 'HIFLEX');
+    }
+
+    this.state.pricingUnit = cfg.unit;
+    this.state.pricingProductName = cfg.name;
+    const lbl = document.getElementById('calc-qty-label');
+    if (lbl) lbl.textContent = `Chọn số lượng (${cfg.unit})`;
+    const uLbl = document.getElementById('erp-qty-unit-label');
+    if (uLbl) uLbl.textContent = cfg.unit;
+
+    // Ẩn thanh tốc độ giao hàng nếu là Bạt / Tài liệu / Folder Offset (không cần so sánh KTS vs Offset)
+    const speedBar = document.getElementById('erp-speed-bar');
+    if (speedBar) speedBar.style.display = cfg.autoCompare ? '' : 'none';
+
+    this.renderErpQtyChips(cfg.qtys || [100, 500, 1000], cfg.unit, cfg.qty);
+    this.toggleErpAdvancedSpecs(!!cfg.openAdvanced || cardKey === 'offset_catalog' || cardKey === 'doc_spiral');
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  renderErpQtyChips(qtys, unit, activeQty) {
+    const wrap = document.getElementById('erp-qty-chips');
+    if (!wrap) return;
+    wrap.innerHTML = qtys.map(q => `
+      <button type="button" class="erp-qty-chip ${q === activeQty ? 'active' : ''}" data-eq="${q}" onclick="App.pickErpQty(${q})">
+        ${q.toLocaleString('vi-VN')} ${unit}
+      </button>
+    `).join('');
+  },
+
+  pickErpQty(q) {
+    const inp = document.getElementById('calc-quantity');
+    if (inp) inp.value = q;
+    document.querySelectorAll('#erp-qty-chips .erp-qty-chip').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.eq) === q);
+    });
+    this.triggerPricingCalculation();
+  },
+
+  onErpCustomQtyInput() {
+    const val = Number(document.getElementById('calc-quantity')?.value) || 0;
+    document.querySelectorAll('#erp-qty-chips .erp-qty-chip').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.eq) === val);
+    });
+  },
+
+  setErpDeliverySpeed(speed) {
+    this.state.erpCalcSpeed = speed === 'rush' ? 'rush' : 'standard';
+    document.querySelectorAll('#erp-speed-bar .erp-speed-chip').forEach(b => {
+      b.classList.toggle('active', b.dataset.espeed === this.state.erpCalcSpeed);
+    });
+    this.triggerPricingCalculation();
+  },
+
+  toggleErpAdvancedSpecs(forceOpen) {
+    const box = document.getElementById('erp-advanced-box');
+    const btn = document.getElementById('btn-erp-toggle-advanced');
+    if (!box) return;
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : (box.style.display === 'none');
+    box.style.display = nextOpen ? 'block' : 'none';
+    if (btn) btn.textContent = nextOpen ? '▲ Thu gọn' : '⚙️ Tùy chỉnh';
+  },
+
+  updateErpSpecSummary() {
+    const el = document.getElementById('erp-spec-summary');
+    if (!el) return;
+    const g = this.state.pricingGroup || 'DIGITAL';
+    const w = document.getElementById('calc-width')?.value || '';
+    const h = document.getElementById('calc-height')?.value || '';
+    if (g === 'LARGE_FORMAT') {
+      const matTxt = document.getElementById('calc-lf-material')?.selectedOptions[0]?.textContent || 'Bạt Hiflex';
+      el.innerHTML = `<strong>Quy cách:</strong> ${w}×${h}mm • ${matTxt}`;
+    } else if (g === 'DOCUMENT_SPIRAL') {
+      const sz = document.getElementById('calc-doc-size')?.value || 'A4';
+      const pg = document.getElementById('calc-doc-pages')?.value || '80';
+      const pkg = document.getElementById('calc-doc-binding-package')?.selectedOptions[0]?.textContent || 'Đóng lò xo';
+      el.innerHTML = `<strong>Quy cách:</strong> Tài liệu ${sz} • ${pg} trang • ${pkg}`;
+    } else if (g === 'OFFSET') {
+      const pTxt = document.getElementById('calc-preset')?.selectedOptions[0]?.textContent || 'In Offset';
+      const vTxt = document.getElementById('calc-off-variant')?.selectedOptions[0]?.textContent || '';
+      const lamTxt = document.getElementById('calc-off-lam')?.selectedOptions[0]?.textContent || '';
+      el.innerHTML = `<strong>Quy cách:</strong> ${pTxt}${vTxt ? ' • ' + vTxt : ''}${lamTxt && lamTxt !== 'Không cán' ? ' • ' + lamTxt : ''}`;
+    } else {
+      const paperTxt = document.getElementById('calc-dig-paper')?.selectedOptions[0]?.textContent || 'Couche 150gsm';
+      const sidesTxt = document.getElementById('calc-dig-sides')?.value === '1' ? 'In 1 mặt' : 'In 2 mặt';
+      const lamTxt = document.getElementById('calc-dig-lam')?.selectedOptions[0]?.textContent || 'Không cán';
+      const fields = document.querySelector('.pricing-group-fields[data-group="DIGITAL"]');
+      const checkedLabels = fields ? [...fields.querySelectorAll('input[type="checkbox"]:checked')].map(c => c.parentElement.textContent.trim()) : [];
+      el.innerHTML = `<strong>Quy cách:</strong> ${w}×${h}mm • ${paperTxt} • ${sidesTxt} • ${lamTxt}${checkedLabels.length ? ' • ' + checkedLabels.join(', ') : ''}`;
+    }
   },
 
   collectPricingInput() {
@@ -933,7 +1123,7 @@ const App = {
       width: parseFloat(v('calc-width')) || 0,
       height: parseFloat(v('calc-height')) || 0,
       overheadPercent: parseFloat(v('calc-overhead')) || 0,
-      marginPercent: parseInt(v('calc-margin-slider')) || 40,
+      ...(this.state.erpMarginManual ? { marginPercent: parseInt(v('calc-margin-slider')) || 40 } : {}),
       finishing
     };
     if (g === 'DIGITAL') Object.assign(input, {
@@ -996,15 +1186,89 @@ const App = {
     const errBox = document.getElementById('calc-error');
 
     try {
-      const res = await fetch('/api/pricing/calculate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi tính giá');
+      let data = null;
+      let autoOptNote = '';
+      const isRush = this.state.erpCalcSpeed === 'rush';
+      const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
+      const canAutoCompare = this.state.erpCalcAutoCompare && !isRush && !isDecal && input.group === 'DIGITAL';
+
+      if (canAutoCompare) {
+        // So sánh song song In Nhanh KTS và In Offset (kể cả nấc SL cao hơn của Offset) -> chọn phương án rẻ hơn!
+        const mapOffPaper = p => {
+          const u = String(p || 'C150').toUpperCase();
+          if (u === 'C100' || u === 'C115') return 'C100';
+          if (u === 'C200' || u === 'C250') return 'C200';
+          if (u === 'C300') return 'C300';
+          return 'C150';
+        };
+        const card = this.state.erpCalcCard || 'custom';
+        let offsetInput = {
+          ...input,
+          group: 'OFFSET',
+          colorsFront: 4,
+          colorsBack: Number(input.printSides) === 1 ? 0 : 4
+        };
+        if (card === 'namecard') {
+          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
+        } else if (card === 'flyer_a5') {
+          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A5', offsetVariant: mapOffPaper(input.paper), unit: 'tờ' };
+        } else if (card === 'flyer_a4') {
+          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A4', offsetVariant: mapOffPaper(input.paper), unit: 'tờ' };
+        }
+
+        const [resDig, resOff] = await Promise.all([
+          fetch('/api/pricing/calculate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
+          fetch('/api/pricing/calculate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(offsetInput) })
+        ]);
+        const dDig = resDig.ok ? await resDig.json() : null;
+        const dOff = resOff.ok ? await resOff.json() : null;
+        if (!dDig && !dOff) throw new Error('Không thể tính giá với thông số hiện tại');
+
+        if (dOff && (!dDig || Number(dOff.suggestedSellingPrice) <= Number(dDig.suggestedSellingPrice))) {
+          data = dOff;
+          if (dOff.billedQty && dOff.billedQty > dOff.quantity) {
+            autoOptNote = `Tối ưu theo nấc Offset ${dOff.billedQty.toLocaleString('vi-VN')} ${dOff.baseUnit} (rẻ hơn In Nhanh)`;
+          }
+          const supEl = document.getElementById('calc-supplier');
+          if (supEl) supEl.value = 'ncc_thanhdanh';
+        } else {
+          data = dDig;
+          const supEl = document.getElementById('calc-supplier');
+          if (supEl) supEl.value = 'ncc_ngocminh';
+        }
+      } else {
+        const res = await fetch('/api/pricing/calculate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input)
+        });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Lỗi tính giá');
+      }
+
       errBox.style.display = 'none';
       this.state.currentPricingCalc = data;
+
+      // Đồng bộ thanh kéo Margin (%) theo mức lời cấu hình riêng của hạng mục (nếu người dùng chưa kéo tay)
+      if (!this.state.erpMarginManual && data.appliedMarginPct !== undefined && data.appliedMarginPct !== null) {
+        const mSlider = document.getElementById('calc-margin-slider');
+        const mVal = document.getElementById('margin-slider-value');
+        if (mSlider) mSlider.value = data.appliedMarginPct;
+        if (mVal) mVal.textContent = `${data.appliedMarginPct}%`;
+      }
+
+      const methodBadge = document.getElementById('erp-method-badge');
+      if (methodBadge) {
+        if (data.group === 'OFFSET') {
+          const txt = autoOptNote || 'In Offset công nghiệp (Giá tiết kiệm SL lớn)';
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(34,197,94,0.16); color:#4ade80; border:1px solid rgba(74,222,128,0.4);">🏭 ${txt}</span>`;
+        } else if (data.group === 'DIGITAL') {
+          const reason = isRush ? 'Lấy gấp trong ngày' : 'Số lượng ít • Giá tốt nhất';
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(251,191,36,0.4);">⚡ In Nhanh KTS (${reason})</span>`;
+        } else {
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);">🖨️ ${data.groupLabel || data.group}</span>`;
+        }
+      }
 
       const plBadge = document.getElementById('calc-pricelist-badge');
       if (plBadge && data.priceList) {

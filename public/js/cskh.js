@@ -278,10 +278,15 @@
           const missing = Array.isArray(data.missing_info) && data.missing_info.length
             ? `<div style="margin-top:4px; color:#b45309;"><strong>Cần hỏi thêm:</strong> ${esc(data.missing_info.join(', '))}</div>`
             : '';
+          const methodTag = data.calc_group === 'OFFSET'
+            ? '🏭 In Offset'
+            : (data.calc_group === 'DIGITAL' ? '⚡ In Nhanh KTS' : '🖨️ ERP');
           const priceHtml = data.estimated_total > 0
-            ? `<div style="margin-top:6px; padding:6px 8px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
-                💰 Giá tham khảo ERP: ${this.formatCurrency(data.estimated_total)}<br>
-                <span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')} (chưa VAT)</span>
+            ? `<div style="margin-top:6px; padding:7px 9px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
+                <div style="font-size:11px; color:#86efac; margin-bottom:2px;">${methodTag}${data.price_list_name ? ` • ${esc(data.price_list_name)}` : ''}</div>
+                💰 Giá hệ thống ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
+                <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span><br>
+                <span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>
               </div>`
             : '';
 

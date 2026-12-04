@@ -333,34 +333,111 @@
         <!-- ==================== TAB 2: TÍNH GIÁ & BÌNH BÀI ==================== -->
         <section class="tab-view" id="tab-pricing">
           <div class="pricing-container">
-            <!-- Cột Trái: Bộ tham số tính giá -->
+            <!-- Cột Trái: Bộ tham số tính giá (Giao diện nhanh chuẩn Portal + Tùy chỉnh kỹ thuật chuyên sâu) -->
             <div class="calculator-card">
-              <h2 style="font-size: 17px; font-weight: 700; margin-bottom: 14px; color: var(--primary-light);">
-                ⚡ Ma Trận Tính Giá &amp; Quy Đổi Kỹ Thuật
-              </h2>
-
-              <!-- Nhóm công nghệ -->
-              <div class="filter-tabs pricing-group-tabs" style="margin-bottom: 16px;">
-                <button type="button" class="filter-btn active" data-pricing-group="DIGITAL" id="pg-digital">🖨️ In nhanh KTS</button>
-                <button type="button" class="filter-btn" data-pricing-group="OFFSET" id="pg-offset">🏭 In offset</button>
-                <button type="button" class="filter-btn" data-pricing-group="LARGE_FORMAT" id="pg-large">🪧 In quảng cáo</button>
-                <button type="button" class="filter-btn" data-pricing-group="DOCUMENT_SPIRAL" id="pg-doc-spiral">📚 Tài liệu & Đóng lò xo</button>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                <h2 style="font-size: 16.5px; font-weight: 800; margin:0; color: var(--primary-light);">
+                  ⚡ Tính Giá &amp; Báo Giá Nhanh
+                </h2>
+                <span id="calc-pricelist-badge" class="badge badge-draft" style="white-space:nowrap;">⭐ Mặc định</span>
               </div>
 
-              <div class="form-row" style="margin-bottom:8px;">
-                <div class="form-group" style="flex:1;">
-                  <label class="form-label" style="margin-bottom:4px;">👤 Áp dụng Bảng Giá theo Khách Hàng (tùy chọn — bỏ trống dùng Bảng Giá Mặc Định)</label>
-                  <div style="display:flex; gap:8px; align-items:center;">
-                    <select id="calc-customer-select" class="form-control form-control-sm" onchange="App.onCalcCustomerChange()">
-                      <option value="">⭐ Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>
-                    </select>
-                    <span id="calc-pricelist-badge" class="badge badge-draft" style="white-space:nowrap;">⭐ Mặc định</span>
-                  </div>
+              <!-- Chọn Khách Hàng / Bảng Giá -->
+              <div class="form-group" style="margin-bottom:12px;">
+                <select id="calc-customer-select" class="form-control form-control-sm" onchange="App.onCalcCustomerChange()">
+                  <option value="">👤 Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>
+                </select>
+              </div>
+
+              <!-- BƯỚC 1: CHỌN ẤN PHẨM NHANH (GIỐNG PORTAL) -->
+              <div class="erp-step-header">
+                <div class="erp-step-title"><span class="erp-step-num">1</span> Chọn ấn phẩm cần in</div>
+                <span style="font-size:11px; color:var(--text-muted);">Chạm để tự điền quy cách chuẩn</span>
+              </div>
+
+              <div class="erp-prod-grid" id="erp-product-cards">
+                <button type="button" class="erp-prod-card active" data-ecard="flyer_a5" onclick="App.selectErpProductCard('flyer_a5')">
+                  <div class="erp-prod-ico">📄</div>
+                  <div><div class="erp-prod-name">Tờ Rơi A5</div><div class="erp-prod-sub">148×210 • C150</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="namecard" onclick="App.selectErpProductCard('namecard')">
+                  <div class="erp-prod-ico">💼</div>
+                  <div><div class="erp-prod-name">Namecard</div><div class="erp-prod-sub">C300 • Mờ 2 mặt</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="sticker" onclick="App.selectErpProductCard('sticker')">
+                  <div class="erp-prod-ico">🏷️</div>
+                  <div><div class="erp-prod-name">Tem / Sticker</div><div class="erp-prod-sub">Decal • Bế demi</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="flyer_a4" onclick="App.selectErpProductCard('flyer_a4')">
+                  <div class="erp-prod-ico">📃</div>
+                  <div><div class="erp-prod-name">Tờ Rơi A4</div><div class="erp-prod-sub">210×297 • C150</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="banner" onclick="App.selectErpProductCard('banner')">
+                  <div class="erp-prod-ico">🪧</div>
+                  <div><div class="erp-prod-name">Bạt / Standee</div><div class="erp-prod-sub">Quảng cáo khổ lớn</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="doc_spiral" onclick="App.selectErpProductCard('doc_spiral')">
+                  <div class="erp-prod-ico">📚</div>
+                  <div><div class="erp-prod-name">Tài Liệu Lò Xo</div><div class="erp-prod-sub">Bìa cứng / Lò xo</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="offset_catalog" onclick="App.selectErpProductCard('offset_catalog')">
+                  <div class="erp-prod-ico">📁</div>
+                  <div><div class="erp-prod-name">Folder / Bao Thư</div><div class="erp-prod-sub">Catalogue • Tag • Lì xì</div></div>
+                </button>
+                <button type="button" class="erp-prod-card" data-ecard="custom" onclick="App.selectErpProductCard('custom')">
+                  <div class="erp-prod-ico">✏️</div>
+                  <div><div class="erp-prod-name">Kích Thước Khác</div><div class="erp-prod-sub">Tự chọn khổ &amp; giấy</div></div>
+                </button>
+              </div>
+
+              <!-- BƯỚC 2: CHỌN SỐ LƯỢNG NHANH & TỐC ĐỘ GIAO HÀNG -->
+              <div class="erp-step-header">
+                <div class="erp-step-title"><span class="erp-step-num">2</span> <span id="calc-qty-label">Chọn số lượng</span></div>
+                <span style="font-size:11px; color:var(--accent-green); font-weight:600;">In càng nhiều giá càng rẻ</span>
+              </div>
+
+              <div class="erp-qty-bar">
+                <div id="erp-qty-chips" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+                <div class="erp-qty-custom">
+                  <input type="number" id="calc-quantity" value="500" min="1" oninput="App.onErpCustomQtyInput()">
+                  <span id="erp-qty-unit-label">tờ</span>
                 </div>
               </div>
 
+              <!-- Chọn tốc độ giao hàng (Tự so sánh KTS & Offset khi Giao tiêu chuẩn) -->
+              <div class="erp-speed-bar" id="erp-speed-bar">
+                <button type="button" class="erp-speed-chip active" id="btn-erp-speed-standard" data-espeed="standard" onclick="App.setErpDeliverySpeed('standard')">
+                  <span class="erp-speed-title">📦 Giao tiêu chuẩn</span>
+                  <span class="erp-speed-sub">Tự so sánh KTS &amp; Offset • Giá tốt nhất</span>
+                </button>
+                <button type="button" class="erp-speed-chip" id="btn-erp-speed-rush" data-espeed="rush" onclick="App.setErpDeliverySpeed('rush')">
+                  <span class="erp-speed-title">⚡ Lấy gấp</span>
+                  <span class="erp-speed-sub">Trong ngày / 24h • In Nhanh KTS</span>
+                </button>
+              </div>
+
+              <!-- Thanh tóm tắt quy cách + nút mở tùy chỉnh kỹ thuật -->
+              <div class="erp-spec-summary-bar">
+                <div class="erp-spec-summary-text" id="erp-spec-summary">
+                  <strong>Quy cách:</strong> 148×210mm • Couche 150gsm • In 2 mặt • Không cán màng
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-erp-toggle-advanced" onclick="App.toggleErpAdvancedSpecs()">
+                  ⚙️ Tùy chỉnh
+                </button>
+              </div>
+
+              <!-- KHUNG TÙY CHỈNH KỸ THUẬT CHI TIẾT (THU GỌN MẶC ĐỊNH, GIỮ NGUYÊN 100% CHỨC NĂNG CŨ) -->
+              <div class="erp-advanced-box" id="erp-advanced-box" style="display:none;">
+              <!-- Nhóm công nghệ -->
+              <div class="filter-tabs pricing-group-tabs" style="margin-bottom: 12px;">
+                <button type="button" class="filter-btn active" data-pricing-group="DIGITAL" id="pg-digital">🖨️ In nhanh KTS</button>
+                <button type="button" class="filter-btn" data-pricing-group="OFFSET" id="pg-offset">🏭 In offset</button>
+                <button type="button" class="filter-btn" data-pricing-group="LARGE_FORMAT" id="pg-large">🪧 In quảng cáo</button>
+                <button type="button" class="filter-btn" data-pricing-group="DOCUMENT_SPIRAL" id="pg-doc-spiral">📚 Tài liệu &amp; Đóng lò xo</button>
+              </div>
+
               <div class="form-row">
-                <div class="form-group" style="flex: 2;">
+                <div class="form-group" style="flex: 1;">
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                     <label class="form-label" style="margin-bottom:0;">Sản phẩm mẫu (tự điền thông số)</label>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-save-as-preset" style="padding: 2px 8px; font-size: 11px; font-weight:600;" onclick="App.openSaveAsPresetModal()">
@@ -368,10 +445,6 @@
                     </button>
                   </div>
                   <select id="calc-preset" class="form-control"></select>
-                </div>
-                <div class="form-group" style="flex: 1;">
-                  <label class="form-label" id="calc-qty-label">Số lượng thành phẩm</label>
-                  <input type="number" id="calc-quantity" class="form-control" value="500" min="1">
                 </div>
               </div>
 
@@ -622,8 +695,9 @@
                   <input type="number" id="calc-overhead" class="form-control" value="10" min="0" max="50">
                 </div>
               </div>
+              </div><!-- /#erp-advanced-box -->
 
-              <div class="form-group" style="margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--border-subtle);">
+              <div class="form-group" style="margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
                 <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
                   <label class="form-label" style="margin-bottom: 0;">Lợi nhuận mục tiêu (Margin %)</label>
                   <span class="range-value-pill" id="margin-slider-value">40%</span>
@@ -645,6 +719,7 @@
               </div>
               <div style="text-align: center; font-size: 12px; color: var(--text-muted); margin: 8px 0 12px;" id="imposition-sheet-note"></div>
               <div id="calc-error" style="display:none; color: var(--accent-rose); font-size: 13px; margin-bottom: 10px;"></div>
+              <div id="erp-method-badge" style="margin-bottom: 8px;"></div>
 
               <div class="calc-result-summary" id="calc-metrics"></div>
               <div class="calc-result-summary col-cost-profit" id="calc-cost-lines" style="margin-top: 10px;"></div>
@@ -2019,6 +2094,7 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="filter-btn active" id="btn-pv-kts" onclick="Admin.switchPriceView('kts')">📊 Bảng Giá KTS (9 Mục)</button>
                 <button class="filter-btn" id="btn-pv-offset" onclick="Admin.switchPriceView('offset')">🏭 Bảng Giá In Offset (12 Mục)</button>
+                <button class="filter-btn" id="btn-pv-margins" onclick="Admin.switchPriceView('margins')" style="color:var(--accent-green); font-weight:700;">📈 Mức Lời Từng Hạng Mục</button>
                 <button class="filter-btn" id="btn-pv-items" onclick="Admin.switchPriceView('items')">⚙️ Chi Tiết Đơn Giá Vật Tư</button>
               </div>
               <div id="admin-kts-mode-bar" style="display:flex; gap:6px; align-items:center; font-size:12px;">
@@ -2042,6 +2118,22 @@
             <div id="admin-prices-offset-view" style="display:none;">
               <div id="admin-offset-sections" style="display:flex; flex-direction:column; gap:14px;">
                 <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải bảng giá In Offset...</div>
+              </div>
+            </div>
+
+            <!-- VIEW 1C: CHỈNH MỨC LỜI (MARGIN %) TỪNG HẠNG MỤC -->
+            <div id="admin-prices-margins-view" style="display:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; padding:10px 14px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.28); border-radius:8px;">
+                <div style="font-size:12.5px; color:var(--text-secondary);">
+                  💡 Chỉnh <strong>% Lợi nhuận (Margin)</strong> riêng cho từng hạng mục (Namecard, Tờ rơi A4/A5, Folder, Bao thư, Catalogue, In Nhanh KTS, Decal...). Tự động áp dụng ngay cho <strong>ERP Tính Giá</strong>, <strong>Cổng Đặt In /portal</strong> và <strong>Xuất PDF Bảng Giá</strong>!
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button class="btn btn-secondary btn-sm" onclick="Admin.resetAllItemMargins()">↺ Về Mặc Định (40%)</button>
+                  <button class="btn btn-primary btn-sm" onclick="Admin.saveAllItemMargins()">💾 Lưu Mức Lời Từng Hạng Mục</button>
+                </div>
+              </div>
+              <div id="admin-margins-container">
+                <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải cấu hình mức lời...</div>
               </div>
             </div>
 

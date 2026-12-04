@@ -346,25 +346,134 @@ window.Admin = {
     await this.loadActivePriceListItems();
     if (this.activePriceView === 'kts') await this.loadKtsCatalogView();
     if (this.activePriceView === 'offset') await this.loadOffsetCatalogView();
+    if (this.activePriceView === 'margins') await this.loadItemMarginsView();
   },
 
   activePriceView: 'kts',
 
   switchPriceView(view) {
-    this.activePriceView = ['kts', 'offset', 'items'].includes(view) ? view : 'kts';
+    this.activePriceView = ['kts', 'offset', 'margins', 'items'].includes(view) ? view : 'kts';
     document.getElementById('btn-pv-kts')?.classList.toggle('active', this.activePriceView === 'kts');
     document.getElementById('btn-pv-offset')?.classList.toggle('active', this.activePriceView === 'offset');
+    document.getElementById('btn-pv-margins')?.classList.toggle('active', this.activePriceView === 'margins');
     document.getElementById('btn-pv-items')?.classList.toggle('active', this.activePriceView === 'items');
     const ktsEl = document.getElementById('admin-prices-kts-view');
     const offEl = document.getElementById('admin-prices-offset-view');
+    const mrgEl = document.getElementById('admin-prices-margins-view');
     const itemsEl = document.getElementById('admin-prices-items-view');
     const modeBar = document.getElementById('admin-kts-mode-bar');
     if (ktsEl) ktsEl.style.display = this.activePriceView === 'kts' ? '' : 'none';
     if (offEl) offEl.style.display = this.activePriceView === 'offset' ? '' : 'none';
+    if (mrgEl) mrgEl.style.display = this.activePriceView === 'margins' ? '' : 'none';
     if (itemsEl) itemsEl.style.display = this.activePriceView === 'items' ? '' : 'none';
     if (modeBar) modeBar.style.display = (this.activePriceView === 'kts' || this.activePriceView === 'offset') ? 'flex' : 'none';
     if (this.activePriceView === 'kts') this.loadKtsCatalogView();
     if (this.activePriceView === 'offset') this.loadOffsetCatalogView();
+    if (this.activePriceView === 'margins') this.loadItemMarginsView();
+  },
+
+  async loadItemMarginsView() {
+    const el = document.getElementById('admin-margins-container');
+    if (!el) return;
+    try {
+      const plId = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+      const data = await this.api(`/price-lists/${plId}/margins`);
+      const groups = [
+        { code: 'OFFSET', title: '🏭 Nhóm In Offset (12 Bảng Giá + Tùy Chỉnh)' },
+        { code: 'DIGITAL', title: '🖨️ Nhóm In Nhanh KTS (Giấy, Decal, Sách Fort, Avitech)' },
+        { code: 'OTHER', title: '📚 Tài Liệu Lò Xo & 🪧 In Quảng Cáo Khổ Lớn' }
+      ];
+      el.innerHTML = groups.map(g => {
+        const rows = (data.items || []).filter(i => i.group === g.code);
+        return `
+          <div style="margin-bottom:16px; background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+            <div style="font-weight:700; font-size:13.5px; color:var(--primary-light); margin-bottom:10px;">${g.title}</div>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Hạng Mục Sản Phẩm</th>
+                    <th style="width:160px; text-align:center;">Mức Lời (Margin %)</th>
+                    <th style="width:180px; text-align:center;">Hệ Số Nhân Giá Bán</th>
+                    <th style="width:150px; text-align:center;">Trạng Thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows.map(r => {
+                    const mult = (1 / Math.max(0.15, 1 - Number(r.margin_pct) / 100)).toFixed(2);
+                    return `
+                      <tr>
+                        <td><strong>${this.esc(r.label)}</strong></td>
+                        <td style="text-align:center;">
+                          <div style="display:inline-flex; align-items:center; gap:5px;">
+                            <input type="number" class="form-control form-control-sm admin-item-margin-inp" data-mkey="${r.key}"
+                              value="${r.margin_pct}" min="0" max="85" step="1"
+                              style="width:76px; text-align:center; font-weight:700;"
+                              oninput="this.closest('tr').querySelector('.m-mult').textContent = '× ' + (1 / Math.max(0.15, 1 - (Number(this.value)||0)/100)).toFixed(2)">
+                            <span style="font-weight:700;">%</span>
+                          </div>
+                        </td>
+                        <td style="text-align:center; color:var(--accent-green); font-weight:700;" class="m-mult">× ${mult}</td>
+                        <td style="text-align:center;">
+                          ${r.is_custom
+                            ? '<span class="badge badge-paid">✏️ Đã tùy chỉnh</span>'
+                            : '<span class="badge badge-draft">⭐ Theo mặc định</span>'}
+                        </td>
+                      </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+      }).join('');
+    } catch (e) {
+      el.innerHTML = `<div style="color:var(--accent-rose); padding:16px;">❌ Lỗi tải mức lời: ${this.esc(e.message)}</div>`;
+    }
+  },
+
+  async saveAllItemMargins() {
+    try {
+      const margins = {};
+      document.querySelectorAll('.admin-item-margin-inp').forEach(inp => {
+        margins[inp.dataset.mkey] = Number(inp.value);
+      });
+      const plId = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+      await this.api(`/price-lists/${plId}/margins`, 'PUT', { margins });
+      alert('✅ Đã lưu mức lời từng hạng mục! Hệ thống ERP Tính Giá, /portal và PDF Bảng Giá sẽ áp dụng ngay.');
+      this.loadItemMarginsView();
+    } catch (e) {
+      alert('❌ Lỗi lưu mức lời: ' + e.message);
+    }
+  },
+
+  async saveSingleItemMargin(mKey, inputId) {
+    try {
+      const val = Number(document.getElementById(inputId)?.value);
+      if (Number.isNaN(val) || val < 0 || val > 85) {
+        alert('Mức lời hợp lệ từ 0% đến 85%.');
+        return;
+      }
+      const plId = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+      await this.api(`/price-lists/${plId}/margins`, 'PUT', { margins: { [mKey]: val } });
+      this.reloadActiveCatalogView();
+    } catch (e) {
+      alert('❌ Lỗi lưu mức lời: ' + e.message);
+    }
+  },
+
+  async resetAllItemMargins() {
+    if (!confirm('Đặt lại toàn bộ mức lời các hạng mục về mặc định (40%)?')) return;
+    try {
+      const margins = {};
+      document.querySelectorAll('.admin-item-margin-inp').forEach(inp => {
+        margins[inp.dataset.mkey] = null;
+      });
+      const plId = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+      await this.api(`/price-lists/${plId}/margins`, 'PUT', { margins });
+      this.loadItemMarginsView();
+    } catch (e) {
+      alert('❌ Lỗi đặt lại mức lời: ' + e.message);
+    }
   },
 
   reloadActiveCatalogView() {
@@ -420,11 +529,22 @@ window.Admin = {
           }).join('');
           tableHtml = `<table class="data-table">${thead}<tbody>${tbody}</tbody></table>`;
         }
+        const inlineMarginCtrl = data.mode === 'cost'
+          ? '<span class="badge badge-unpaid">🏭 Giá Vốn Nội Bộ</span>'
+          : `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:5px; font-size:12px;">
+               <span style="color:var(--text-muted); font-weight:500;">Lời:</span>
+               <input type="number" id="off-m-${t.key}" value="${t.margin_pct}" min="0" max="85" step="1"
+                 class="form-control form-control-sm" style="width:58px; padding:2px 5px; text-align:center; font-weight:700;"
+                 onkeydown="if(event.key==='Enter'){event.preventDefault(); Admin.saveSingleItemMargin('${t.margin_key}', 'off-m-${t.key}');}">
+               <span style="color:var(--accent-green); font-weight:700;">%</span>
+               <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;"
+                 onclick="Admin.saveSingleItemMargin('${t.margin_key}', 'off-m-${t.key}')">💾</button>
+             </span>`;
         return `
           <details ${idx < 3 ? 'open' : ''} style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
             <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center; gap:8px;">
               <span>🏭 ${this.esc(t.title)}</span>
-              ${modeBadge}
+              ${inlineMarginCtrl}
             </summary>
             <div style="font-size:11.5px; color:var(--text-muted); margin:6px 0 10px;">${this.esc(t.subtitle)}</div>
             <div class="table-responsive">${tableHtml}</div>

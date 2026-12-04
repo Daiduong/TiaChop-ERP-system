@@ -1008,11 +1008,31 @@ function calculatePrice(db, input) {
     ? Number(resolvedPL.default_margin_pct)
     : 40;
 
+  // Xác định hạng mục để áp dụng Mức Lời (Margin %) riêng từng hạng mục nếu Admin đã cấu hình
+  let marginItemKey = 'DIGITAL_PAPER';
+  if (group === 'DOCUMENT_SPIRAL') marginItemKey = 'DOCUMENT_SPIRAL';
+  else if (group === 'LARGE_FORMAT') marginItemKey = 'LARGE_FORMAT';
+  else if (group === 'OFFSET') marginItemKey = (input.offsetProduct && OFFSET_PRICE_TABLES[input.offsetProduct]) ? `OFFSET_${input.offsetProduct}` : 'OFFSET_CUSTOM';
+  else if (String(input.paper || '').toUpperCase().includes('DECAL')) marginItemKey = 'DIGITAL_DECAL';
+
+  let itemMargin = defaultMargin;
+  try {
+    const defRow = db.prepare("SELECT margin_pct FROM price_list_margins WHERE price_list_id = 'DEFAULT' AND item_key = ?").get(marginItemKey);
+    if (defRow && defRow.margin_pct !== null && defRow.margin_pct !== undefined) itemMargin = Number(defRow.margin_pct);
+    if (resolvedPL?.id) {
+      const plRow = db.prepare('SELECT margin_pct FROM price_list_margins WHERE price_list_id = ? AND item_key = ?').get(resolvedPL.id, marginItemKey);
+      if (plRow && plRow.margin_pct !== null && plRow.margin_pct !== undefined) itemMargin = Number(plRow.margin_pct);
+    }
+  } catch (e) { /* bảng chưa khởi tạo -> dùng defaultMargin */ }
+
+  const hasExplicitMargin = input.marginPercent !== undefined && input.marginPercent !== null && input.marginPercent !== '';
+  const appliedMarginPct = hasExplicitMargin ? Number(input.marginPercent) : itemMargin;
+
   const fin = finalize({
     lines: r.lines,
     quantity: qty,
     overheadPercent: input.overheadPercent ?? (group === 'DOCUMENT_SPIRAL' ? 0 : P('OVERHEAD_PCT', 10)),
-    marginPercent: input.marginPercent ?? defaultMargin,
+    marginPercent: appliedMarginPct,
     ...r.finalizeArgs
   });
 
@@ -1023,6 +1043,8 @@ function calculatePrice(db, input) {
     quantity: qty,
     baseUnit: input.unit || (group === 'DOCUMENT_SPIRAL' ? 'cuốn' : (group === 'LARGE_FORMAT' ? 'tấm' : 'tờ')),
     priceList: resolvedPL ? { id: resolvedPL.id, code: resolvedPL.code, name: resolvedPL.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng giá mặc định' },
+    marginItemKey,
+    appliedMarginPct,
     lines: r.lines,
     metrics: r.metrics.map(([label, value]) => ({ label, value })),
     layout: r.layout,

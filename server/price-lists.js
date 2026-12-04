@@ -52,9 +52,76 @@ function initPriceListTables() {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (price_list_id, config_code)
     );
+    CREATE TABLE IF NOT EXISTS price_list_margins (
+      price_list_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      margin_pct REAL NOT NULL,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (price_list_id, item_key)
+    );
   `);
 }
 initPriceListTables();
+
+// Danh sách hạng mục hỗ trợ chỉnh mức lợi nhuận (Margin %) riêng từng món
+const MARGIN_ITEMS = [
+  // Nhóm In Offset (12 bảng giá + Offset tùy chỉnh)
+  { key: 'OFFSET_NAMECARD',     group: 'OFFSET',  label: 'Namecard C300 cán mờ 2 mặt (Offset)' },
+  { key: 'OFFSET_FLYER_A5',     group: 'OFFSET',  label: 'Tờ rơi A5 in 2 mặt (Offset)' },
+  { key: 'OFFSET_FLYER_A4',     group: 'OFFSET',  label: 'Tờ rơi A4 in 2 mặt (Offset)' },
+  { key: 'OFFSET_FOLDER',       group: 'OFFSET',  label: 'Folder / Bìa hồ sơ C300 (Offset)' },
+  { key: 'OFFSET_ENVELOPE_S',   group: 'OFFSET',  label: 'Bao thư nhỏ 12×22cm (Offset)' },
+  { key: 'OFFSET_ENVELOPE_M',   group: 'OFFSET',  label: 'Bao thư trung 17×23cm (Offset)' },
+  { key: 'OFFSET_ENVELOPE_L',   group: 'OFFSET',  label: 'Bao thư lớn A4 25×34cm (Offset)' },
+  { key: 'OFFSET_LETTERHEAD',   group: 'OFFSET',  label: 'Tiêu đề thư A4 / Letterhead (Offset)' },
+  { key: 'OFFSET_CATALOGUE',    group: 'OFFSET',  label: 'Catalogue A4 bìa C300 ruột C150 (Offset)' },
+  { key: 'OFFSET_VOUCHER',      group: 'OFFSET',  label: 'Voucher / Phiếu quà tặng C300 (Offset)' },
+  { key: 'OFFSET_TAG',          group: 'OFFSET',  label: 'Tag treo / Thẻ bài C300 (Offset)' },
+  { key: 'OFFSET_RED_ENVELOPE', group: 'OFFSET',  label: 'Bao lì xì C150 (Offset)' },
+  { key: 'OFFSET_CUSTOM',       group: 'OFFSET',  label: 'In Offset kích thước tùy chỉnh (Kẽm/Giấy)' },
+  // Nhóm In Nhanh KTS, Tài liệu & Quảng cáo
+  { key: 'DIGITAL_PAPER',       group: 'DIGITAL', label: 'In Nhanh KTS trên giấy (Tờ rơi, Namecard gấp, Menu...)' },
+  { key: 'DIGITAL_DECAL',       group: 'DIGITAL', label: 'Tem / Sticker / Decal dạng tờ (KTS)' },
+  { key: 'DIGITAL_BOOK',        group: 'DIGITAL', label: 'In Tài liệu giấy Fort & Ép keo nhiệt A4/A5 (KTS)' },
+  { key: 'DIGITAL_AVITECH',     group: 'DIGITAL', label: 'In & Bế máy cắt mẫu AVITECH (KTS)' },
+  { key: 'DOCUMENT_SPIRAL',     group: 'OTHER',   label: 'Tài liệu & Đóng lò xo (A4 / A5 / A3)' },
+  { key: 'LARGE_FORMAT',        group: 'OTHER',   label: 'In Quảng Cáo khổ lớn (Bạt Hiflex, PP, Standee...)' }
+];
+
+function getMarginMapForPriceList(priceListId = 'DEFAULT', fallbackDefault = 40) {
+  const plId = priceListId || 'DEFAULT';
+  let defaultMargin = fallbackDefault;
+  if (plId !== 'DEFAULT') {
+    const pl = db.prepare('SELECT default_margin_pct FROM price_lists WHERE id = ?').get(plId);
+    if (pl && pl.default_margin_pct !== null && pl.default_margin_pct !== undefined) {
+      defaultMargin = Number(pl.default_margin_pct);
+    }
+  }
+  const map = {};
+  const ownOverrides = {};
+  MARGIN_ITEMS.forEach(it => { map[it.key] = defaultMargin; });
+
+  try {
+    // 1. Áp dụng mức lời riêng của Bảng Giá Mặc Định trước
+    db.prepare("SELECT item_key, margin_pct FROM price_list_margins WHERE price_list_id = 'DEFAULT'")
+      .all()
+      .forEach(r => {
+        map[r.item_key] = Number(r.margin_pct);
+        if (plId === 'DEFAULT') ownOverrides[r.item_key] = Number(r.margin_pct);
+      });
+    // 2. Nếu là Bảng Giá Riêng của khách -> ghi đè mức lời riêng của bảng đó
+    if (plId !== 'DEFAULT') {
+      db.prepare('SELECT item_key, margin_pct FROM price_list_margins WHERE price_list_id = ?')
+        .all(plId)
+        .forEach(r => {
+          map[r.item_key] = Number(r.margin_pct);
+          ownOverrides[r.item_key] = Number(r.margin_pct);
+        });
+    }
+  } catch (e) { /* ignore */ }
+
+  return { map, ownOverrides, defaultMargin };
+}
 
 function sortConfigs(rows) {
   const rank = cat => {
@@ -565,23 +632,85 @@ function getEffectiveMarginAndFactor(priceListId, queryMode, queryMargin) {
   return { pl, mode, marginPct, priceFn };
 }
 
+router.get('/price-lists/:id/margins', requireRole('ADMIN'), (req, res) => {
+  try {
+    const plId = req.params.id || 'DEFAULT';
+    const { map, ownOverrides, defaultMargin } = getMarginMapForPriceList(plId, 40);
+    const items = MARGIN_ITEMS.map(it => ({
+      ...it,
+      margin_pct: map[it.key],
+      is_custom: ownOverrides[it.key] !== undefined
+    }));
+    res.json({ price_list_id: plId, default_margin_pct: defaultMargin, items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/price-lists/:id/margins', requireRole('ADMIN'), (req, res) => {
+  try {
+    const plId = req.params.id || 'DEFAULT';
+    const margins = req.body?.margins || {};
+    const validKeys = new Set(MARGIN_ITEMS.map(i => i.key));
+
+    const upsert = db.prepare(`
+      INSERT INTO price_list_margins (price_list_id, item_key, margin_pct, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(price_list_id, item_key) DO UPDATE SET margin_pct = excluded.margin_pct, updated_at = CURRENT_TIMESTAMP
+    `);
+    const del = db.prepare('DELETE FROM price_list_margins WHERE price_list_id = ? AND item_key = ?');
+
+    db.transaction(() => {
+      Object.entries(margins).forEach(([k, v]) => {
+        if (!validKeys.has(k)) return;
+        if (v === null || v === undefined || v === '') {
+          del.run(plId, k);
+        } else {
+          const num = Math.min(85, Math.max(0, Number(v)));
+          if (!Number.isNaN(num)) upsert.run(plId, k, num);
+        }
+      });
+    })();
+
+    const updated = getMarginMapForPriceList(plId, 40);
+    res.json({ success: true, default_margin_pct: updated.defaultMargin, margins: updated.map });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.get('/price-lists/:id/kts-catalog', requireRole('ADMIN'), (req, res) => {
   try {
     const pricing = require('./pricing');
-    const { pl, mode, marginPct, priceFn } = getEffectiveMarginAndFactor(req.params.id, req.query.mode, req.query.margin);
+    const { pl, mode, marginPct } = getEffectiveMarginAndFactor(req.params.id, req.query.mode, req.query.margin);
+    const hasQueryMargin = req.query.margin !== undefined && req.query.margin !== '' && !Number.isNaN(Number(req.query.margin));
+    const { map: marginMap } = getMarginMapForPriceList(pl ? pl.id : 'DEFAULT', marginPct);
+    const makePriceFn = (itemKey) => {
+      const m = hasQueryMargin ? marginPct : (marginMap[itemKey] ?? marginPct);
+      const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - m / 100);
+      return (v, roundStep = 50) => {
+        if (v === null || v === undefined) return null;
+        if (mode === 'cost') return Math.round(Number(v));
+        return Math.round((Number(v) / div) / roundStep) * roundStep;
+      };
+    };
+    const pBook = makePriceFn('DIGITAL_BOOK');
+    const pDecal = makePriceFn('DIGITAL_DECAL');
+    const pPaper = makePriceFn('DIGITAL_PAPER');
+    const pAvitech = makePriceFn('DIGITAL_AVITECH');
 
-    const mapArr = (arr, step = 50) => arr.map(v => priceFn(v, step));
+    const mapArr = (arr, fn, step = 50) => arr.map(v => fn(v, step));
     const paperSheets = ['330x360', '325x430', '320x487', '325x650'].map(k => {
       const sh = pricing.DIGITAL_SHEETS[k];
       const paperPrices = {};
-      Object.entries(sh.paper).forEach(([pk, pv]) => { paperPrices[pk] = priceFn(pv, 10); });
+      Object.entries(sh.paper).forEach(([pk, pv]) => { paperPrices[pk] = pPaper(pv, 10); });
       return {
         key: k,
         label: sh.label,
         printArea: sh.printArea,
         tiers: pricing.DIG_TIER_LABELS.slice(0, 12),
-        plain: mapArr(sh.print.plain.slice(0, 12), 50),
-        lam: mapArr(sh.print.lam.slice(0, 12), 50),
+        plain: mapArr(sh.print.plain.slice(0, 12), pPaper, 50),
+        lam: mapArr(sh.print.lam.slice(0, 12), pPaper, 50),
         paper: paperPrices
       };
     });
@@ -593,31 +722,31 @@ router.get('/price-lists/:id/kts-catalog', requireRole('ADMIN'), (req, res) => {
       code: d.code,
       specs: d.specs,
       tiers: pricing.DECAL_TIER_LABELS.slice(0, d.tierCount),
-      demi: pricing.DECAL_DEMI_BY_TIER.slice(0, d.tierCount).map(v => v === null ? null : priceFn(v, 50)),
+      demi: pricing.DECAL_DEMI_BY_TIER.slice(0, d.tierCount).map(v => v === null ? null : pDecal(v, 50)),
       sizes: d.sizes.map(sz => ({
         key: sz.key,
         label: sz.label,
         printArea: sz.printArea,
-        plain: mapArr(sz.plain, 50),
-        lam: mapArr(sz.lam, 50)
+        plain: mapArr(sz.plain, pDecal, 50),
+        lam: mapArr(sz.lam, pDecal, 50)
       }))
     }));
 
-    const bookRates = pricing.BOOK_PRINT_RATES.map(r => ({ ...r, price: priceFn(r.cost, 50) }));
+    const bookRates = pricing.BOOK_PRINT_RATES.map(r => ({ ...r, price: pBook(r.cost, 50) }));
     const glueA4 = pricing.GLUE_A4.map(([max, c], idx) => ({
       label: idx === 0 ? '1 cuốn' : (idx === 1 ? '2 cuốn' : (idx === 2 ? '3 - 10 cuốn' : (idx === 3 ? '11 - 50 cuốn' : (idx === 4 ? '51 - 100 cuốn' : 'Từ 101 cuốn trở lên')))),
-      price: priceFn(c, 500)
+      price: pBook(c, 500)
     }));
     const glueA5 = pricing.GLUE_A5.map(([max, c], idx) => ({
       label: idx === 0 ? '1 - 5 cuốn' : (idx === 1 ? '6 - 10 cuốn' : (idx === 2 ? '11 - 50 cuốn' : (idx === 3 ? '51 - 100 cuốn' : 'Từ 101 cuốn trở lên'))),
-      price: priceFn(c, 500)
+      price: pBook(c, 500)
     }));
     const avitech = {
       rows: pricing.AVITECH_TABLES.rows.map(r => ({
         ...r,
-        p33x36: priceFn(r.p33x36, r.isLot ? 1000 : 500),
-        p32x43: priceFn(r.p32x43, r.isLot ? 1000 : 500),
-        p32x48: priceFn(r.p32x48, r.isLot ? 1000 : 500)
+        p33x36: pAvitech(r.p33x36, r.isLot ? 1000 : 500),
+        p32x43: pAvitech(r.p32x43, r.isLot ? 1000 : 500),
+        p32x48: pAvitech(r.p32x48, r.isLot ? 1000 : 500)
       })),
       notes: pricing.AVITECH_TABLES.notes
     };
@@ -626,6 +755,12 @@ router.get('/price-lists/:id/kts-catalog', requireRole('ADMIN'), (req, res) => {
       price_list: pl ? { id: pl.id, code: pl.code, name: pl.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng Giá Mặc Định' },
       mode,
       margin_pct: marginPct,
+      section_margins: {
+        DIGITAL_BOOK: hasQueryMargin ? marginPct : (marginMap.DIGITAL_BOOK ?? marginPct),
+        DIGITAL_DECAL: hasQueryMargin ? marginPct : (marginMap.DIGITAL_DECAL ?? marginPct),
+        DIGITAL_PAPER: hasQueryMargin ? marginPct : (marginMap.DIGITAL_PAPER ?? marginPct),
+        DIGITAL_AVITECH: hasQueryMargin ? marginPct : (marginMap.DIGITAL_AVITECH ?? marginPct)
+      },
       bookRates,
       glueA4,
       glueA5,
@@ -1068,12 +1203,19 @@ router.get('/price-lists/:id/print', requireRole('ADMIN'), (req, res) => {
 function buildOffsetCatalogPayload(priceListId, queryMode, queryMargin) {
   const pricing = require('./pricing');
   const { pl, mode, marginPct } = getEffectiveMarginAndFactor(priceListId, queryMode, queryMargin);
-  const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - marginPct / 100);
-  const offPrice = (v) => {
-    if (v === null || v === undefined) return null;
-    if (mode === 'cost') return Math.round(Number(v));
-    return Math.ceil((Number(v) / div) / 1000) * 1000;
+  const hasQueryMargin = queryMargin !== undefined && queryMargin !== '' && !Number.isNaN(Number(queryMargin));
+  const { map: marginMap } = getMarginMapForPriceList(pl ? pl.id : 'DEFAULT', marginPct);
+
+  const makeOffPrice = (itemKey) => {
+    const m = hasQueryMargin ? marginPct : (marginMap[itemKey] ?? marginPct);
+    const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - m / 100);
+    return (v) => {
+      if (v === null || v === undefined) return null;
+      if (mode === 'cost') return Math.round(Number(v));
+      return Math.ceil((Number(v) / div) / 1000) * 1000;
+    };
   };
+  const offPrice = makeOffPrice('OFFSET_FLYER_A4');
 
   // Lấy đơn giá cán màng 2 mặt / 1.000 tờ A4 từ bảng giá
   let lamCostA4_2S = 240000;
@@ -1088,6 +1230,9 @@ function buildOffsetCatalogPayload(priceListId, queryMode, queryMargin) {
 
   const buildMatrix = (tblKey, title, subtitle, variantLabels = {}, extraNote = '') => {
     const tbl = pricing.OFFSET_PRICE_TABLES[tblKey];
+    const mKey = `OFFSET_${tblKey}`;
+    const itemMargin = hasQueryMargin ? marginPct : (marginMap[mKey] ?? marginPct);
+    const tblPriceFn = makeOffPrice(mKey);
     const variantKeys = Object.keys(tbl.variants);
     const qtySet = new Set();
     variantKeys.forEach(vk => tbl.variants[vk].forEach(([q]) => qtySet.add(q)));
@@ -1097,13 +1242,15 @@ function buildOffsetCatalogPayload(priceListId, queryMode, queryMargin) {
       const cells = {};
       variantKeys.forEach(vk => {
         const hit = tbl.variants[vk].find(p => p[0] === q);
-        cells[vk] = hit ? offPrice(hit[1]) : null;
+        cells[vk] = hit ? tblPriceFn(hit[1]) : null;
       });
       return { qty: q, cells };
     });
 
     return {
       key: tblKey,
+      margin_key: mKey,
+      margin_pct: itemMargin,
       title,
       subtitle,
       unit: tbl.unit,
@@ -1451,6 +1598,8 @@ module.exports = {
   router,
   CATEGORY_ORDER,
   CATEGORY_META,
+  MARGIN_ITEMS,
+  getMarginMapForPriceList,
   getPriceListItemsWithDefaults,
   resolveCustomerPriceList
 };

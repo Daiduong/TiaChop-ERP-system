@@ -419,7 +419,10 @@ router.post('/conversations/:id/ai-analyze', async (req, res) => {
       return merged;
     };
 
-    const result = await analyzeConversationWithGemini(allRows, fallbackAnalyzer);
+    const conv = db.prepare('SELECT customer_id FROM chat_conversations WHERE id = ?').get(req.params.id);
+    const result = await analyzeConversationWithGemini(allRows, fallbackAnalyzer, {
+      customerId: conv?.customer_id || null
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });

@@ -143,6 +143,7 @@ const QUOTE_EXTRACTION_SCHEMA = {
       description: 'Cán màng nếu khách có nhắc tới'
     },
     die_cut: { type: 'boolean', description: 'Có bế demi / cắt hình theo viền không' },
+    is_rush: { type: 'boolean', description: 'true nếu khách yêu cầu lấy gấp / lấy ngay / trong ngày / 24h' },
     specs: { type: 'string', description: 'Mô tả quy cách kỹ thuật đầy đủ bằng tiếng Việt' },
     customer_phone: { type: 'string', description: 'Số điện thoại khách hàng nếu có trong chat, không có thì rỗng' },
     customer_address: { type: 'string', description: 'Địa chỉ giao hàng nếu có trong chat, không có thì rỗng' },
@@ -159,67 +160,163 @@ const QUOTE_EXTRACTION_SCHEMA = {
   required: ['detected', 'product_name', 'specs', 'reply_draft']
 };
 
-function computeAutoPrice(extracted) {
+function detectOffsetTableProduct(extracted, w, h, paper) {
+  const ref = `${extracted.product_name || ''} ${extracted.specs || ''}`.toLowerCase();
+  const mapCouche = p => {
+    const u = String(p || 'C150').toUpperCase();
+    if (u === 'C100' || u === 'C115') return 'C100';
+    if (u === 'C200' || u === 'C250') return 'C200';
+    if (u === 'C300') return 'C300';
+    return 'C150';
+  };
+  const mapFort = p => (String(p || '').toUpperCase().includes('120') ? 'F120' : 'F100');
+
+  if (/namecard|danh thiếp|card visit/.test(ref)) {
+    return { offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
+  }
+  if (/folder|bìa hồ sơ|kẹp file/.test(ref)) {
+    return { offsetProduct: 'FOLDER', offsetVariant: 'C300', unit: 'cái' };
+  }
+  if (/bao thư|phong bì/.test(ref)) {
+    if (/lớn|a4|25\s*x\s*34/.test(ref)) return { offsetProduct: 'ENVELOPE_L', offsetVariant: mapFort(paper), unit: 'cái' };
+    if (/trung|a5|17\s*x\s*23/.test(ref)) return { offsetProduct: 'ENVELOPE_M', offsetVariant: mapFort(paper), unit: 'cái' };
+    return { offsetProduct: 'ENVELOPE_S', offsetVariant: mapFort(paper), unit: 'cái' };
+  }
+  if (/tiêu đề thư|letterhead|giấy tiêu đề/.test(ref)) {
+    return { offsetProduct: 'LETTERHEAD', offsetVariant: mapFort(paper), unit: 'tờ' };
+  }
+  if (/catalogue|catalog/.test(ref)) {
+    const pm = ref.match(/(\d{1,2})\s*trang/);
+    const pages = pm ? parseInt(pm[1], 10) : 16;
+    const allowed = [8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52];
+    const nearest = allowed.find(p => p >= pages) || 16;
+    return { offsetProduct: 'CATALOGUE', offsetVariant: `P${nearest}`, unit: 'cuốn' };
+  }
+  if (/voucher|phiếu quà tặng|phiếu giảm giá/.test(ref)) {
+    return { offsetProduct: 'VOUCHER', offsetVariant: '5.4x18.2cm', unit: 'cái' };
+  }
+  if (/tag treo|thẻ bài|nhãn treo/.test(ref)) {
+    return { offsetProduct: 'TAG', offsetVariant: '45x45mm', unit: 'cái' };
+  }
+  if (/lì xì|li xi/.test(ref)) {
+    const hasLam = extracted.lamination && extracted.lamination !== 'NONE';
+    return { offsetProduct: 'RED_ENVELOPE', offsetVariant: hasLam ? 'LAM' : 'NO_LAM', unit: 'cái' };
+  }
+  // Tờ rơi A5 / A4 (theo tên hoặc kích thước gần đúng)
+  const isA5 = /\ba5\b/.test(ref) || (Math.min(w, h) >= 140 && Math.min(w, h) <= 155 && Math.max(w, h) >= 200 && Math.max(w, h) <= 215);
+  const isA4 = /\ba4\b/.test(ref) || (Math.min(w, h) >= 200 && Math.min(w, h) <= 215 && Math.max(w, h) >= 290 && Math.max(w, h) <= 305);
+  if (isA5) return { offsetProduct: 'FLYER_A5', offsetVariant: mapCouche(paper), unit: 'tờ' };
+  if (isA4) return { offsetProduct: 'FLYER_A4', offsetVariant: mapCouche(paper), unit: 'tờ' };
+  return null;
+}
+
+function computeAutoPrice(extracted, customerId = null) {
   try {
-    const qty = parseInt(extracted.quantity, 10) || 0;
+    let qty = parseInt(extracted.quantity, 10) || 0;
     let w = parseFloat(extracted.width_mm) || 0;
     let h = parseFloat(extracted.height_mm) || 0;
     if (qty <= 0) return null;
 
+    const ref = `${extracted.product_name || ''} ${extracted.specs || ''}`.toLowerCase();
     // Dự phòng kích thước chuẩn nếu AI chưa điền mm nhưng tên/quy cách có ghi rõ
     if (w <= 0 || h <= 0) {
-      const ref = `${extracted.product_name || ''} ${extracted.specs || ''}`.toLowerCase();
-      if (/namecard|danh thiếp/.test(ref)) { w = 90; h = 54; }
+      if (/namecard|danh thiếp|card visit/.test(ref)) { w = 90; h = 54; }
+      else if (/folder|bìa hồ sơ/.test(ref)) { w = 220; h = 310; }
       else if (/\ba4\b/.test(ref)) { w = 210; h = 297; }
       else if (/\ba5\b/.test(ref)) { w = 148; h = 210; }
       else if (/\ba6\b/.test(ref)) { w = 105; h = 148; }
       else if (/\ba3\b/.test(ref)) { w = 297; h = 420; }
     }
-    if (w <= 0 || h <= 0) return null;
 
-    const group = extracted.print_group || 'DIGITAL';
-    const isCard = /namecard|danh thiếp/i.test(extracted.product_name || '') && /hộp/i.test(extracted.unit || '');
+    const baseGroup = extracted.print_group || 'DIGITAL';
+    const isRush = !!extracted.is_rush || /gấp|lấy ngay|trong ngày|24h/.test(ref);
+    const isCard = /namecard|danh thiếp|card visit/.test(ref);
     const rawPaper = (extracted.paper_code || '').toUpperCase();
-    const paper = rawPaper.includes('DECAL') ? 'DECAL' : (rawPaper || 'C150');
+    const isDecal = rawPaper.includes('DECAL') || /decal|sticker|tem nhãn/.test(ref);
+    const paper = isDecal ? 'DECAL' : (rawPaper || (isCard ? 'C300' : 'C150'));
+    const lamination = (extracted.lamination && extracted.lamination !== 'NONE')
+      ? extracted.lamination
+      : (/cán mờ|cán màng mờ/.test(ref) ? 'MATTE_2S' : (/cán bóng|cán màng bóng/.test(ref) ? 'GLOSS_2S' : 'NONE'));
     const finishing = [];
-    if (extracted.die_cut) finishing.push('DIE_CUT_DEMI');
+    if (extracted.die_cut || /bế demi|bế hình/.test(ref)) finishing.push('DIE_CUT_DEMI');
 
-    let calc = null;
-    if (group === 'DIGITAL' || group === 'OFFSET') {
-      // Nếu khổ lớn vượt quá 325x430mm thì tự chuyển sang In quảng cáo
-      const useGroup = (Math.min(w, h) > 325 || Math.max(w, h) > 430) ? 'LARGE_FORMAT' : group;
-      calc = calculatePrice(db, {
-        group: useGroup,
-        productName: extracted.product_name,
-        quantity: qty,
-        pcsPerUnit: isCard ? 100 : 1,
-        width: w,
-        height: h,
-        printSides: extracted.sides === 1 ? 1 : 2,
-        paper,
-        lamination: extracted.lamination || 'NONE',
-        finishing,
-        unit: extracted.unit || 'cái'
-      });
-    } else if (group === 'LARGE_FORMAT') {
-      calc = calculatePrice(db, {
-        group: 'LARGE_FORMAT',
-        productName: extracted.product_name,
-        quantity: qty,
-        width: w,
-        height: h,
-        unit: extracted.unit || 'tấm'
-      });
+    // Nếu khách hỏi Namecard theo số cái (vd: 500 cái) -> quy đổi ra hộp (100 cái/hộp)
+    let unit = extracted.unit || 'cái';
+    if (isCard && !/hộp/i.test(unit) && qty >= 100) {
+      qty = Math.max(1, Math.round(qty / 100));
+      unit = 'hộp';
     }
 
-    const totalSelling = Number(calc?.suggestedSellingPrice || 0);
+    const common = {
+      customer_id: customerId || null,
+      productName: extracted.product_name,
+      quantity: qty,
+      width: w || 148,
+      height: h || 210,
+      printSides: extracted.sides === 1 ? 1 : 2,
+      paper,
+      lamination,
+      finishing,
+      unit
+    };
+
+    let calc = null;
+    if (baseGroup === 'LARGE_FORMAT' || (w > 0 && h > 0 && (Math.min(w, h) > 325 || Math.max(w, h) > 430))) {
+      calc = calculatePrice(db, { ...common, group: 'LARGE_FORMAT', unit: extracted.unit || 'tấm' });
+    } else if (baseGroup === 'DOCUMENT_SPIRAL') {
+      calc = calculatePrice(db, { ...common, group: 'DOCUMENT_SPIRAL', unit: 'cuốn' });
+    } else if (isDecal || isRush) {
+      // Decal hoặc Lấy gấp -> In Nhanh KTS
+      calc = calculatePrice(db, {
+        ...common,
+        group: 'DIGITAL',
+        pcsPerUnit: (isCard && /hộp/i.test(unit)) ? 100 : 1
+      });
+    } else {
+      // Giao tiêu chuẩn: tính song song In Nhanh KTS và In Offset (kể cả bảng giá In Thành Danh + mức lời từng hạng mục)
+      // Phương án nào giá tốt hơn thì tự động lấy y hệt /portal và ERP Tính Giá!
+      let calcDig = null;
+      try {
+        calcDig = calculatePrice(db, {
+          ...common,
+          group: 'DIGITAL',
+          pcsPerUnit: (isCard && /hộp/i.test(unit)) ? 100 : 1
+        });
+      } catch (e) { /* ignore */ }
+
+      let calcOff = null;
+      try {
+        const offMatch = detectOffsetTableProduct(extracted, w, h, paper);
+        const offInput = offMatch
+          ? { ...common, group: 'OFFSET', offsetProduct: offMatch.offsetProduct, offsetVariant: offMatch.offsetVariant, unit: offMatch.unit }
+          : { ...common, group: 'OFFSET', colorsFront: 4, colorsBack: extracted.sides === 1 ? 0 : 4 };
+        calcOff = calculatePrice(db, offInput);
+      } catch (e) { /* ignore */ }
+
+      if (calcOff && (!calcDig || Number(calcOff.suggestedSellingPrice) <= Number(calcDig.suggestedSellingPrice))) {
+        calc = calcOff;
+      } else {
+        calc = calcDig || calcOff;
+      }
+    }
+
+    const totalSelling = Math.round(Number(calc?.suggestedSellingPrice || 0));
     if (calc && totalSelling > 0) {
+      const vatAmount = Math.round(totalSelling * 0.08);
       return {
-        total_selling: Math.round(totalSelling),
+        total_selling: totalSelling,
+        vat_amount: vatAmount,
+        final_total_with_vat: totalSelling + vatAmount,
         unit_price: Math.round(calc.unitPrice || (totalSelling / qty)),
         total_cost: Math.round(calc.totalCost || 0),
         unit_cost: Math.round(calc.unitCost || 0),
-        calc_specs: calc.specs || ''
+        calc_group: calc.group,
+        calc_specs: calc.specs || '',
+        billed_qty: calc.billedQty || qty,
+        unit: calc.baseUnit || unit,
+        price_list_name: calc.priceList?.name || 'Bảng giá mặc định',
+        applied_margin_pct: calc.appliedMarginPct,
+        is_rush: isRush
       };
     }
   } catch (e) {
@@ -228,7 +325,7 @@ function computeAutoPrice(extracted) {
   return null;
 }
 
-async function analyzeConversationWithGemini(messages, fallbackAnalyzer) {
+async function analyzeConversationWithGemini(messages, fallbackAnalyzer, options = {}) {
   const cfg = getAIConfig();
   if (!cfg.gemini_api_key) {
     return { source: 'RULES', ai_configured: false, data: fallbackAnalyzer() };
@@ -270,15 +367,31 @@ Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu 
     const rawText = (interaction.output_text || '').trim();
     const parsed = JSON.parse(rawText);
 
-    // Tự động tính giá thực tế bằng công thức ERP nếu đủ kích thước & số lượng
-    const pricing = parsed.detected ? computeAutoPrice(parsed) : null;
+    // Tự động tính giá thực tế bằng hệ thống bảng giá ERP (so sánh KTS vs Offset + bảng giá riêng KH + mức lời từng hạng mục)
+    const pricing = parsed.detected ? computeAutoPrice(parsed, options.customerId || null) : null;
     if (pricing) {
+      const { getPortalDeliveryConfig } = require('./tiers');
+      const pdCfg = getPortalDeliveryConfig();
+      const leadText = pricing.is_rush ? pdCfg.rush_text : pdCfg.standard_text;
+      const methodLabel = pricing.calc_group === 'OFFSET' ? 'In Offset công nghiệp' : (pricing.calc_group === 'DIGITAL' ? 'In Nhanh KTS' : 'In Quảng Cáo');
+      const u = pricing.unit || parsed.unit || 'cái';
+
       parsed.estimated_total = pricing.total_selling;
+      parsed.estimated_vat = pricing.vat_amount;
+      parsed.estimated_total_with_vat = pricing.final_total_with_vat;
       parsed.estimated_unit_price = pricing.unit_price;
       parsed.estimated_unit_cost = pricing.unit_cost;
-      // Bổ sung bảng giá tính được vào tin nhắn báo giá soạn sẵn nếu chưa có số tiền
+      parsed.calc_group = pricing.calc_group;
+      parsed.calc_specs = pricing.calc_specs;
+      parsed.price_list_name = pricing.price_list_name;
+      parsed.unit = u;
+
+      // Bổ sung bảng giá chính xác từ hệ thống ERP vào tin nhắn báo giá soạn sẵn
       if (parsed.reply_draft && !/\d[.,]\d{3}/.test(parsed.reply_draft)) {
-        parsed.reply_draft += `\n\n💰 Báo giá tham khảo:\n• ${parsed.product_name} (${parsed.specs || ''})\n• Số lượng: ${parsed.quantity} ${parsed.unit || 'cái'}\n• Đơn giá: ${formatVnd(pricing.unit_price)} / ${parsed.unit || 'cái'}\n• Tổng tạm tính (chưa VAT): ${formatVnd(pricing.total_selling)}\n⏱ Thời gian giao: 5 - 7 ngày làm việc kể từ ngày chốt đơn & duyệt file.`;
+        const tierNote = (pricing.billed_qty && pricing.billed_qty > parsed.quantity)
+          ? ` (tối ưu theo nấc ${pricing.billed_qty.toLocaleString('vi-VN')} ${u})`
+          : '';
+        parsed.reply_draft += `\n\n💰 Báo giá theo hệ thống In Tia Chớp (${methodLabel}${tierNote}):\n• ${parsed.product_name} — ${pricing.calc_specs || parsed.specs || ''}\n• Số lượng: ${Number(parsed.quantity).toLocaleString('vi-VN')} ${u}\n• Đơn giá: ${formatVnd(pricing.unit_price)} / ${u}\n• Thành tiền (chưa VAT): ${formatVnd(pricing.total_selling)}\n• Thuế VAT (8%): ${formatVnd(pricing.vat_amount)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(pricing.final_total_with_vat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
       }
     }
 
