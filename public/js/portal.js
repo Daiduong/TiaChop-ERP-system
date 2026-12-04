@@ -671,7 +671,7 @@ window.Portal = {
       { n: 1, ico: '📩', title: 'Gửi đặt in' },
       { n: 2, ico: '🔍', title: 'Kiểm tra & Xác nhận' },
       { n: 3, ico: '🖨️', title: 'Đang in' },
-      { n: 4, ico: '✂️', title: 'Đang gia công' },
+      { n: 4, ico: '📦', title: 'Đã có hàng' },
       { n: 5, ico: step >= 6 ? '✅' : '🚚', title: step >= 6 ? 'Hoàn tất giao' : 'Đang giao' }
     ];
     if (step === 0) {

@@ -113,12 +113,12 @@ function mapOrderTrackingStage(order, items = []) {
     return { step: 5, code: 'DELIVERING', label: 'Đang giao hàng', percent: 88 };
   }
   if (st === 'PRODUCED') {
-    return { step: 4, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 72 };
+    return { step: 4, code: 'PRODUCED', label: 'Đã có hàng', percent: 72 };
   }
   if (st === 'IN_PRODUCTION') {
     const allDone = items.length > 0 && items.every(it => it.status === 'DONE');
     if (allDone) {
-      return { step: 4, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 72 };
+      return { step: 4, code: 'PRODUCED', label: 'Đã có hàng', percent: 72 };
     }
     return { step: 3, code: 'PRINTING', label: 'Đang in tại xưởng', percent: 55 };
   }
