@@ -1738,7 +1738,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
                   ${o.type === 'QUOTE' ? `
                     <option value="QUOTE_SENT" ${o.status === 'QUOTE_SENT' ? 'selected' : ''}>📑 Đã Gửi Báo Giá</option>
                   ` : ''}
-                  <option value="ORDER_CONFIRMED" ${o.status === 'ORDER_CONFIRMED' ? 'selected' : ''}>⏳ Chờ In (Đã chốt)</option>
+                  <option value="PENDING_REVIEW" ${o.status === 'PENDING_REVIEW' ? 'selected' : ''}>📩 Gửi Đặt In (Chờ duyệt file &amp; giá)</option>
+                  <option value="ORDER_CONFIRMED" ${o.status === 'ORDER_CONFIRMED' ? 'selected' : ''}>🔍 Đã Kiểm Tra &amp; Xác Nhận In</option>
                   <option value="IN_PRODUCTION" ${o.status === 'IN_PRODUCTION' ? 'selected' : ''}>🏭 Đang In Xưởng</option>
                   <option value="PRODUCED" ${o.status === 'PRODUCED' ? 'selected' : ''}>📦 Đã Có Hàng</option>
                   <option value="DELIVERING" ${o.status === 'DELIVERING' ? 'selected' : ''}>🚚 Đang Giao</option>
@@ -1755,6 +1756,9 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
             <!-- Các nút thao tác nghiệp vụ -->
             <div class="order-card-actions">
+              ${o.status === 'PENDING_REVIEW' ? `
+                <button class="btn btn-accent btn-sm" onclick="App.changeOrderStatus('${o.id}', 'ORDER_CONFIRMED')" title="Đã kiểm tra file thiết kế &amp; giá đúng — Xác nhận chuyển sang in">✅ Duyệt File &amp; Xác Nhận</button>
+              ` : ''}
               ${o.type === 'QUOTE' ? `
                 <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${o.id}')" title="Chốt thành đơn hàng chính thức">⚡ Chốt Đơn</button>
               ` : ''}
@@ -1883,7 +1887,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
                 ${o.type === 'QUOTE' ? `
                   <option value="QUOTE_SENT" ${o.status === 'QUOTE_SENT' ? 'selected' : ''}>📑 Báo Giá</option>
                 ` : ''}
-                <option value="ORDER_CONFIRMED" ${o.status === 'ORDER_CONFIRMED' ? 'selected' : ''}>⏳ Chờ In</option>
+                <option value="PENDING_REVIEW" ${o.status === 'PENDING_REVIEW' ? 'selected' : ''}>📩 Gửi Đặt In (Chờ duyệt)</option>
+                <option value="ORDER_CONFIRMED" ${o.status === 'ORDER_CONFIRMED' ? 'selected' : ''}>🔍 Đã Xác Nhận (Chờ In)</option>
                 <option value="IN_PRODUCTION" ${o.status === 'IN_PRODUCTION' ? 'selected' : ''}>🏭 Đang In Xưởng</option>
                 <option value="PRODUCED" ${o.status === 'PRODUCED' ? 'selected' : ''}>📦 Đã Có Hàng</option>
                 <option value="DELIVERING" ${o.status === 'DELIVERING' ? 'selected' : ''}>🚚 Đang Giao</option>
@@ -1898,6 +1903,9 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
             </td>
             <td class="col-actions">
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${o.status === 'PENDING_REVIEW' ? `
+                  <button class="btn btn-accent btn-sm" onclick="App.changeOrderStatus('${o.id}', 'ORDER_CONFIRMED')" title="Đã kiểm tra file &amp; giá đúng — Xác nhận in">✅ Duyệt &amp; Xác Nhận</button>
+                ` : ''}
                 ${o.type === 'QUOTE' ? `
                   <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${o.id}')" title="Chốt thành đơn hàng">⚡ Chốt</button>
                 ` : ''}
@@ -1927,7 +1935,8 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     const badges = {
       DRAFT: '<span class="badge badge-draft">Nháp</span>',
       QUOTE_SENT: '<span class="badge badge-quote">Báo Giá</span>',
-      ORDER_CONFIRMED: '<span class="badge badge-confirmed">Chờ In</span>',
+      PENDING_REVIEW: '<span class="badge badge-partial">Gửi Đặt In (Chờ Duyệt)</span>',
+      ORDER_CONFIRMED: '<span class="badge badge-confirmed">Đã Xác Nhận (Chờ In)</span>',
       IN_PRODUCTION: '<span class="badge badge-producing">Đang In Xưởng</span>',
       PRODUCED: '<span class="badge badge-delivering">Đã Có Hàng</span>',
       DELIVERING: '<span class="badge badge-delivering">Đang Giao</span>',
@@ -4061,7 +4070,9 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
         <div class="sig-col">
           <strong>${S.sign_company_label || 'ĐẠI DIỆN IN TIA CHỚP'}</strong>
           <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Đóng dấu)</div>
-          <div class="sig-space"></div>
+          ${S.sign_company_image
+            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+            : `<div class="sig-space"></div>`}
           <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || 'Dương Trần'}</div>
         </div>
       </div>
@@ -4140,8 +4151,10 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
         <div class="sig-col">
           <strong>ĐIỀU PHỐI SẢN XUẤT</strong>
           <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Giao file)</div>
-          <div class="sig-space"></div>
-          <div style="font-weight:700; color:#0f172a;">${order.created_by || 'Dương Trần'}</div>
+          ${S.sign_company_image
+            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+            : `<div class="sig-space"></div>`}
+          <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || order.created_by || 'Dương Trần'}</div>
         </div>
         <div class="sig-col">
           <strong>XÁC NHẬN TỪ XƯỞNG</strong>
@@ -4276,8 +4289,10 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
           <div class="sig-col">
             <strong>ĐIỀU PHỐI XUẤT KHO</strong>
             <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Xác nhận xuất kho)</div>
-            <div class="sig-space"></div>
-            <div style="font-weight:700; color:#0f172a;">${order.created_by || 'Dương Trần'}</div>
+            ${S.sign_company_image
+              ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+              : `<div class="sig-space"></div>`}
+            <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || order.created_by || 'Dương Trần'}</div>
           </div>
           <div class="sig-col">
             <strong>NGƯỜI NHẬN HÀNG</strong>

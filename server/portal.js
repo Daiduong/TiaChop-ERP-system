@@ -6,7 +6,7 @@ const path = require('path');
 const router = express.Router();
 const { db } = require('./db');
 const { calculatePrice } = require('./pricing');
-const { getTierConfig, isTierSystemEnabled, computeCustomerTier } = require('./tiers');
+const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
 
 const PORTAL_COOKIE = 'tc_portal_session';
 const SESSION_DAYS = 14;
@@ -99,30 +99,33 @@ function generateOrderCode() {
   return `WP_${Date.now()}`;
 }
 
-// Ánh xạ trạng thái ERP sang quy trình 4 bước trực quan cho khách hàng:
-// 1. Đã nhận file -> 2. Đang in -> 3. Đang gia công -> 4. Đang giao (-> Hoàn tất)
+// Ánh xạ trạng thái ERP sang quy trình 5 bước trực quan cho khách hàng:
+// 1. Gửi đặt in -> 2. Kiểm tra file & xác nhận -> 3. Đang in -> 4. Đang gia công -> 5. Đang giao (-> Hoàn tất)
 function mapOrderTrackingStage(order, items = []) {
-  const st = order.status || 'ORDER_CONFIRMED';
+  const st = order.status || 'PENDING_REVIEW';
   if (st === 'CANCELLED') {
     return { step: 0, code: 'CANCELLED', label: 'Đã hủy', percent: 0 };
   }
   if (st === 'COMPLETED') {
-    return { step: 5, code: 'COMPLETED', label: 'Hoàn tất giao hàng', percent: 100 };
+    return { step: 6, code: 'COMPLETED', label: 'Hoàn tất giao hàng', percent: 100 };
   }
   if (st === 'DELIVERING') {
-    return { step: 4, code: 'DELIVERING', label: 'Đang giao hàng', percent: 85 };
+    return { step: 5, code: 'DELIVERING', label: 'Đang giao hàng', percent: 88 };
   }
   if (st === 'PRODUCED') {
-    return { step: 3, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 65 };
+    return { step: 4, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 72 };
   }
   if (st === 'IN_PRODUCTION') {
     const allDone = items.length > 0 && items.every(it => it.status === 'DONE');
     if (allDone) {
-      return { step: 3, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 65 };
+      return { step: 4, code: 'FINISHING', label: 'Đang gia công / Đóng gói', percent: 72 };
     }
-    return { step: 2, code: 'PRINTING', label: 'Đang in tại xưởng', percent: 40 };
+    return { step: 3, code: 'PRINTING', label: 'Đang in tại xưởng', percent: 55 };
   }
-  return { step: 1, code: 'FILE_RECEIVED', label: 'Đã nhận file & Chờ in', percent: 18 };
+  if (st === 'ORDER_CONFIRMED') {
+    return { step: 2, code: 'CONFIRMED', label: 'Đã kiểm tra file & Xác nhận in', percent: 35 };
+  }
+  return { step: 1, code: 'ORDER_SENT', label: 'Gửi đặt in — Chờ kiểm tra file & giá', percent: 15 };
 }
 
 function formatPortalProfile(customer) {
@@ -278,6 +281,7 @@ router.get('/catalog', (req, res) => {
       papers,
       presets,
       tier_system_enabled: tierEnabled,
+      portal_delivery: getPortalDeliveryConfig(),
       tiers: tierEnabled ? getTierConfig() : [],
       company
     });
@@ -287,17 +291,93 @@ router.get('/catalog', (req, res) => {
 });
 
 // ==========================================
-// 3. BÁO GIÁ TỨC THÌ (ÁP DỤNG ƯU ĐÃI HẠNG THÀNH VIÊN)
+// 3. BÁO GIÁ TỨC THÌ (SO SÁNH TỰ ĐỘNG IN NHANH KTS VS IN OFFSET KHI GIAO TIÊU CHUẨN)
 // ==========================================
+function mapOffsetPaperVariant(paper) {
+  const u = String(paper || 'C150').toUpperCase();
+  if (u === 'C100' || u === 'C115') return 'C100';
+  if (u === 'C200' || u === 'C250') return 'C200';
+  if (u === 'C300') return 'C300';
+  return 'C150';
+}
+
+function resolvePortalPrice(rawInput, customer) {
+  const input = {
+    ...(rawInput || {}),
+    customer_id: customer?.id || null,
+    price_list_id: customer?.price_list_id || null
+  };
+  const baseGroup = input.group || 'DIGITAL';
+  const isRush = !!input.is_rush;
+  const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
+
+  // In Quảng Cáo, Tài liệu đóng lò xo, Decal, hoặc Lấy gấp → tính trực tiếp
+  if (baseGroup === 'LARGE_FORMAT' || baseGroup === 'DOCUMENT_SPIRAL' || isDecal) {
+    return calculatePrice(db, input);
+  }
+  if (isRush) {
+    return calculatePrice(db, { ...input, group: 'DIGITAL', offsetProduct: null, offsetVariant: null });
+  }
+
+  // Giao tiêu chuẩn (in chậm): so sánh In Nhanh KTS với In Offset (kể cả nấc số lượng cao hơn của Offset)
+  // Phương án nào giá bán thấp hơn thì tự động chọn phương án đó cho khách!
+  let calcDigital = null;
+  try {
+    calcDigital = calculatePrice(db, {
+      ...input,
+      group: 'DIGITAL',
+      offsetProduct: null,
+      offsetVariant: null
+    });
+  } catch (e) { /* kích thước có thể vượt khổ KTS */ }
+
+  let calcOffset = null;
+  try {
+    const card = input.portal_card || '';
+    let offsetInput;
+    if (input.offsetProduct) {
+      offsetInput = { ...input, group: 'OFFSET' };
+    } else if (card === 'namecard') {
+      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
+    } else if (card === 'flyer_a5') {
+      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A5', offsetVariant: mapOffsetPaperVariant(input.paper), unit: 'tờ' };
+    } else if (card === 'flyer_a4') {
+      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A4', offsetVariant: mapOffsetPaperVariant(input.paper), unit: 'tờ' };
+    } else {
+      const sides = Number(input.printSides) === 1 ? 1 : 2;
+      offsetInput = {
+        ...input,
+        group: 'OFFSET',
+        offsetProduct: null,
+        colorsFront: 4,
+        colorsBack: sides === 2 ? 4 : 0
+      };
+    }
+    calcOffset = calculatePrice(db, offsetInput);
+  } catch (e) { /* kích thước có thể vượt khổ Offset */ }
+
+  if (!calcDigital && !calcOffset) {
+    return calculatePrice(db, input);
+  }
+  if (!calcOffset) return calcDigital;
+  if (!calcDigital) return calcOffset;
+
+  if (Number(calcOffset.suggestedSellingPrice) <= Number(calcDigital.suggestedSellingPrice)) {
+    const billed = Number(calcOffset.billedQty) || Number(calcOffset.quantity);
+    const reqQty = Number(calcOffset.quantity) || 1;
+    if (billed > reqQty) {
+      calcOffset.price_optimization_note = `Tối ưu theo nấc Offset ${billed.toLocaleString('vi-VN')} ${calcOffset.baseUnit} (rẻ hơn In Nhanh)`;
+    }
+    return calcOffset;
+  }
+  return calcDigital;
+}
+
 router.post('/quote', (req, res) => {
   try {
     const input = req.body || {};
     const customer = getPortalCustomer(req);
-    const calc = calculatePrice(db, {
-      ...input,
-      customer_id: customer?.id || null,
-      price_list_id: customer?.price_list_id || null
-    });
+    const calc = resolvePortalPrice(input, customer);
     const tierEnabled = isTierSystemEnabled();
     const tier = tierEnabled
       ? (customer ? computeCustomerTier(customer) : { ...getTierConfig()[0], effective_discount_pct: 0 })
@@ -321,6 +401,8 @@ router.post('/quote', (req, res) => {
       groupLabel: calc.groupLabel,
       productName: calc.productName,
       quantity: qty,
+      billed_qty: calc.billedQty || qty,
+      price_optimization_note: calc.price_optimization_note || null,
       unit: calc.baseUnit,
       specs: cleanSpecs(calc.specs),
       list_price: listPrice,
@@ -408,18 +490,15 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const customer = req.portalCustomer;
     const b = req.body || {};
     const pricingInput = b.pricing_input || b;
-    const calc = calculatePrice(db, {
-      ...pricingInput,
-      customer_id: customer.id,
-      price_list_id: customer.price_list_id || null
-    });
+    const calc = resolvePortalPrice(pricingInput, customer);
 
     const tierEnabled = isTierSystemEnabled();
     const tier = tierEnabled ? computeCustomerTier(customer) : null;
     const discountPct = tierEnabled
       ? (Number(tier.effective_discount_pct) || 0)
       : (Number(customer.default_discount) || 0);
-    const priorityLevel = tierEnabled ? (tier.priority_level || 'NORMAL') : 'NORMAL';
+    const isRush = !!(b.is_rush || pricingInput.is_rush);
+    const priorityLevel = isRush ? 'RUSH' : (tierEnabled ? (tier.priority_level || 'NORMAL') : 'NORMAL');
 
     const listPrice = Math.round(Number(calc.suggestedSellingPrice) || 0);
     const discountAmount = Math.round(listPrice * discountPct / 100);
@@ -444,12 +523,13 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const recipientPhone = String(b.recipient_phone || customer.phone || '').trim();
     const userNote = String(b.notes || '').trim();
     const priorityTag = (tierEnabled && tier && tier.priority_level !== 'NORMAL') ? `[${tier.icon} ${tier.name} - ${tier.priority_label}] ` : '';
-    const fullNotes = `[Web-to-Print] ${priorityTag}${userNote}`.trim();
+    const rushTag = isRush ? '[⚡ LẤY GẤP - In Nhanh KTS] ' : (calc.group === 'OFFSET' ? '[🏭 In Offset] ' : '[🖨️ In Nhanh KTS] ');
+    const fullNotes = `[Web-to-Print] ${rushTag}${priorityTag}${userNote}`.trim();
 
-    // Tính hạn giao dự kiến theo hạng thành viên (nếu đang bật chính sách phân hạng)
-    const leadDays = tierEnabled && tier
-      ? (tier.code === 'DIAMOND' ? 1 : (tier.code === 'GOLD' ? 2 : (tier.code === 'SILVER' ? 3 : 5)))
-      : 5;
+    // Tính hạn giao dự kiến theo cài đặt của Admin (Lấy gấp / Tiêu chuẩn)
+    const pdCfg = getPortalDeliveryConfig();
+    const leadDays = isRush ? pdCfg.rush_days : pdCfg.standard_days;
+    const deliveryTimeText = isRush ? pdCfg.rush_text : pdCfg.standard_text;
     const deadlineDate = new Date(Date.now() + leadDays * 86400000).toISOString().slice(0, 10);
 
     const specsClean = cleanSpecs(calc.specs);
@@ -459,13 +539,13 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     db.transaction(() => {
       db.prepare(`
         INSERT INTO orders (
-          id, code, type, customer_id, status, delivery_deadline, shipping_address,
+          id, code, type, customer_id, status, delivery_deadline, delivery_time_text, shipping_address,
           recipient_name, recipient_phone, vat_rate, vat_amount, discount_amount,
           total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
           payment_status, notes, created_by, show_cod_on_delivery, source, priority_level
-        ) VALUES (?, ?, 'ORDER', ?, 'ORDER_CONFIRMED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, 'Web-to-Print', ?, 'WEB_TO_PRINT', ?)
+        ) VALUES (?, ?, 'ORDER', ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, 'Web-to-Print', ?, 'WEB_TO_PRINT', ?)
       `).run(
-        orderId, code, customer.id, deadlineDate, shippingAddress,
+        orderId, code, customer.id, deadlineDate, deliveryTimeText, shippingAddress,
         recipientName, recipientPhone, vatRate, vatAmount, discountAmount,
         grandTotal, totalCost, grossProfit, grandTotal,
         fullNotes, customer.default_show_cod === 0 ? 0 : 1, priorityLevel
@@ -473,11 +553,11 @@ router.post('/orders', requirePortalAuth, (req, res) => {
 
       db.prepare(`
         INSERT INTO order_items (
-          id, order_id, item_name, size, quantity, unit, specs, file_url,
+          id, order_id, item_name, size, quantity, unit, specs, file_url, delivery_time,
           unit_cost, total_cost, unit_price, total_price, profit, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
       `).run(
-        itemId, orderId, itemName, sizeStr, qty, calc.baseUnit || 'cái', specsClean, fileUrl,
+        itemId, orderId, itemName, sizeStr, qty, calc.baseUnit || 'cái', specsClean, fileUrl, deliveryTimeText,
         unitCost, totalCost, unitSelling, afterDiscount, grossProfit
       );
     })();
@@ -488,7 +568,8 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       code,
       total_selling: grandTotal,
       delivery_deadline: deadlineDate,
-      tier: { code: tier.code, name: tier.name, icon: tier.icon, priority_label: tier.priority_label }
+      delivery_time_text: deliveryTimeText,
+      tier: tier ? { code: tier.code, name: tier.name, icon: tier.icon, priority_label: tier.priority_label } : null
     });
   } catch (err) {
     res.status(400).json({ error: err.message });

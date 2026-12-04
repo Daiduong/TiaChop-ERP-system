@@ -221,8 +221,13 @@ function tableHtml(data, tpl, S) {
 
 function signatures(tpl) {
   if (!tpl.show_signature) return '';
-  return `<div class="sig"><div><b>${esc(tpl.signature_left)}</b><br><i>(Ký, ghi rõ họ tên)</i></div>
-    <div><b>${esc(tpl.signature_right)}</b><br><i>(Ký, ghi rõ họ tên, đóng dấu)</i></div></div>`;
+  const S = getSettings();
+  const sigImg = S.sign_company_image
+    ? `<div style="margin:6px 0 2px; height:64px; display:flex; align-items:center; justify-content:center;"><img src="${esc(S.sign_company_image)}" alt="Chữ ký" style="max-height:62px; max-width:170px; object-fit:contain;"></div>`
+    : `<div style="height:64px;"></div>`;
+  const sigName = S.sign_company_name ? `<div style="font-weight:700; margin-top:2px;">${esc(S.sign_company_name)}</div>` : '';
+  return `<div class="sig"><div><b>${esc(tpl.signature_left)}</b><br><i>(Ký, ghi rõ họ tên)</i><div style="height:64px;"></div></div>
+    <div><b>${esc(tpl.signature_right)}</b><br><i>(Ký, ghi rõ họ tên, đóng dấu)</i>${sigImg}${sigName}</div></div>`;
 }
 
 const PAGE_CSS = `
@@ -1104,6 +1109,266 @@ router.get('/statements/:id/export', async (req, res) => {
     res.type('html').send(wrapHtml(`Bảng kê ${st.code}`, inner, true));
   } catch (err) {
     res.status(500).send('Lỗi xuất bảng kê: ' + err.message);
+  }
+});
+
+// In Phiếu Giao Hàng gộp theo Bảng Kê (chuẩn mẫu giao nhận — có nút bật/tắt hiện tiền COD)
+router.get('/statements/:id/delivery-note', (req, res) => {
+  try {
+    const st = db.prepare('SELECT * FROM statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).send('Không tìm thấy bảng kê');
+    const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(st.customer_id);
+    const S = getSettings();
+    const C = S.primary_color || '#0284c7';
+
+    const orders = db.prepare(`
+      SELECT o.*, cc.name AS contact_name, cc.phone AS contact_phone
+      FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      LEFT JOIN customer_contacts cc ON o.contact_id = cc.id
+      WHERE so.statement_id = ?
+      ORDER BY o.created_at ASC
+    `).all(st.id);
+
+    const itemStmt = db.prepare('SELECT item_name, specs, quantity, unit, unit_price, total_price FROM order_items WHERE order_id = ?');
+
+    // Mặc định ẩn/hiện tiền theo cấu hình khách hàng (có thể bấm nút đổi ngay trên trang in)
+    const showPriceParam = req.query.show_price;
+    const showPrice = showPriceParam !== undefined
+      ? (showPriceParam === '1' || showPriceParam === 'true')
+      : (customer ? customer.default_show_cod !== 0 : true);
+
+    const firstOrder = orders[0] || {};
+    const recipientName = firstOrder.recipient_name || firstOrder.contact_name || customer?.name || 'Khách hàng';
+    const recipientPhone = firstOrder.recipient_phone || firstOrder.contact_phone || customer?.phone || '';
+    const deliveryAddress = firstOrder.shipping_address || customer?.address || 'Nhận tại văn phòng';
+    const todayStr = new Date().toLocaleDateString('vi-VN');
+    const periodText = (st.date_from || st.date_to)
+      ? `${st.date_from ? fmtDate(st.date_from) : '...'} → ${st.date_to ? fmtDate(st.date_to) : '...'}`
+      : 'Theo danh sách đơn';
+
+    const cleanSpecs = (raw) => String(raw || '')
+      .replace(/,?\s*NCC:[^,\n]*/gi, '')
+      .replace(/,?\s*vốn[^,\n]*/gi, '')
+      .trim();
+
+    const totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+    const depositAmount = orders.reduce((a, o) => a + (Number(o.deposit_amount) || 0), 0);
+    const remainingAmount = orders.reduce((a, o) => a + (Number(o.remaining_amount) || 0), 0);
+
+    let stt = 0;
+    const rowsHtml = [];
+    orders.forEach(o => {
+      const items = itemStmt.all(o.id);
+      if (!items.length) {
+        stt++;
+        rowsHtml.push(`
+          <tr>
+            <td class="tc">${stt}</td>
+            <td class="tc">
+              <div style="font-weight:700; color:${C};">${esc(o.code)}</div>
+              <div style="font-size:8pt; color:#64748b;">${fmtDate(o.created_at)}</div>
+            </td>
+            <td><strong>Đơn hàng ${esc(o.code)}</strong></td>
+            <td class="tc fw">1</td>
+            <td class="tc">đơn</td>
+            ${showPrice ? `<td class="tr fw">${money(o.total_selling)} đ</td>` : ''}
+            <td class="tc" style="font-size:8.5pt; color:#334155;">[ &nbsp; ] Đầy đủ, nguyên vẹn</td>
+          </tr>
+        `);
+        return;
+      }
+      items.forEach(it => {
+        stt++;
+        const sp = cleanSpecs(it.specs);
+        rowsHtml.push(`
+          <tr>
+            <td class="tc">${stt}</td>
+            <td class="tc">
+              <div style="font-weight:700; color:${C};">${esc(o.code)}</div>
+              <div style="font-size:8pt; color:#64748b;">${fmtDate(o.created_at)}</div>
+            </td>
+            <td>
+              <strong style="font-size:9.5pt; color:#0f172a;">${esc(it.item_name)}</strong>
+              ${sp ? `<div style="font-size:8.5pt; color:#475569; margin-top:2px; line-height:1.35; white-space:pre-line;">${esc(sp)}</div>` : ''}
+            </td>
+            <td class="tc fw" style="font-size:10pt;">${money(it.quantity)}</td>
+            <td class="tc">${esc(it.unit || 'cái')}</td>
+            ${showPrice ? `<td class="tr fw">${money(it.total_price)} đ</td>` : ''}
+            <td class="tc" style="font-size:8.5pt; color:#334155;">[ &nbsp; ] Đầy đủ, nguyên vẹn</td>
+          </tr>
+        `);
+      });
+    });
+
+    const stIdEnc = encodeURIComponent(st.id);
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Phiếu Giao Hàng — Bảng Kê ${esc(st.code)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; background: #cbd5e1; color: #0f172a; font-size: 9.5pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 999; background: #0f172a; color: #fff;
+    padding: 10px 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.3); font-size: 13px;
+  }
+  .tbtn { border: none; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; font-size: 12.5px; }
+  .tbtn-primary { background: #0284c7; color: #fff; }
+  .tbtn-secondary { background: #334155; color: #e2e8f0; }
+  .tbtn-active { background: #16a34a; color: #fff; }
+
+  .sheet {
+    width: 210mm; min-height: 296mm; margin: 14px auto; background: #fff;
+    padding: 12mm 14mm; box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+  }
+  .hdr { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 2.5px solid ${C}; padding-bottom: 10px; margin-bottom: 12px; }
+  .brand { display: flex; gap: 10px; align-items: center; }
+  .brand img { height: 48px; width: auto; object-fit: contain; }
+  .brand h2 { font-size: 12.5pt; font-weight: 900; color: ${C}; margin-bottom: 2px; }
+  .doc-meta { text-align: right; flex-shrink: 0; font-size: 9pt; line-height: 1.5; }
+  .doc-title { font-size: 13.5pt; font-weight: 900; color: ${C}; text-transform: uppercase; letter-spacing: 0.3px; }
+  .doc-sub { font-size: 8.5pt; font-weight: 700; color: #475569; margin-bottom: 3px; }
+
+  .cust-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; font-size: 9.2pt; line-height: 1.55; }
+  table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  th { background: ${C}; color: #fff; font-weight: 700; padding: 7px 6px; border: 1px solid ${C}; font-size: 8.8pt; }
+  td { padding: 6.5px 6px; border: 1px solid #cbd5e1; vertical-align: top; }
+  tbody tr:nth-child(even) { background: #f8fafc; }
+  .tc { text-align: center; }
+  .tr { text-align: right; }
+  .fw { font-weight: 700; }
+
+  .summary-box {
+    margin-top: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+    background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 10px 14px; page-break-inside: avoid;
+  }
+  .note-col { font-size: 8.6pt; color: #9a3412; line-height: 1.5; flex: 1; }
+  .cod-col { text-align: right; font-size: 9.3pt; line-height: 1.6; flex-shrink: 0; min-width: 220px; }
+  .cod-total { font-size: 11.5pt; font-weight: 900; color: #dc2626; margin-top: 3px; padding-top: 4px; border-top: 1px dashed #fdba74; }
+
+  .signs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 24px; text-align: center; page-break-inside: avoid; }
+  .sign-title { font-weight: 800; font-size: 9.5pt; text-transform: uppercase; color: #0f172a; }
+  .sign-sub { font-size: 8pt; color: #64748b; font-style: italic; margin-top: 2px; }
+  .sign-space { height: 68px; }
+
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none !important; }
+    .sheet { margin: 0; box-shadow: none; width: 100%; min-height: auto; padding: 8mm 10mm; }
+    @page { size: A4 portrait; margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <strong>📦 Phiếu Giao Hàng Theo Bảng Kê: ${esc(st.code)} (${orders.length} đơn • ${stt} hạng mục)</strong>
+      <button class="tbtn ${showPrice ? 'tbtn-active' : 'tbtn-secondary'}" onclick="window.location.href='/api/reports/statements/${stIdEnc}/delivery-note?show_price=1'">💵 Hiện Giá &amp; COD</button>
+      <button class="tbtn ${!showPrice ? 'tbtn-active' : 'tbtn-secondary'}" onclick="window.location.href='/api/reports/statements/${stIdEnc}/delivery-note?show_price=0'">🙈 Ẩn Giá (Chỉ Giao Hàng)</button>
+    </div>
+    <button class="tbtn tbtn-primary" onclick="window.print()">🖨️ In / Lưu File PDF</button>
+  </div>
+
+  <div class="sheet">
+    <div class="hdr">
+      <div class="brand">
+        <img src="/assets/logo.png" alt="Logo" onerror="this.style.display='none'">
+        <div>
+          <h2>${esc(S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP')}</h2>
+          <div style="font-size:8.6pt; font-weight:700; color:#1e293b;">${esc(S.company_slogan || 'Dịch Vụ & Thương Mại In Ấn Chuyên Nghiệp')}</div>
+          <div style="font-size:8.3pt; color:#475569;">Hotline giao nhận: <strong>${esc(S.company_hotline || '0917 667 937')}</strong>${S.company_email ? ` • Email: ${esc(S.company_email)}` : ''}</div>
+          ${S.company_address ? `<div style="font-size:8.3pt; color:#475569;">Địa chỉ xuất kho: ${esc(S.company_address)}</div>` : ''}
+        </div>
+      </div>
+      <div class="doc-meta">
+        <div class="doc-title">PHIẾU GIAO HÀNG</div>
+        <div class="doc-sub">(Gộp Theo Bảng Kê)</div>
+        <div>Mã Bảng Kê: <strong>${esc(st.code)}</strong></div>
+        <div>Ngày Giao: <strong>${todayStr}</strong></div>
+        <div>Tổng Số Đơn: <strong>${orders.length} đơn</strong> (${stt} món)</div>
+      </div>
+    </div>
+
+    <div class="cust-box">
+      <div>
+        <div><strong>Người nhận hàng:</strong> <span style="font-size:10pt; font-weight:700;">${esc(recipientName)}</span></div>
+        <div><strong>Điện thoại:</strong> <span style="font-size:10pt; font-weight:800; color:${C};">${esc(recipientPhone)}</span></div>
+        <div><strong>Địa chỉ giao:</strong> ${esc(deliveryAddress)}</div>
+      </div>
+      <div>
+        <div><strong>Khách hàng / Đơn vị:</strong> <strong>${esc(customer?.name || '')}</strong>${customer?.code ? ` (${esc(customer.code)})` : ''}</div>
+        <div><strong>Kỳ bảng kê:</strong> ${esc(periodText)}</div>
+        ${st.notes ? `<div style="color:#b91c1c; font-weight:700;">Ghi chú: ${esc(st.notes)}</div>` : ''}
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px;">STT</th>
+          <th style="width:92px;">Mã Đơn</th>
+          <th>Tên Ấn Phẩm Bàn Giao &amp; Quy Cách</th>
+          <th style="width:68px;">SL</th>
+          <th style="width:48px;">ĐVT</th>
+          ${showPrice ? '<th style="width:96px; text-align:right;">Thành Tiền</th>' : ''}
+          <th style="width:138px;">Tình Trạng Hàng</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml.join('')}
+      </tbody>
+    </table>
+
+    <div class="summary-box">
+      <div class="note-col">
+        <div>• Quý khách vui lòng kiểm tra kỹ số lượng và tình trạng ấn phẩm theo từng mã đơn trước khi ký nhận.</div>
+        <div>• Phiếu giao hàng này làm cơ sở đối chiếu bàn giao cho Bảng kê <strong>${esc(st.code)}</strong>.</div>
+        <div>• Mọi thắc mắc xin vui lòng gọi hotline <strong>${esc(S.company_hotline || '0917 667 937')}</strong> để được hỗ trợ ngay.</div>
+      </div>
+      <div class="cod-col">
+        ${showPrice ? `
+          <div>Tổng giá trị bảng kê: <strong>${money(totalAmount)} đ</strong></div>
+          ${depositAmount > 0 ? `<div>Đã cọc / thanh toán: <strong style="color:#16a34a;">-${money(depositAmount)} đ</strong></div>` : ''}
+          ${remainingAmount > 0
+            ? `<div class="cod-total">CÒN THU (COD): ${money(remainingAmount)} đ</div>`
+            : `<div style="color:#16a34a; font-weight:800; margin-top:4px;">✅ ĐÃ THANH TOÁN ĐỦ (0 đ)</div>`}
+        ` : `
+          <div style="font-weight:800; color:#0b4f8a;">📋 GIAO HÀNG THEO CÔNG NỢ</div>
+          <div style="font-size:8.5pt; color:#475569;">(Không thu tiền mặt khi giao hàng)</div>
+        `}
+      </div>
+    </div>
+
+    <div class="signs">
+      <div>
+        <div class="sign-title">Người Lập / Xuất Kho</div>
+        <div class="sign-sub">(Ký, ghi rõ họ tên)</div>
+        ${S.sign_company_image
+          ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:2px 0;"><img src="${esc(S.sign_company_image)}" alt="Chữ ký" style="max-height:64px; max-width:160px; object-fit:contain;"></div>`
+          : `<div class="sign-space"></div>`}
+        ${S.sign_company_name ? `<div style="font-weight:700; font-size:9.5pt; color:#0f172a;">${esc(S.sign_company_name)}</div>` : ''}
+      </div>
+      <div>
+        <div class="sign-title">Nhân Viên Giao Hàng</div>
+        <div class="sign-sub">(Ký, ghi rõ họ tên)</div>
+        <div class="sign-space"></div>
+      </div>
+      <div>
+        <div class="sign-title">Người Nhận Hàng</div>
+        <div class="sign-sub">(Ký, ghi rõ họ tên &amp; ngày nhận)</div>
+        <div class="sign-space"></div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    res.type('html').send(html);
+  } catch (err) {
+    res.status(500).send('Lỗi in phiếu giao hàng theo bảng kê: ' + err.message);
   }
 });
 

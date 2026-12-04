@@ -258,33 +258,33 @@ const OFFSET_SHEETS = {
 // - Giữa 2 bậc: làm tròn lên bậc kế tiếp (thực tế xưởng chạy kẽm theo bậc trên).
 // - Vượt bậc lớn nhất: giữ đơn giá bậc cuối.
 const OFFSET_PRICE_TABLES = {
-  FLYER_A5: { label: 'Tờ rơi A5 (14.8x20.5cm) in 2 mặt', unit: 'tờ', variants: {
+  FLYER_A5: { label: 'Tờ rơi A5 (14.8x20.5cm) in 2 mặt', unit: 'tờ', lamA4Factor: 0.5, variants: {
     C100: [[1000, 490000], [2000, 620000], [4000, 850000], [6000, 1100000], [10000, 1620000], [20000, 2970000]],
     C150: [[1000, 570000], [2000, 720000], [4000, 970000], [6000, 1320000], [10000, 1970000], [20000, 3850000]],
     C200: [[1000, 770000], [2000, 970000], [4000, 1270000], [6000, 1670000], [10000, 2500000], [20000, 4700000]],
     C300: [[200, 570000], [500, 770000], [1000, 1270000], [2000, 1700000], [4000, 2300000], [6000, 2800000], [10000, 3900000], [20000, 6800000]] } },
-  FLYER_A4: { label: 'Tờ rơi A4 (20.5x29.3cm) in 2 mặt', unit: 'tờ', variants: {
+  FLYER_A4: { label: 'Tờ rơi A4 (20.5x29.3cm) in 2 mặt', unit: 'tờ', lamA4Factor: 1, variants: {
     C100: [[500, 490000], [1000, 620000], [2000, 850000], [3000, 1100000], [5000, 1620000], [10000, 2970000]],
     C150: [[500, 570000], [1000, 720000], [2000, 970000], [3000, 1320000], [5000, 1970000], [10000, 3850000]],
     C200: [[500, 770000], [1000, 970000], [2000, 1270000], [3000, 1670000], [5000, 2500000], [10000, 4700000]],
     C300: [[200, 920000], [500, 1270000], [1000, 1700000], [2000, 2300000], [3000, 2800000], [5000, 3900000], [10000, 6800000]] } },
-  NAMECARD: { label: 'Namecard C300 cán mờ 2 mặt 90x54mm (hộp 100 cái)', unit: 'hộp', variants: {
+  NAMECARD: { label: 'Namecard C300 cán mờ 2 mặt 90x54mm (hộp 100 cái)', unit: 'hộp', includesLamination: true, variants: {
     C300: [[2, 80000], [5, 120000], [10, 170000], [20, 300000], [50, 700000], [100, 1300000]] } },
-  FOLDER: { label: 'Folder C300 22x31x7cm cán mờ 1 mặt', unit: 'cái', variants: {
+  FOLDER: { label: 'Folder C300 22x31x7cm cán mờ 1 mặt', unit: 'cái', includesLamination: true, variants: {
     C300: [[200, 2500000], [500, 3000000], [1000, 4000000], [2000, 6800000], [3000, 9000000], [5000, 14000000]] } },
-  ENVELOPE_S: { label: 'Bao thư nhỏ 12x22cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 120, variants: {
+  ENVELOPE_S: { label: 'Bao thư nhỏ 12x22cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 120, lamA4Factor: 0.5, variants: {
     F100: [[1000, 850000], [2000, 1500000], [3000, 2200000], [5000, 3100000], [10000, 5000000]],
     F120: [[1000, 950000], [2000, 1650000], [3000, 2400000], [5000, 3400000], [10000, 5500000]] } },
-  ENVELOPE_M: { label: 'Bao thư trung 17x23cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 120, variants: {
+  ENVELOPE_M: { label: 'Bao thư trung 17x23cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 120, lamA4Factor: 0.7, variants: {
     F100: [[1000, 1250000], [2000, 2100000], [3000, 3000000], [5000, 4000000], [10000, 6400000]],
     F120: [[1000, 1350000], [2000, 2200000], [3000, 3100000], [5000, 4300000], [10000, 7000000]] } },
-  ENVELOPE_L: { label: 'Bao thư lớn A4 25x34cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 150, variants: {
+  ENVELOPE_L: { label: 'Bao thư lớn A4 25x34cm (chưa keo nắp)', unit: 'cái', flapGlueCost: 150, lamA4Factor: 1.2, variants: {
     F100: [[1000, 1900000], [2000, 3500000], [3000, 4600000], [5000, 6300000], [10000, 10900000]],
     F120: [[1000, 2000000], [2000, 3700000], [3000, 4900000], [5000, 6800000], [10000, 12000000]] } },
-  LETTERHEAD: { label: 'Tiêu đề thư A4 (21x29.7cm) in 1 mặt', unit: 'tờ', variants: {
+  LETTERHEAD: { label: 'Tiêu đề thư A4 (21x29.7cm) in 1 mặt', unit: 'tờ', lamA4Factor: 1, variants: {
     F100: [[1000, 800000], [2000, 1400000], [3000, 1700000], [5000, 2400000], [10000, 3200000]],
     F120: [[1000, 900000], [2000, 1600000], [3000, 2000000], [5000, 2600000], [10000, 3500000]] } },
-  CATALOGUE: { label: 'Catalogue A4 bìa C300 cán mờ 1 mặt, ruột C150, bấm ghim', unit: 'cuốn', variants: {
+  CATALOGUE: { label: 'Catalogue A4 bìa C300 cán mờ 1 mặt, ruột C150, bấm ghim', unit: 'cuốn', includesLamination: true, variants: {
     P8:  [[300, 3200000], [500, 3400000], [1000, 4100000], [2000, 6100000], [3000, 7900000]],
     P12: [[300, 3700000], [500, 4100000], [1000, 5100000], [2000, 7500000], [3000, 9800000]],
     P16: [[300, 5100000], [500, 5600000], [1000, 6800000], [2000, 9700000], [3000, 12600000]],
@@ -297,15 +297,15 @@ const OFFSET_PRICE_TABLES = {
     P44: [[300, 10500000], [500, 11500000], [1000, 14600000], [2000, 20800000], [3000, 27000000]],
     P48: [[300, 11900000], [500, 13000000], [1000, 16300000], [2000, 23000000], [3000, 29700000]],
     P52: [[300, 12100000], [500, 13400000], [1000, 16900000], [2000, 24100000], [3000, 31300000]] } },
-  VOUCHER: { label: 'Voucher C300 cán mờ', unit: 'cái', variants: {
+  VOUCHER: { label: 'Voucher C300 cán mờ', unit: 'cái', includesLamination: true, variants: {
     '5.4x18.2cm': [[200, 170000], [500, 250000], [1000, 370000], [2000, 620000], [5000, 1370000], [10000, 2620000]],
     '7x16cm':     [[200, 260000], [500, 350000], [1000, 520000], [2000, 820000], [5000, 1870000], [10000, 3850000]],
     '9x20cm':     [[200, 340000], [500, 450000], [1000, 650000], [2000, 1120000], [5000, 2520000], [10000, 5070000]] } },
-  TAG: { label: 'Tag treo C300 cán mờ, vuông/chữ nhật đục 1 lỗ', unit: 'cái', variants: {
+  TAG: { label: 'Tag treo C300 cán mờ, vuông/chữ nhật đục 1 lỗ', unit: 'cái', includesLamination: true, variants: {
     '45x45mm': [[200, 100000], [500, 130000], [1000, 180000], [2000, 260000], [5000, 670000], [10000, 1100000]],
     '27x90mm': [[200, 110000], [500, 140000], [1000, 170000], [2000, 270000], [5000, 700000], [10000, 1150000]],
     '54x90mm': [[200, 120000], [500, 150000], [1000, 200000], [2000, 370000], [5000, 850000], [10000, 1600000]] } },
-  RED_ENVELOPE: { label: 'Bao lì xì C150 (8 x 16 nắp 2.5 cm)', unit: 'cái', variants: {
+  RED_ENVELOPE: { label: 'Bao lì xì C150 (8 x 16 nắp 2.5 cm)', unit: 'cái', includesLamination: true, variants: {
     NO_LAM: [[1000, 900000], [2000, 1500000], [3000, 2100000], [5000, 3000000], [10000, 4600000], [20000, 9000000]],
     LAM:    [[1000, 1000000], [2000, 1800000], [3000, 2500000], [5000, 3600000], [10000, 5500000], [20000, 10500000]] } }
 };
@@ -313,13 +313,13 @@ const OFFSET_PRICE_TABLES = {
 function tablePrice(points, qty) {
   const pts = [...points].sort((a, b) => a[0] - b[0]);
   const exact = pts.find(p => p[0] === qty);
-  if (exact) return { cost: exact[1], note: `đúng bậc ${exact[0].toLocaleString('vi-VN')}` };
-  if (qty < pts[0][0]) return { cost: pts[0][1], note: `dưới bậc tối thiểu → tính giá bậc ${pts[0][0].toLocaleString('vi-VN')}` };
+  if (exact) return { cost: exact[1], billedQty: exact[0], note: `đúng bậc ${exact[0].toLocaleString('vi-VN')}` };
+  if (qty < pts[0][0]) return { cost: pts[0][1], billedQty: pts[0][0], note: `dưới bậc tối thiểu → tính giá bậc ${pts[0][0].toLocaleString('vi-VN')}` };
   const last = pts[pts.length - 1];
-  if (qty > last[0]) return { cost: Math.round(last[1] / last[0] * qty), note: `vượt bậc ${last[0].toLocaleString('vi-VN')} → giữ đơn giá ${fmt(last[1] / last[0])}` };
+  if (qty > last[0]) return { cost: Math.round(last[1] / last[0] * qty), billedQty: qty, note: `vượt bậc ${last[0].toLocaleString('vi-VN')} → giữ đơn giá ${fmt(last[1] / last[0])}` };
   // In Offset ghép bài: đặt lẻ giữa 2 bậc → làm tròn lên bậc kế tiếp (đúng giá xưởng thực tế)
   const ceilPt = pts.find(p => p[0] >= qty) || last;
-  return { cost: ceilPt[1], note: `SL lẻ → làm tròn lên bậc ${ceilPt[0].toLocaleString('vi-VN')}` };
+  return { cost: ceilPt[1], billedQty: ceilPt[0], note: `SL lẻ → làm tròn lên bậc ${ceilPt[0].toLocaleString('vi-VN')}` };
 }
 
 function appendOffsetFinishings(lines, fin, { qty, baseSheets, hasBackCover, P }) {
@@ -366,10 +366,29 @@ function calcOffsetTable(input, P) {
   const qty = Math.max(1, parseInt(input.quantity) || 1);
   const tbl = OFFSET_PRICE_TABLES[input.offsetProduct];
   const variantKey = tbl.variants[input.offsetVariant] ? input.offsetVariant : Object.keys(tbl.variants)[0];
-  const { cost, note } = tablePrice(tbl.variants[variantKey], qty);
+  const { cost, billedQty, note } = tablePrice(tbl.variants[variantKey], qty);
   const variantLabel = variantKey.startsWith('P') ? `${variantKey.slice(1)} trang` : (variantKey === 'NO_LAM' ? 'Không cán màng' : (variantKey === 'LAM' ? 'Cán màng' : variantKey));
   const lines = [{ group: 'In', name: `${tbl.label} — ${variantLabel}, ${qty.toLocaleString('vi-VN')} ${tbl.unit} (${note})`, cost }];
   const fin = Array.isArray(input.finishing) ? input.finishing : [];
+
+  // Cán màng bổ sung cho bảng Offset chưa bao gồm cán màng (vd: Tờ rơi A4/A5, Tiêu đề thư...)
+  // Quy chuẩn: 1.000 tờ A4 cán màng 2 mặt = 240.000đ vốn NCC (= +400.000đ giá bán ở biên lợi nhuận 40%)
+  const lam = input.lamination || 'NONE';
+  let lamLabel = '';
+  if (lam !== 'NONE' && !tbl.includesLamination) {
+    const lamSides = lam.endsWith('_1S') ? 1 : 2;
+    const lamType = lam.startsWith('MATTE') ? 'mờ' : 'bóng';
+    const lamQty = Math.max(qty, billedQty || qty);
+    const a4Equiv = lamQty * (tbl.lamA4Factor || 1);
+    const ratePer1000A4_2S = P('OFF_LAM_A4_2S_1000', 240000);
+    const lamCost = round(a4Equiv * (ratePer1000A4_2S / 1000) * (lamSides / 2));
+    lamLabel = `Cán màng ${lamType} ${lamSides} mặt`;
+    lines.push({
+      group: 'Gia công',
+      name: `${lamLabel} (${lamQty.toLocaleString('vi-VN')} ${tbl.unit})`,
+      cost: lamCost
+    });
+  }
 
   // Keo nắp bao thư theo bảng Thành Danh (+120đ nhỏ/trung, +150đ A4) khi tích "Dán hộp/bao thư"
   let filteredFin = fin;
@@ -392,11 +411,13 @@ function calcOffsetTable(input, P) {
       ['Sản phẩm', tbl.label],
       ['Biến thể', variantLabel],
       ['Số lượng', `${qty.toLocaleString('vi-VN')} ${tbl.unit}`],
+      ...(lamLabel ? [['Cán màng', lamLabel]] : []),
       ['Giá gốc NCC', `${fmt(cost)} (${fmt(cost / qty)}/${tbl.unit})`],
       ['Cách tính', `Bảng giá In Thành Danh — ${note} (không cộng trùng Overhead)`]
     ],
-    impositionNote: `Giá theo bảng In Thành Danh: ${tbl.label}, ${variantLabel}.`,
-    specs: `Offset, ${tbl.label}, ${variantLabel}`
+    impositionNote: `Giá theo bảng In Thành Danh: ${tbl.label}, ${variantLabel}${lamLabel ? `, ${lamLabel}` : ''}.`,
+    specs: `Offset, ${tbl.label}, ${variantLabel}${lamLabel ? `, ${lamLabel}` : ''}`,
+    billedQty
   };
 }
 
@@ -1007,6 +1028,7 @@ function calculatePrice(db, input) {
     layout: r.layout,
     impositionNote: r.impositionNote,
     specs: r.specs,
+    billedQty: r.billedQty || qty,
     ...fin
   };
 }

@@ -397,7 +397,8 @@ router.get('/orders/export', async (req, res) => {
     const statusLabels = {
       DRAFT: 'Bản Nháp',
       QUOTE_SENT: 'Báo Giá',
-      ORDER_CONFIRMED: 'Đã Chốt In',
+      PENDING_REVIEW: 'Gửi Đặt In (Chờ Duyệt)',
+      ORDER_CONFIRMED: 'Đã Xác Nhận (Chờ In)',
       IN_PRODUCTION: 'Đang In Xưởng',
       PRODUCED: 'Đã Có Hàng',
       DELIVERING: 'Đang Giao',

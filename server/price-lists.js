@@ -1062,6 +1062,391 @@ router.get('/price-lists/:id/print', requireRole('ADMIN'), (req, res) => {
   }
 });
 
+// ==========================================================
+// BẢNG GIÁ IN OFFSET (12 BẢNG CHUẨN FORMAT INTHÀNH DANH) — JSON + XUẤT PDF
+// ==========================================================
+function buildOffsetCatalogPayload(priceListId, queryMode, queryMargin) {
+  const pricing = require('./pricing');
+  const { pl, mode, marginPct } = getEffectiveMarginAndFactor(priceListId, queryMode, queryMargin);
+  const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - marginPct / 100);
+  const offPrice = (v) => {
+    if (v === null || v === undefined) return null;
+    if (mode === 'cost') return Math.round(Number(v));
+    return Math.ceil((Number(v) / div) / 1000) * 1000;
+  };
+
+  // Lấy đơn giá cán màng 2 mặt / 1.000 tờ A4 từ bảng giá
+  let lamCostA4_2S = 240000;
+  try {
+    const row = db.prepare("SELECT base_cost FROM print_configs WHERE code = 'OFF_LAM_A4_2S_1000'").get();
+    if (row && row.base_cost) lamCostA4_2S = Number(row.base_cost);
+    if (pl) {
+      const ov = db.prepare("SELECT base_cost FROM price_list_items WHERE price_list_id = ? AND config_code = 'OFF_LAM_A4_2S_1000'").get(pl.id);
+      if (ov && ov.base_cost) lamCostA4_2S = Number(ov.base_cost);
+    }
+  } catch (e) { /* fallback 240000 */ }
+
+  const buildMatrix = (tblKey, title, subtitle, variantLabels = {}, extraNote = '') => {
+    const tbl = pricing.OFFSET_PRICE_TABLES[tblKey];
+    const variantKeys = Object.keys(tbl.variants);
+    const qtySet = new Set();
+    variantKeys.forEach(vk => tbl.variants[vk].forEach(([q]) => qtySet.add(q)));
+    const qtys = [...qtySet].sort((a, b) => a - b);
+
+    const rows = qtys.map(q => {
+      const cells = {};
+      variantKeys.forEach(vk => {
+        const hit = tbl.variants[vk].find(p => p[0] === q);
+        cells[vk] = hit ? offPrice(hit[1]) : null;
+      });
+      return { qty: q, cells };
+    });
+
+    return {
+      key: tblKey,
+      title,
+      subtitle,
+      unit: tbl.unit,
+      extraNote,
+      variants: variantKeys.map(vk => ({ key: vk, label: variantLabels[vk] || vk })),
+      rows
+    };
+  };
+
+  const lamA4_2S_price = offPrice(lamCostA4_2S);
+  const lamA4_1S_price = offPrice(lamCostA4_2S / 2);
+
+  const tables = [
+    buildMatrix('NAMECARD', '1. Bảng Giá In Namecard (Danh Thiếp)', 'Giấy Couche 300gsm • In Offset 2 mặt • Cán màng mờ 2 mặt • Kích thước 90 × 54 mm (Hộp 100 cái)', { C300: 'Thành tiền (VNĐ)' }, 'Đã bao gồm hộp nhựa mica đựng namecard & cán mờ 2 mặt.'),
+    buildMatrix('FLYER_A5', '2. Bảng Giá In Tờ Rơi A5', 'Kích thước 14.8 × 20.5 cm • In Offset 4 màu 2 mặt • Cắt thành phẩm', { C100: 'Couche 100gsm', C150: 'Couche 150gsm', C200: 'Couche 200gsm', C300: 'Couche 300gsm' }, `Cán màng bổ sung (mờ/bóng): +${Math.round(lamA4_2S_price / 2).toLocaleString('vi-VN')}đ / 1.000 tờ A5 (2 mặt).`),
+    buildMatrix('FLYER_A4', '3. Bảng Giá In Tờ Rơi A4', 'Kích thước 20.5 × 29.3 cm • In Offset 4 màu 2 mặt • Cắt thành phẩm', { C100: 'Couche 100gsm', C150: 'Couche 150gsm', C200: 'Couche 200gsm', C300: 'Couche 300gsm' }, `Cán màng bổ sung (mờ/bóng): +${lamA4_2S_price.toLocaleString('vi-VN')}đ / 1.000 tờ A4 (2 mặt) • +${lamA4_1S_price.toLocaleString('vi-VN')}đ / 1.000 tờ (1 mặt).`),
+    buildMatrix('FOLDER', '4. Bảng Giá In Folder (Bìa Hồ Sơ)', 'Giấy Couche 300gsm • Kích thước 22 × 31 × 7 cm • Cán mờ 1 mặt • Bế dán tay gấp thành phẩm', { C300: 'Thành tiền (VNĐ)' }, 'Tay gấp 7cm có khe cắm Namecard chuẩn văn phòng.'),
+    buildMatrix('ENVELOPE_S', '5. Bảng Giá In Bao Thư Nhỏ (12 × 22 cm)', 'Giấy Fort trắng • In Offset 1 mặt • Bế dán thành phẩm (chưa keo nắp)', { F100: 'Fort 100gsm', F120: 'Fort 120gsm' }, `Băng keo nắp bao thư: +${offPrice(120 * 1000).toLocaleString('vi-VN')}đ / 1.000 cái.`),
+    buildMatrix('ENVELOPE_M', '6. Bảng Giá In Bao Thư Trung (17 × 23 cm)', 'Giấy Fort trắng • In Offset 1 mặt • Bế dán thành phẩm (chưa keo nắp)', { F100: 'Fort 100gsm', F120: 'Fort 120gsm' }, `Băng keo nắp bao thư: +${offPrice(120 * 1000).toLocaleString('vi-VN')}đ / 1.000 cái.`),
+    buildMatrix('ENVELOPE_L', '7. Bảng Giá In Bao Thư Lớn A4 (25 × 34 cm)', 'Giấy Fort trắng • In Offset 1 mặt • Bế dán thành phẩm (chưa keo nắp)', { F100: 'Fort 100gsm', F120: 'Fort 120gsm' }, `Băng keo nắp bao thư A4: +${offPrice(150 * 1000).toLocaleString('vi-VN')}đ / 1.000 cái.`),
+    buildMatrix('LETTERHEAD', '8. Bảng Giá In Tiêu Đề Thư A4 (Letterhead)', 'Kích thước 21 × 29.7 cm • Giấy Fort trắng • In Offset 1 mặt sắc nét', { F100: 'Fort 100gsm', F120: 'Fort 120gsm' }, 'Phù hợp in hợp đồng, báo giá, công văn doanh nghiệp.'),
+    buildMatrix('CATALOGUE', '9. Bảng Giá In Catalogue A4', 'Bìa Couche 300gsm cán mờ 1 mặt • Ruột Couche 150gsm • Bấm 2 kim giữa thành phẩm', {
+      P8: '8 trang', P12: '12 trang', P16: '16 trang', P20: '20 trang', P24: '24 trang', P28: '28 trang',
+      P32: '32 trang', P36: '36 trang', P40: '40 trang', P44: '44 trang', P48: '48 trang', P52: '52 trang'
+    }, 'Số trang đã tính cả 4 trang bìa (chia hết cho 4).'),
+    buildMatrix('VOUCHER', '10. Bảng Giá In Voucher / Phiếu Quà Tặng', 'Giấy Couche 300gsm • In Offset 2 mặt • Cán màng mờ 2 mặt • Cắt thành phẩm', { '5.4x18.2cm': '5.4 × 18.2 cm', '7x16cm': '7 × 16 cm', '9x20cm': '9 × 20 cm' }, 'Hỗ trợ đóng số nhảy / cấn răng cưa theo yêu cầu.'),
+    buildMatrix('TAG', '11. Bảng Giá In Tag Treo / Thẻ Bài Sản Phẩm', 'Giấy Couche 300gsm • In 2 mặt • Cán mờ 2 mặt • Đục 1 lỗ chuẩn', { '45x45mm': '45 × 45 mm', '27x90mm': '27 × 90 mm', '54x90mm': '54 × 90 mm' }, 'Kiểu vuông / chữ nhật tiêu chuẩn, nhận bế hình theo khuôn riêng.'),
+    buildMatrix('RED_ENVELOPE', '12. Bảng Giá In Bao Lì Xì (8 × 16 cm)', 'Giấy Couche 150gsm • Nắp 2.5 cm • In Offset sắc nét • Bế dán thành phẩm', { NO_LAM: 'Không cán màng', LAM: 'Có cán màng mờ' }, 'Đóng gói sẵn 10 cái / bao bóng kiếng theo yêu cầu.')
+  ];
+
+  return {
+    price_list: pl ? { id: pl.id, code: pl.code, name: pl.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng Giá Mặc Định' },
+    mode,
+    margin_pct: marginPct,
+    lam_a4_2s_price: lamA4_2S_price,
+    tables
+  };
+}
+
+router.get('/price-lists/:id/offset-catalog', requireRole('ADMIN'), (req, res) => {
+  try {
+    res.json(buildOffsetCatalogPayload(req.params.id, req.query.mode, req.query.margin));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Xuất Bảng Giá In Offset 4 trang chuẩn format inthanhdanh.com/bang-bao-gia-in-an/ (In / Lưu PDF)
+router.get('/price-lists/:id/print-offset', requireRole('ADMIN'), (req, res) => {
+  try {
+    const { getPortalDeliveryConfig } = require('./tiers');
+    const S = getCompanySettings();
+    const payload = buildOffsetCatalogPayload(req.params.id, req.query.mode, req.query.margin);
+    const { mode, margin_pct: marginPct, tables } = payload;
+    const pl = payload.price_list;
+    const pdCfg = getPortalDeliveryConfig();
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmt = n => (n === null || n === undefined) ? '—' : Math.round(n).toLocaleString('vi-VN');
+
+    const companyName = S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const companySlogan = S.company_slogan || 'Dịch Vụ & Thương Mại In Ấn Chuyên Nghiệp';
+    const companyAddr = S.company_address || 'TP. Hồ Chí Minh';
+    const companyHotline = S.company_hotline || '0917 667 937';
+    const companyEmail = S.company_email || 'in@tiachop.com';
+    const year = new Date().getFullYear();
+    const plBadge = pl.id !== 'DEFAULT' ? `${pl.name} (${pl.code})` : (mode === 'cost' ? 'GIÁ VỐN NỘI BỘ' : 'BẢNG BÁO GIÁ IN OFFSET');
+    const byKey = {};
+    tables.forEach(t => { byKey[t.key] = t; });
+
+    const pageHeader = (sectionTitle, sectionSub) => `
+      <div class="pg-top">
+        <div class="brand-box">
+          <div class="brand-logo">⚡</div>
+          <div>
+            <div class="brand-name">${esc(companyName)}</div>
+            <div class="brand-sub">${esc(companySlogan)}</div>
+          </div>
+        </div>
+        <div class="year-badge">
+          <div class="yb-title">BẢNG GIÁ OFFSET ${year}</div>
+          <div class="yb-pill">${esc(plBadge)}</div>
+        </div>
+      </div>
+      <div class="hero-bar">
+        <div class="hero-title">${esc(sectionTitle)}</div>
+        <div class="hero-sub">${esc(sectionSub)}</div>
+      </div>
+    `;
+
+    const pageFooter = (pageNo, totalPages = 4) => `
+      <div class="pg-footer">
+        <div>
+          <div style="font-weight:700; font-size:9.5pt;">${esc(companyName)}</div>
+          <div style="font-size:8pt; opacity:0.9; margin-top:1px;">${esc(companyAddr)} • Hotline: ${esc(companyHotline)} • Email: ${esc(companyEmail)}</div>
+        </div>
+        <div class="pg-num">Trang ${pageNo}/${totalPages}</div>
+      </div>
+    `;
+
+    // Render 1 bảng chuẩn format In Thành Danh (cột đầu là Số lượng, các cột sau là biến thể giấy/kích thước)
+    const renderStandardTable = (t, showUnitPrice = false) => {
+      const colHeaders = showUnitPrice
+        ? `<th>Số lượng (${esc(t.unit)})</th><th class="tr">Đơn giá / ${esc(t.unit)}</th><th class="tr">${esc(t.variants[0].label)}</th>`
+        : `<th>Số lượng (${esc(t.unit)})</th>${t.variants.map(v => `<th class="tr">${esc(v.label)}</th>`).join('')}`;
+
+      const bodyRows = t.rows.map(r => {
+        if (showUnitPrice) {
+          const val = r.cells[t.variants[0].key];
+          const unitVal = val ? Math.round(val / r.qty) : null;
+          return `<tr>
+            <td class="tc fw">${r.qty.toLocaleString('vi-VN')} ${esc(t.unit)}</td>
+            <td class="tr muted">${fmt(unitVal)} đ</td>
+            <td class="tr fw hl">${fmt(val)} đ</td>
+          </tr>`;
+        }
+        return `<tr>
+          <td class="tc fw">${r.qty.toLocaleString('vi-VN')} ${esc(t.unit)}</td>
+          ${t.variants.map(v => `<td class="tr ${r.cells[v.key] ? 'fw' : 'muted'}">${r.cells[v.key] ? fmt(r.cells[v.key]) + ' đ' : '—'}</td>`).join('')}
+        </tr>`;
+      }).join('');
+
+      return `
+        <div class="tbl-block">
+          <div class="tbl-head-bar">
+            <span class="tbl-title">${esc(t.title)}</span>
+          </div>
+          <div class="tbl-sub">${esc(t.subtitle)}</div>
+          <table>
+            <thead><tr>${colHeaders}</tr></thead>
+            <tbody>${bodyRows}</tbody>
+          </table>
+          ${t.extraNote ? `<div class="tbl-note">💡 ${esc(t.extraNote)}</div>` : ''}
+        </div>
+      `;
+    };
+
+    // Render bảng Catalogue xoay trục: Hàng = Số trang (8 -> 52), Cột = Số lượng (300 -> 3.000 cuốn) — đúng format In Thành Danh!
+    const renderCatalogueMatrix = (t) => {
+      const qtys = t.rows.map(r => r.qty);
+      const thead = `<tr><th>Số trang (Cả bìa)</th>${qtys.map(q => `<th class="tr">${q.toLocaleString('vi-VN')} cuốn</th>`).join('')}</tr>`;
+      const tbody = t.variants.map(v => {
+        const cols = t.rows.map(r => {
+          const val = r.cells[v.key];
+          return `<td class="tr fw">${val ? fmt(val) + ' đ' : '—'}</td>`;
+        }).join('');
+        return `<tr><td class="tc fw hl-bg">${esc(v.label)}</td>${cols}</tr>`;
+      }).join('');
+      return `
+        <div class="tbl-block">
+          <div class="tbl-head-bar"><span class="tbl-title">${esc(t.title)}</span></div>
+          <div class="tbl-sub">${esc(t.subtitle)}</div>
+          <table class="cat-tbl">
+            <thead>${thead}</thead>
+            <tbody>${tbody}</tbody>
+          </table>
+          ${t.extraNote ? `<div class="tbl-note">💡 ${esc(t.extraNote)}</div>` : ''}
+        </div>
+      `;
+    };
+
+    const page1 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG BÁO GIÁ IN OFFSET CÔNG NGHIỆP', 'Áp dụng cho Namecard • Tờ Rơi A5 / A4 • Chất lượng in Offset 4 màu sắc nét, giao hàng đúng hẹn')}
+          ${renderStandardTable(byKey.NAMECARD, true)}
+          ${renderStandardTable(byKey.FLYER_A5, false)}
+          ${renderStandardTable(byKey.FLYER_A4, false)}
+        </div>
+        ${pageFooter(1, 4)}
+      </div>
+    `;
+
+    const page2 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ ẤN PHẨM VĂN PHÒNG (OFFSET)', 'Folder Bìa Hồ Sơ • Bao Thư Nhỏ / Trung / Lớn A4 • Tiêu Đề Thư (Letterhead)')}
+          ${renderStandardTable(byKey.FOLDER, true)}
+          <div class="grid-2">
+            ${renderStandardTable(byKey.ENVELOPE_S, false)}
+            ${renderStandardTable(byKey.ENVELOPE_M, false)}
+          </div>
+          <div class="grid-2">
+            ${renderStandardTable(byKey.ENVELOPE_L, false)}
+            ${renderStandardTable(byKey.LETTERHEAD, false)}
+          </div>
+        </div>
+        ${pageFooter(2, 4)}
+      </div>
+    `;
+
+    const page3 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ IN CATALOGUE A4 (OFFSET)', 'Bìa Couche 300gsm cán mờ 1 mặt • Ruột Couche 150gsm • Thành phẩm bấm 2 kim giữa')}
+          ${renderCatalogueMatrix(byKey.CATALOGUE)}
+          <div class="info-box">
+            <div class="ib-title">📌 THÔNG SỐ KỸ THUẬT CATALOGUE TIÊU CHUẨN</div>
+            <div class="ib-grid">
+              <div>• <strong>Kích thước thành phẩm:</strong> A4 đứng (20.5 × 29.3 cm) hoặc A4 ngang theo yêu cầu.</div>
+              <div>• <strong>Chất liệu bìa:</strong> Couche 300gsm, in 4 màu 2 mặt, cán màng mờ mặt ngoài.</div>
+              <div>• <strong>Chất liệu ruột:</strong> Couche 150gsm, in 4 màu 2 mặt sắc nét.</div>
+              <div>• <strong>Gia công đóng cuốn:</strong> Bấm 2 kim giữa (dưới 40 trang) hoặc đóng keo gáy (từ 40 trang trở lên).</div>
+              <div>• <strong>Lưu ý số lượng:</strong> Số lượng khác hoặc quy cách giấy riêng (C200/C250/Fort), vui lòng liên hệ báo giá tốt nhất.</div>
+              <div>• <strong>Thời gian sản xuất:</strong> ${esc(pdCfg.standard_text)} kể từ lúc duyệt file &amp; đặt cọc.</div>
+            </div>
+          </div>
+        </div>
+        ${pageFooter(3, 4)}
+      </div>
+    `;
+
+    const page4 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ VOUCHER • TAG TREO • BAO LÌ XÌ', 'In Offset ghép bài chất lượng cao • Màu sắc chuẩn hệ CMYK • Gia công hoàn thiện')}
+          ${renderStandardTable(byKey.VOUCHER, false)}
+          ${renderStandardTable(byKey.TAG, false)}
+          ${renderStandardTable(byKey.RED_ENVELOPE, false)}
+          <div class="info-box" style="margin-top:8px;">
+            <div class="ib-title">📋 QUY ĐỊNH CHUNG &amp; THÔNG TIN ĐẶT IN</div>
+            <div class="ib-grid">
+              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>chưa bao gồm 8% thuế GTGT (VAT)</strong> và phí thiết kế (nếu chưa có file in).</div>
+              <div>• <strong>Thời gian giao hàng:</strong> Tiêu chuẩn <strong>${esc(pdCfg.standard_text)}</strong> (có hỗ trợ In Nhanh KTS <strong>${esc(pdCfg.rush_text)}</strong> cho đơn gấp).</div>
+              <div>• <strong>Định dạng file in:</strong> Nhận file PDF, AI, Corel (CDR), PSD hệ màu CMYK, đã convert font chữ và chừa tràn lề 2–3mm.</div>
+              <div>• <strong>Hỗ trợ đặt hàng nhanh:</strong> Hotline / Zalo <strong>${esc(companyHotline)}</strong> • Email: <strong>${esc(companyEmail)}</strong>.</div>
+            </div>
+          </div>
+        </div>
+        ${pageFooter(4, 4)}
+      </div>
+    `;
+
+    const plIdEnc = encodeURIComponent(req.params.id);
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Bảng Giá In Offset ${year} — ${esc(companyName)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; background: #cbd5e1; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 999; background: #0f172a; color: #fff;
+    padding: 10px 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.3); font-size: 13px;
+  }
+  .toolbar-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tbtn { border: none; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; font-size: 12.5px; }
+  .tbtn-primary { background: #0284c7; color: #fff; }
+  .tbtn-secondary { background: #334155; color: #e2e8f0; }
+  .tbtn-active { background: #16a34a; color: #fff; }
+  .tinput { background: #1e293b; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; width: 68px; text-align: center; font-weight: 700; }
+
+  .a4-page {
+    width: 210mm; min-height: 296mm; margin: 14px auto; background: #fff;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: space-between;
+    page-break-after: always; break-after: page; overflow: hidden;
+  }
+  .a4-page:last-of-type { page-break-after: auto; break-after: auto; }
+  .pg-body { padding: 8mm 10mm 5mm; flex: 1; }
+  .pg-top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0b4f8a; padding-bottom: 6px; margin-bottom: 8px; }
+  .brand-box { display: flex; align-items: center; gap: 8px; }
+  .brand-logo { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, #0b4f8a, #0284c7); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 900; }
+  .brand-name { font-size: 11.5pt; font-weight: 900; color: #0b4f8a; letter-spacing: 0.2px; }
+  .brand-sub { font-size: 7.5pt; color: #475569; }
+  .year-badge { text-align: right; }
+  .yb-title { font-size: 11pt; font-weight: 900; color: #0b4f8a; }
+  .yb-pill { display: inline-block; background: #0284c7; color: #fff; font-size: 7.2pt; font-weight: 700; padding: 2px 9px; border-radius: 999px; margin-top: 2px; }
+
+  .hero-bar { background: linear-gradient(90deg, #0b4f8a, #0284c7); color: #fff; border-radius: 8px; padding: 7px 12px; margin-bottom: 9px; }
+  .hero-title { font-size: 12.5pt; font-weight: 900; letter-spacing: 0.3px; }
+  .hero-sub { font-size: 7.8pt; opacity: 0.92; margin-top: 2px; }
+
+  .tbl-block { margin-bottom: 9px; }
+  .tbl-head-bar { display: flex; align-items: center; justify-content: space-between; background: #e0f2fe; border-left: 4px solid #0284c7; padding: 4px 9px; border-radius: 0 5px 5px 0; }
+  .tbl-title { font-size: 9.5pt; font-weight: 800; color: #0c4a6e; }
+  .tbl-sub { font-size: 7.4pt; color: #475569; margin: 3px 0 4px 2px; }
+  .tbl-note { font-size: 7.3pt; color: #0369a1; background: #f0f9ff; padding: 3px 8px; border-radius: 0 0 5px 5px; border: 1px solid #bae6fd; border-top: none; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 8.2pt; }
+  th { background: #0b4f8a; color: #fff; font-weight: 700; padding: 4.5px 6px; border: 1px solid #083b68; font-size: 7.9pt; }
+  td { padding: 3.8px 6px; border: 1px solid #cbd5e1; color: #0f172a; }
+  tbody tr:nth-child(even) { background: #f8fafc; }
+  .cat-tbl td, .cat-tbl th { padding: 5.5px 7px; font-size: 8.5pt; }
+  .tc { text-align: center; }
+  .tr { text-align: right; }
+  .fw { font-weight: 700; }
+  .hl { color: #0b4f8a; }
+  .hl-bg { background: #e0f2fe !important; color: #0c4a6e; }
+  .muted { color: #64748b; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .info-box { background: #f0f9ff; border: 1px solid #7dd3fc; border-radius: 8px; padding: 8px 11px; margin-top: 10px; }
+  .ib-title { font-size: 8.8pt; font-weight: 800; color: #0b4f8a; margin-bottom: 5px; }
+  .ib-grid { font-size: 7.8pt; line-height: 1.55; color: #1e293b; display: grid; grid-template-columns: 1fr; gap: 2px; }
+
+  .pg-footer { background: #0b4f8a; color: #fff; padding: 7px 10mm; display: flex; justify-content: space-between; align-items: center; }
+  .pg-num { font-weight: 700; font-size: 9pt; border-left: 1.5px solid rgba(255,255,255,0.5); padding-left: 10px; }
+
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none !important; }
+    .a4-page { margin: 0; box-shadow: none; width: 100%; min-height: 295mm; }
+    @page { size: A4 portrait; margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <strong>🏭 Bảng Giá In Offset ${year} (${esc(pl.name)})</strong>
+      <button class="tbtn ${mode === 'selling' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadOffsetBook('selling')">💰 Giá Bán Cho Khách</button>
+      <button class="tbtn ${mode === 'cost' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadOffsetBook('cost')">🏭 Giá Vốn Nội Bộ</button>
+      ${mode === 'selling' ? `
+        <span>Margin (%):</span>
+        <input type="number" id="tb-margin" class="tinput" value="${marginPct}" min="0" max="85" step="1">
+        <button class="tbtn tbtn-secondary" onclick="reloadOffsetBook('selling')">Áp dụng</button>
+      ` : ''}
+    </div>
+    <div class="toolbar-group">
+      <button class="tbtn tbtn-primary" onclick="window.print()">🖨️ In / Lưu File PDF (4 Trang)</button>
+    </div>
+  </div>
+  ${page1}
+  ${page2}
+  ${page3}
+  ${page4}
+  <script>
+    function reloadOffsetBook(m) {
+      const mg = document.getElementById('tb-margin') ? document.getElementById('tb-margin').value : '${marginPct}';
+      window.location.href = '/api/admin/price-lists/${plIdEnc}/print-offset?mode=' + m + '&margin=' + encodeURIComponent(mg);
+    }
+  </script>
+</body>
+</html>`;
+
+    res.type('html').send(html);
+  } catch (err) {
+    res.status(500).send('Lỗi xuất bảng giá Offset PDF: ' + err.message);
+  }
+});
+
 module.exports = {
   router,
   CATEGORY_ORDER,

@@ -161,7 +161,65 @@ window.Admin = {
     const form = document.getElementById('admin-settings-form');
     if (!form) return;
     Object.entries(this.settings).forEach(([k, v]) => { if (form.elements[k]) form.elements[k].value = v; });
+    this.updateSignaturePreviewUI(this.settings.sign_company_image || '');
     this.renderTemplatePreview();
+  },
+
+  updateSignaturePreviewUI(url) {
+    const inp = document.getElementById('admin-sign-image-url');
+    const box = document.getElementById('admin-sign-preview-box');
+    const rmBtn = document.getElementById('btn-admin-remove-sign');
+    if (inp) inp.value = url || '';
+    if (box) {
+      box.innerHTML = url
+        ? `<img src="${this.esc(url)}" alt="Chữ ký" style="max-height:60px; max-width:160px; object-fit:contain;">`
+        : `<span style="font-size:11px; color:#94a3b8;">Chưa tải chữ ký</span>`;
+    }
+    if (rmBtn) rmBtn.style.display = url ? '' : 'none';
+  },
+
+  async uploadSignatureImage(fileInput) {
+    const file = fileInput?.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Ảnh chữ ký không được vượt quá 5MB!');
+      fileInput.value = '';
+      return;
+    }
+    try {
+      const res = await fetch('/api/admin/settings/signature-upload', {
+        method: 'POST',
+        headers: { 'x-file-name': encodeURIComponent(file.name) },
+        body: file
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Tải ảnh chữ ký thất bại');
+      this.settings.sign_company_image = data.url;
+      if (window.App && window.App.state && window.App.state.settings) {
+        window.App.state.settings.sign_company_image = data.url;
+      }
+      this.updateSignaturePreviewUI(data.url);
+      this.renderTemplatePreview();
+      fileInput.value = '';
+    } catch (err) {
+      alert('❌ ' + err.message);
+      fileInput.value = '';
+    }
+  },
+
+  async removeSignatureImage() {
+    if (!confirm('Xóa hình ảnh chữ ký khỏi các mẫu phiếu in?')) return;
+    try {
+      await this.api('/settings/signature', 'DELETE');
+      this.settings.sign_company_image = '';
+      if (window.App && window.App.state && window.App.state.settings) {
+        window.App.state.settings.sign_company_image = '';
+      }
+      this.updateSignaturePreviewUI('');
+      this.renderTemplatePreview();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
   },
 
   readForm() {
@@ -215,8 +273,14 @@ window.Admin = {
       ${lines(S.quote_terms)}
       <div>• Tài khoản: <strong>${e(S.bank_name)} ${e(S.bank_account)} - ${e(S.bank_holder)}</strong></div>
       <div style="display:flex; justify-content:space-between; margin-top:16px; text-align:center;">
-        <div><strong>${e(S.sign_customer_label)}</strong><div style="color:#888; margin-top:24px;">(Ký & ghi rõ họ tên)</div></div>
-        <div><strong>${e(S.sign_company_label)}</strong><div style="color:#888; margin-top:24px;">${e(S.sign_company_name)}</div></div>
+        <div><strong>${e(S.sign_customer_label)}</strong><div style="color:#888; margin-top:34px;">(Ký &amp; ghi rõ họ tên)</div></div>
+        <div>
+          <strong>${e(S.sign_company_label)}</strong>
+          ${S.sign_company_image
+            ? `<div style="margin:6px 0 2px;"><img src="${e(S.sign_company_image)}" alt="Chữ ký" style="max-height:54px; max-width:140px; object-fit:contain; display:inline-block;"></div>`
+            : `<div style="height:34px;"></div>`}
+          <div style="color:#111; font-weight:700;">${e(S.sign_company_name)}</div>
+        </div>
       </div>`;
   },
 
@@ -281,26 +345,95 @@ window.Admin = {
     this.renderPriceListSelector();
     await this.loadActivePriceListItems();
     if (this.activePriceView === 'kts') await this.loadKtsCatalogView();
+    if (this.activePriceView === 'offset') await this.loadOffsetCatalogView();
   },
 
   activePriceView: 'kts',
 
   switchPriceView(view) {
-    this.activePriceView = view === 'items' ? 'items' : 'kts';
+    this.activePriceView = ['kts', 'offset', 'items'].includes(view) ? view : 'kts';
     document.getElementById('btn-pv-kts')?.classList.toggle('active', this.activePriceView === 'kts');
+    document.getElementById('btn-pv-offset')?.classList.toggle('active', this.activePriceView === 'offset');
     document.getElementById('btn-pv-items')?.classList.toggle('active', this.activePriceView === 'items');
     const ktsEl = document.getElementById('admin-prices-kts-view');
+    const offEl = document.getElementById('admin-prices-offset-view');
     const itemsEl = document.getElementById('admin-prices-items-view');
     const modeBar = document.getElementById('admin-kts-mode-bar');
     if (ktsEl) ktsEl.style.display = this.activePriceView === 'kts' ? '' : 'none';
+    if (offEl) offEl.style.display = this.activePriceView === 'offset' ? '' : 'none';
     if (itemsEl) itemsEl.style.display = this.activePriceView === 'items' ? '' : 'none';
-    if (modeBar) modeBar.style.display = this.activePriceView === 'kts' ? 'flex' : 'none';
+    if (modeBar) modeBar.style.display = (this.activePriceView === 'kts' || this.activePriceView === 'offset') ? 'flex' : 'none';
     if (this.activePriceView === 'kts') this.loadKtsCatalogView();
+    if (this.activePriceView === 'offset') this.loadOffsetCatalogView();
+  },
+
+  reloadActiveCatalogView() {
+    if (this.activePriceView === 'offset') this.loadOffsetCatalogView();
+    else this.loadKtsCatalogView();
+  },
+
+  printActiveCatalogPDF() {
+    const mode = document.getElementById('admin-kts-mode')?.value || 'selling';
+    if (this.activePriceView === 'offset') this.printOffsetPriceBookPDF(mode);
+    else this.printPriceBookPDF(mode);
   },
 
   printPriceBookPDF(mode = 'selling') {
     const id = encodeURIComponent(this.activePriceListId || 'DEFAULT');
     window.open(`/api/admin/price-lists/${id}/print?mode=${encodeURIComponent(mode)}`, '_blank');
+  },
+
+  printOffsetPriceBookPDF(mode = 'selling') {
+    const id = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+    window.open(`/api/admin/price-lists/${id}/print-offset?mode=${encodeURIComponent(mode)}`, '_blank');
+  },
+
+  async loadOffsetCatalogView() {
+    const container = document.getElementById('admin-offset-sections');
+    if (!container) return;
+    const mode = document.getElementById('admin-kts-mode')?.value || 'selling';
+    try {
+      const data = await this.api(`/price-lists/${encodeURIComponent(this.activePriceListId || 'DEFAULT')}/offset-catalog?mode=${mode}`);
+      const fmt = n => (n === null || n === undefined) ? '—' : Math.round(n).toLocaleString('vi-VN') + ' đ';
+      const modeBadge = data.mode === 'cost'
+        ? '<span class="badge badge-unpaid">🏭 Giá Vốn Nội Bộ</span>'
+        : `<span class="badge badge-paid">💰 Giá Bán Cho Khách (Margin ${data.margin_pct}%)</span>`;
+
+      container.innerHTML = (data.tables || []).map((t, idx) => {
+        let tableHtml = '';
+        if (t.key === 'CATALOGUE') {
+          const thead = `<thead><tr><th>Số trang</th>${t.rows.map(r => `<th style="text-align:right;">${r.qty.toLocaleString('vi-VN')} cuốn</th>`).join('')}</tr></thead>`;
+          const tbody = t.variants.map(v => `<tr><td><strong>${this.esc(v.label)}</strong></td>${t.rows.map(r => `<td style="text-align:right; font-weight:600;">${fmt(r.cells[v.key])}</td>`).join('')}</tr>`).join('');
+          tableHtml = `<table class="data-table">${thead}<tbody>${tbody}</tbody></table>`;
+        } else {
+          const singleVar = t.variants.length === 1;
+          const thead = singleVar
+            ? `<thead><tr><th>Số lượng (${this.esc(t.unit)})</th><th style="text-align:right;">Đơn giá / ${this.esc(t.unit)}</th><th style="text-align:right;">${this.esc(t.variants[0].label)}</th></tr></thead>`
+            : `<thead><tr><th>Số lượng (${this.esc(t.unit)})</th>${t.variants.map(v => `<th style="text-align:right;">${this.esc(v.label)}</th>`).join('')}</tr></thead>`;
+          const tbody = t.rows.map(r => {
+            if (singleVar) {
+              const val = r.cells[t.variants[0].key];
+              const uVal = val ? Math.round(val / r.qty) : null;
+              return `<tr><td><strong>${r.qty.toLocaleString('vi-VN')} ${this.esc(t.unit)}</strong></td><td style="text-align:right; color:var(--text-muted);">${fmt(uVal)}</td><td style="text-align:right; color:var(--primary-light); font-weight:700;">${fmt(val)}</td></tr>`;
+            }
+            return `<tr><td><strong>${r.qty.toLocaleString('vi-VN')} ${this.esc(t.unit)}</strong></td>${t.variants.map(v => `<td style="text-align:right; font-weight:600;">${fmt(r.cells[v.key])}</td>`).join('')}</tr>`;
+          }).join('');
+          tableHtml = `<table class="data-table">${thead}<tbody>${tbody}</tbody></table>`;
+        }
+        return `
+          <details ${idx < 3 ? 'open' : ''} style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+            <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <span>🏭 ${this.esc(t.title)}</span>
+              ${modeBadge}
+            </summary>
+            <div style="font-size:11.5px; color:var(--text-muted); margin:6px 0 10px;">${this.esc(t.subtitle)}</div>
+            <div class="table-responsive">${tableHtml}</div>
+            ${t.extraNote ? `<div style="font-size:11.5px; color:var(--accent-amber); margin-top:8px;">💡 ${this.esc(t.extraNote)}</div>` : ''}
+          </details>`;
+      }).join('');
+    } catch (e) {
+      container.innerHTML = `<div style="color:var(--accent-rose); padding:16px;">❌ Lỗi tải bảng giá Offset: ${this.esc(e.message)}</div>`;
+    }
   },
 
   async loadKtsCatalogView() {
@@ -2040,6 +2173,13 @@ window.Admin = {
       const data = await this.api('/tiers');
       this.tiersConfig = data.tiers || [];
       this.updateTierToggleUI(data.enabled !== false);
+      if (data.portal_delivery) {
+        const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setV('admin-pd-std-text', data.portal_delivery.standard_text || '5 - 6 ngày làm việc');
+        setV('admin-pd-std-days', data.portal_delivery.standard_days || 6);
+        setV('admin-pd-rush-text', data.portal_delivery.rush_text || 'Trong ngày / 24h');
+        setV('admin-pd-rush-days', data.portal_delivery.rush_days || 1);
+      }
       if (!tbody) return;
       tbody.innerHTML = this.tiersConfig.map((t, idx) => `
         <tr data-tier-code="${this.esc(t.code)}">
@@ -2096,6 +2236,23 @@ window.Admin = {
       this.updateTierToggleUI(data.enabled !== false);
       if (st) st.innerHTML = '<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu chính sách phân hạng thành công! Các đơn Web-to-Print và danh sách Khách hàng sẽ tự động áp dụng ngay.</span>';
       if (window.App && App.loadCustomers) App.loadCustomers();
+    } catch (err) {
+      if (st) st.innerHTML = `<span style="color:var(--accent-rose); font-weight:600;">❌ Lỗi lưu: ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  async savePortalDeliveryConfig() {
+    const st = document.getElementById('admin-tiers-status');
+    const portal_delivery = {
+      standard_text: (document.getElementById('admin-pd-std-text')?.value || '').trim() || '5 - 6 ngày làm việc',
+      standard_days: Math.max(1, parseInt(document.getElementById('admin-pd-std-days')?.value) || 6),
+      rush_text: (document.getElementById('admin-pd-rush-text')?.value || '').trim() || 'Trong ngày / 24h',
+      rush_days: Math.max(1, parseInt(document.getElementById('admin-pd-rush-days')?.value) || 1)
+    };
+    try {
+      if (st) st.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang lưu thời gian giao hàng Portal...</span>';
+      await this.api('/tiers', 'PUT', { portal_delivery });
+      if (st) st.innerHTML = `<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu thời gian giao hàng Cổng Đặt In! (Tiêu chuẩn: ${this.esc(portal_delivery.standard_text)} • Gấp: ${this.esc(portal_delivery.rush_text)})</span>`;
     } catch (err) {
       if (st) st.innerHTML = `<span style="color:var(--accent-rose); font-weight:600;">❌ Lỗi lưu: ${this.esc(err.message)}</span>`;
     }

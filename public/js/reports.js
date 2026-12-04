@@ -332,6 +332,7 @@ window.Reports = {
             <td class="cell-nowrap">
               <div style="display:flex; gap:5px; flex-wrap:wrap;">
                 <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${s.id}/export?format=html','_blank')" title="In / Xuất PDF bảng kê">🖨️ In</button>
+                <button class="btn btn-secondary btn-sm" style="color:var(--primary-light);" onclick="window.open('/api/reports/statements/${s.id}/delivery-note','_blank')" title="In Phiếu Giao Hàng gộp theo bảng kê">📦 Phiếu Giao</button>
                 <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/reports/statements/${s.id}/export?format=xlsx'" title="Tải file Excel bảng kê">📊 Excel</button>
                 <button class="btn btn-secondary btn-sm" onclick="Reports.openStatementModal('${s.id}')" title="Chỉnh sửa bảng kê">✏️ Sửa</button>
                 <button class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="Reports.deleteStatement('${s.id}', '${e(s.code)}')" title="Xóa bảng kê">🗑️</button>

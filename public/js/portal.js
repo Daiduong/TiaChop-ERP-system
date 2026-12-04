@@ -7,6 +7,8 @@ window.Portal = {
     currentQuote: null,
     quoteTimer: null,
     activePresetId: null,
+    activeCard: 'flyer_a5',
+    deliverySpeed: 'standard', // 'standard' | 'rush'
     pcsPerUnit: 1,
     unit: 'tờ',
     activeSection: 'order',
@@ -129,6 +131,26 @@ window.Portal = {
     this.triggerQuote();
   },
 
+  setDeliverySpeed(speed) {
+    this.state.deliverySpeed = speed === 'rush' ? 'rush' : 'standard';
+    document.querySelectorAll('#portal-speed-bar .speed-chip').forEach(b => {
+      b.classList.toggle('active', b.dataset.speed === this.state.deliverySpeed);
+    });
+    this.triggerQuote();
+  },
+
+  renderSpeedButtons() {
+    const pd = this.state.portalDelivery || { standard_text: '5 - 6 ngày làm việc', rush_text: 'Trong ngày / 24h' };
+    const bStd = document.getElementById('btn-speed-standard');
+    const bRush = document.getElementById('btn-speed-rush');
+    if (bStd) {
+      bStd.innerHTML = `<span class="speed-chip-title">📦 Giao tiêu chuẩn</span><span class="speed-chip-sub">${this.esc(pd.standard_text)} • Giá tốt</span>`;
+    }
+    if (bRush) {
+      bRush.innerHTML = `<span class="speed-chip-title">⚡ Lấy gấp</span><span class="speed-chip-sub">${this.esc(pd.rush_text)} • In Nhanh KTS</span>`;
+    }
+  },
+
   toggleAdvancedSpecs(forceOpen) {
     const box = document.getElementById('wp-advanced-box');
     const btn = document.getElementById('btn-toggle-advanced');
@@ -180,7 +202,12 @@ window.Portal = {
       const data = await res.json();
       this.state.catalog = data;
       this.state.tierEnabled = data.tier_system_enabled !== false;
+      this.state.portalDelivery = data.portal_delivery || {
+        standard_text: '5 - 6 ngày làm việc', standard_days: 6,
+        rush_text: 'Trong ngày / 24h', rush_days: 1
+      };
       this.applyTierVisibility();
+      this.renderSpeedButtons();
 
       if (data.company?.company_name) {
         document.getElementById('portal-company-name').textContent = `${data.company.company_name} — WEB-TO-PRINT`;
@@ -308,40 +335,48 @@ window.Portal = {
   },
 
   collectPricingInput() {
-    const group = document.getElementById('wp-group').value;
+    const baseGroup = document.getElementById('wp-group').value;
     const width = Number(document.getElementById('wp-width').value) || 148;
     const height = Number(document.getElementById('wp-height').value) || 210;
     const quantity = Math.max(1, Number(document.getElementById('wp-qty').value) || 1);
     const productName = document.getElementById('wp-name').value.trim() || 'Ấn phẩm in';
+    const isRush = this.state.deliverySpeed === 'rush';
 
-    if (group === 'LARGE_FORMAT') {
+    if (baseGroup === 'LARGE_FORMAT') {
       return {
-        group, productName, width, height, quantity,
+        group: 'LARGE_FORMAT', productName, width, height, quantity,
         material: document.getElementById('wp-lf-material').value,
         unit: this.state.unit || 'tấm',
+        is_rush: isRush,
         include_vat: true
       };
     }
-    if (group === 'DOCUMENT_SPIRAL') {
+    if (baseGroup === 'DOCUMENT_SPIRAL') {
       return {
-        group, productName, width, height, quantity,
+        group: 'DOCUMENT_SPIRAL', productName, width, height, quantity,
         so_luong_cuon: quantity, so_to_ruot: 50,
         unit: 'cuốn',
+        is_rush: isRush,
         include_vat: true
       };
     }
+
+    const paper = document.getElementById('wp-paper').value || 'C150';
+    const sides = Number(document.getElementById('wp-sides').value) || 2;
+    const lam = document.getElementById('wp-lam').value || 'NONE';
     const finishing = [];
     if (document.getElementById('wp-diecut').checked) finishing.push('DIE_CUT_DEMI');
     if (document.getElementById('wp-fold').checked) finishing.push('FOLD');
+
+    // Gửi đầy đủ thông số để hệ thống tự động so sánh giá tốt nhất giữa In Nhanh KTS và In Offset (kể cả nấc SL cao hơn của Offset)
     return {
       group: 'DIGITAL',
+      portal_card: this.state.activeCard || 'custom',
       productName, width, height, quantity,
       pcsPerUnit: this.state.pcsPerUnit || 1,
       unit: this.state.unit || 'tờ',
-      paper: document.getElementById('wp-paper').value || 'C150',
-      printSides: Number(document.getElementById('wp-sides').value) || 2,
-      lamination: document.getElementById('wp-lam').value || 'NONE',
-      finishing,
+      paper, printSides: sides, lamination: lam, finishing,
+      is_rush: isRush,
       include_vat: true
     };
   },
@@ -389,6 +424,21 @@ window.Portal = {
         vatRow.style.display = 'none';
       }
 
+      const methodBadge = document.getElementById('wp-method-badge');
+      if (methodBadge) {
+        if (q.group === 'OFFSET') {
+          const optText = q.price_optimization_note
+            ? this.esc(q.price_optimization_note)
+            : 'Giá tiết kiệm SL lớn';
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 9px; border-radius:999px; background:#dcfce7; color:#15803d; border:1px solid #86efac;">🏭 In Offset (${optText})</span>`;
+        } else if (q.group === 'DIGITAL') {
+          const reason = input.is_rush ? 'Lấy gấp trong ngày' : 'Số lượng ít • Giá tốt nhất';
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 9px; border-radius:999px; background:#fef3c7; color:#b45309; border:1px solid #fcd34d;">⚡ In Nhanh KTS (${reason})</span>`;
+        } else {
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 9px; border-radius:999px; background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc;">🖨️ ${this.esc(q.groupLabel || q.group)}</span>`;
+        }
+      }
+
       const tierOn = q.tier_system_enabled !== false && !!q.tier;
       const qTierEl = document.getElementById('wp-quote-tier');
       const qPrioEl = document.getElementById('wp-priority-note');
@@ -397,7 +447,13 @@ window.Portal = {
         if (qPrioEl) { qPrioEl.style.display = ''; qPrioEl.textContent = `⏱ Ưu tiên ${q.tier.name}: ${q.tier.priority_label} — ${q.tier.rush_slot}`; }
       } else {
         if (qTierEl) qTierEl.style.display = 'none';
-        if (qPrioEl) qPrioEl.style.display = 'none';
+        if (qPrioEl) {
+          const pd = this.state.portalDelivery || { standard_text: '5 - 6 ngày làm việc', rush_text: 'Trong ngày / 24h' };
+          qPrioEl.style.display = '';
+          qPrioEl.textContent = input.is_rush
+            ? `⚡ Tiến độ dự kiến: ${pd.rush_text} (In Nhanh KTS)`
+            : `⏱ Tiến độ dự kiến: ${pd.standard_text} (${q.group === 'OFFSET' ? 'In Offset' : 'In Nhanh KTS'})`;
+        }
       }
     } catch (e) {
       console.error('Quote error:', e);
@@ -612,16 +668,17 @@ window.Portal = {
   renderTrackerHtml(tracking) {
     const step = tracking?.step || 1;
     const steps = [
-      { n: 1, ico: '📥', title: 'Đã nhận file' },
-      { n: 2, ico: '🖨️', title: 'Đang in' },
-      { n: 3, ico: '✂️', title: 'Đang gia công' },
-      { n: 4, ico: step >= 5 ? '✅' : '🚚', title: step >= 5 ? 'Hoàn tất giao' : 'Đang giao' }
+      { n: 1, ico: '📩', title: 'Gửi đặt in' },
+      { n: 2, ico: '🔍', title: 'Kiểm tra & Xác nhận' },
+      { n: 3, ico: '🖨️', title: 'Đang in' },
+      { n: 4, ico: '✂️', title: 'Đang gia công' },
+      { n: 5, ico: step >= 6 ? '✅' : '🚚', title: step >= 6 ? 'Hoàn tất giao' : 'Đang giao' }
     ];
     if (step === 0) {
       return `<div style="margin-top:10px; color:var(--rose); font-weight:700;">❌ Đơn hàng đã hủy</div>`;
     }
     return `<div class="tracker">${steps.map(st => {
-      const cls = step > st.n || (step >= 5 && st.n === 4) ? 'done' : (step === st.n ? 'current' : '');
+      const cls = step > st.n || (step >= 6 && st.n === 5) ? 'done' : (step === st.n ? 'current' : '');
       return `<div class="track-step ${cls}"><span class="ico">${st.ico}</span><strong>${st.title}</strong></div>`;
     }).join('')}</div>`;
   },

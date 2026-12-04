@@ -1,7 +1,12 @@
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const router = express.Router();
 const { db } = require('./db');
+
+const SIGN_UPLOAD_DIR = path.join(__dirname, '..', 'public', 'uploads', 'signatures');
+if (!fs.existsSync(SIGN_UPLOAD_DIR)) fs.mkdirSync(SIGN_UPLOAD_DIR, { recursive: true });
 
 // ==========================================
 // KHỞI TẠO BẢNG QUẢN TRỊ
@@ -49,6 +54,7 @@ const DEFAULT_SETTINGS = {
   sign_customer_label: 'ĐẠI DIỆN KHÁCH HÀNG',
   sign_company_label: 'ĐẠI DIỆN IN TIA CHỚP',
   sign_company_name: 'Dương Trần',
+  sign_company_image: '',
   primary_color: '#0284c7'
 };
 
@@ -136,6 +142,59 @@ router.put('/settings', (req, res) => {
   });
   tx(req.body || {});
   res.json({ success: true });
+});
+
+// Upload ảnh chữ ký mẫu in (PNG/JPG/WEBP, tối đa 5MB)
+router.post('/settings/signature-upload', (req, res) => {
+  try {
+    const rawName = decodeURIComponent(req.headers['x-file-name'] || 'signature.png');
+    const ext = path.extname(rawName).toLowerCase();
+    const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+    if (!allowed.has(ext)) {
+      return res.status(400).json({ error: 'Chỉ hỗ trợ ảnh chữ ký định dạng PNG, JPG, WEBP, GIF.' });
+    }
+    const maxBytes = 5 * 1024 * 1024;
+    const storedName = `sig_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+    const fullPath = path.join(SIGN_UPLOAD_DIR, storedName);
+    const out = fs.createWriteStream(fullPath);
+    let total = 0;
+    let aborted = false;
+
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        out.destroy();
+        fs.unlink(fullPath, () => {});
+        if (!res.headersSent) res.status(413).json({ error: 'Ảnh chữ ký vượt quá 5MB.' });
+        req.destroy();
+      }
+    });
+    req.pipe(out);
+    out.on('finish', () => {
+      if (aborted || res.headersSent) return;
+      const url = `/uploads/signatures/${storedName}`;
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run('sign_company_image', url);
+      res.json({ success: true, url });
+    });
+    out.on('error', err => {
+      fs.unlink(fullPath, () => {});
+      if (!res.headersSent) res.status(500).json({ error: 'Lỗi lưu ảnh chữ ký: ' + err.message });
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/settings/signature', (req, res) => {
+  try {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('sign_company_image', '');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ==========================================

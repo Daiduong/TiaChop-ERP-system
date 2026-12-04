@@ -250,6 +250,7 @@ function ensurePricingMatrixConfigs() {
     ['OFFSET', 'Offset - Cán màng mờ', 'OFF_LAM_MATTE_M2', 1800, 'm²'],
     ['OFFSET', 'Offset - Cán màng bóng', 'OFF_LAM_GLOSS_M2', 1500, 'm²'],
     ['OFFSET', 'Offset - Cán màng tối thiểu', 'OFF_LAM_MIN', 100000, 'đơn'],
+    ['OFFSET', 'Offset - Cán màng 2 mặt / 1.000 tờ A4 (tờ rơi)', 'OFF_LAM_A4_2S_1000', 240000, '1000 tờ A4'],
     ['OFFSET', 'Offset - Xén / tờ', 'OFF_CUT_PER_SHEET', 30, 'tờ'],
     ['OFFSET', 'Offset - Xén tối thiểu', 'OFF_CUT_MIN', 30000, 'đơn'],
     ['OFFSET', 'Offset - Khuôn bế', 'OFF_DIE_MOLD', 350000, 'khuôn'],

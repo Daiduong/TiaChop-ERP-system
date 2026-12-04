@@ -56,8 +56,31 @@ function initTierSettings() {
     .run('tier_config_json', JSON.stringify(DEFAULT_TIERS));
   db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
     .run('tier_system_enabled', '1');
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('portal_standard_days_text', '5 - 6 ngày làm việc');
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('portal_standard_lead_days', '6');
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('portal_rush_days_text', 'Trong ngày / 24h');
+  db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)')
+    .run('portal_rush_lead_days', '1');
 }
 initTierSettings();
+
+function getPortalDeliveryConfig() {
+  const get = (k, def) => {
+    try {
+      const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
+      return (r && r.value !== undefined && r.value !== null && String(r.value).trim() !== '') ? r.value : def;
+    } catch { return def; }
+  };
+  return {
+    standard_text: String(get('portal_standard_days_text', '5 - 6 ngày làm việc')),
+    standard_days: Math.max(1, parseInt(get('portal_standard_lead_days', '6')) || 6),
+    rush_text: String(get('portal_rush_days_text', 'Trong ngày / 24h')),
+    rush_days: Math.max(1, parseInt(get('portal_rush_lead_days', '1')) || 1)
+  };
+}
 
 function isTierSystemEnabled() {
   try {
@@ -167,6 +190,7 @@ router.get('/tiers', requireRole('ADMIN'), (req, res) => {
   res.json({
     tiers: getTierConfig(),
     enabled: isTierSystemEnabled(),
+    portal_delivery: getPortalDeliveryConfig(),
     current_month: getCurrentVnMonth()
   });
 });
@@ -175,10 +199,19 @@ router.put('/tiers', requireRole('ADMIN'), (req, res) => {
   try {
     const incoming = req.body?.tiers;
     const enabledProvided = typeof req.body?.enabled === 'boolean';
+    const pd = req.body?.portal_delivery;
 
     if (enabledProvided) {
       db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
         .run('tier_system_enabled', req.body.enabled ? '1' : '0');
+    }
+
+    if (pd && typeof pd === 'object') {
+      const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+      if (pd.standard_text !== undefined) up.run('portal_standard_days_text', String(pd.standard_text).trim() || '5 - 6 ngày làm việc');
+      if (pd.standard_days !== undefined) up.run('portal_standard_lead_days', String(Math.max(1, parseInt(pd.standard_days) || 6)));
+      if (pd.rush_text !== undefined) up.run('portal_rush_days_text', String(pd.rush_text).trim() || 'Trong ngày / 24h');
+      if (pd.rush_days !== undefined) up.run('portal_rush_lead_days', String(Math.max(1, parseInt(pd.rush_days) || 1)));
     }
 
     let cleaned = getTierConfig();
@@ -206,7 +239,7 @@ router.put('/tiers', requireRole('ADMIN'), (req, res) => {
         .run('tier_config_json', JSON.stringify(cleaned));
     }
 
-    res.json({ success: true, tiers: cleaned, enabled: isTierSystemEnabled() });
+    res.json({ success: true, tiers: cleaned, enabled: isTierSystemEnabled(), portal_delivery: getPortalDeliveryConfig() });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -217,6 +250,7 @@ module.exports = {
   DEFAULT_TIERS,
   getTierConfig,
   isTierSystemEnabled,
+  getPortalDeliveryConfig,
   getMonthlyRevenueMap,
   getCustomerMonthlyRevenue,
   computeCustomerTier

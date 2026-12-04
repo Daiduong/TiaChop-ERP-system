@@ -528,7 +528,7 @@ router.patch('/suppliers/jobs/:id/status', (req, res) => {
     // Nếu chuyển sang PRINTING (Gửi xưởng), tự động cập nhật đơn hàng sang IN_PRODUCTION nếu đơn đang ở trạng thái trước đó
     if (status === 'PRINTING') {
       const order = db.prepare('SELECT status FROM orders WHERE id = ?').get(item.order_id);
-      if (order && ['DRAFT', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
+      if (order && ['DRAFT', 'PENDING_REVIEW', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
         db.prepare("UPDATE orders SET status = 'IN_PRODUCTION', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(item.order_id);
       }
     }
@@ -582,7 +582,7 @@ router.post('/suppliers/jobs/batch-assign-and-send', (req, res) => {
       if (send_now) {
         for (const orderId of orderIds) {
           const order = checkOrderStmt.get(orderId);
-          if (order && ['DRAFT', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
+          if (order && ['DRAFT', 'PENDING_REVIEW', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
             updateOrderStmt.run(orderId);
           }
         }
@@ -640,7 +640,7 @@ router.post('/suppliers/jobs/batch-send', (req, res) => {
 
       for (const orderId of orderIds) {
         const order = checkOrderStmt.get(orderId);
-        if (order && ['DRAFT', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
+        if (order && ['DRAFT', 'PENDING_REVIEW', 'ORDER_CONFIRMED', 'QUOTE_SENT'].includes(order.status)) {
           updateOrderStmt.run(orderId);
         }
       }
