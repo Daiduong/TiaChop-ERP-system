@@ -600,11 +600,19 @@
                 <div class="form-group">
                   <label class="form-label">Vật liệu</label>
                   <select id="calc-lf-material" class="form-control">
-                    <option value="HIFLEX">Bạt Hiflex</option>
-                    <option value="PP">PP</option>
-                    <option value="DECAL">Decal</option>
-                    <option value="BACKLIT">Backlit film</option>
-                    <option value="CANVAS">Canvas</option>
+                    <option value="HIFLEX">Bạt Hiflex 3.2dzem</option>
+                    <option value="HIFLEX_GRAY">Bạt Hiflex Đế Xám</option>
+                    <option value="PP">PP trong nhà cán bóng/mờ</option>
+                    <option value="PP_OUTDOOR">PP ngoài trời cán bóng/mờ</option>
+                    <option value="DECAL">Decal trong / Decal sữa</option>
+                    <option value="DECAL_MILK_LAM">Decal trong cán sữa</option>
+                    <option value="DECAL_3M">Decal 3M in mực dầu</option>
+                    <option value="BACKLIT">Backlit film trong nhà (không keo)</option>
+                    <option value="BACKLIT_OUT">Backlit film ngoài trời (không keo)</option>
+                    <option value="BACKLIT_GLUE">Backlit film trong nhà cán keo mặt trước</option>
+                    <option value="BACKLIT_OUT_GLUE">Backlit film ngoài trời cán keo mặt trước</option>
+                    <option value="CANVAS">Canvas thường in mực dầu</option>
+                    <option value="SILK">Vải Silk</option>
                     <option value="POSTER">Poster giấy ảnh</option>
                   </select>
                 </div>
@@ -2064,7 +2072,8 @@
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="btn btn-secondary btn-sm" style="border-color:var(--primary-light); color:var(--primary-light);" onclick="Admin.printPriceBookPDF('selling')" title="Xuất Bảng Giá KTS 9 trang chuẩn mẫu PDF (In / Lưu PDF)">🖨️ Xuất Bảng Giá KTS (PDF)</button>
-                <button class="btn btn-secondary btn-sm" style="border-color:var(--accent-green); color:var(--accent-green);" onclick="Admin.printOffsetPriceBookPDF('selling')" title="Xuất Bảng Giá In Offset 4 trang chuẩn mẫu PDF (Namecard, Tờ rơi, Folder, Bao thư, Catalogue, Voucher, Tag, Lì xì)">🏭 Xuất Bảng Giá Offset (PDF)</button>
+                <button class="btn btn-secondary btn-sm" style="border-color:var(--accent-green); color:var(--accent-green);" onclick="Admin.printOffsetPriceBookPDF('selling')" title="Xuất Bảng Giá In Offset 4 trang chuẩn mẫu PDF">🏭 Xuất Bảng Giá Offset (PDF)</button>
+                <button class="btn btn-secondary btn-sm" style="border-color:var(--accent-amber); color:var(--accent-amber);" onclick="Admin.printLargeFormatPriceBookPDF('selling')" title="Xuất Bảng Giá In Quảng Cáo 2 trang chuẩn mẫu PDF (Hiflex, PP, Decal, Backlit, Canvas, Standee)">🪧 Xuất Bảng Giá QC (PDF)</button>
                 <button class="btn btn-secondary btn-sm" onclick="Admin.exportPriceListExcel()" title="Xuất bảng giá đang chọn ra Excel">📥 Xuất Excel</button>
                 <button class="btn btn-secondary btn-sm" onclick="Admin.triggerImportPriceListExcel()" title="Nhập đơn giá từ file Excel (.xlsx)">📤 Nhập Excel</button>
                 <input type="file" id="admin-pl-import-file" accept=".xlsx" style="display:none;" onchange="Admin.handleImportPriceListExcel(this)">
@@ -2094,6 +2103,7 @@
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="filter-btn active" id="btn-pv-kts" onclick="Admin.switchPriceView('kts')">📊 Bảng Giá KTS (9 Mục)</button>
                 <button class="filter-btn" id="btn-pv-offset" onclick="Admin.switchPriceView('offset')">🏭 Bảng Giá In Offset (12 Mục)</button>
+                <button class="filter-btn" id="btn-pv-lf" onclick="Admin.switchPriceView('lf')">🪧 Bảng Giá In Quảng Cáo</button>
                 <button class="filter-btn" id="btn-pv-margins" onclick="Admin.switchPriceView('margins')" style="color:var(--accent-green); font-weight:700;">📈 Mức Lời Từng Hạng Mục</button>
                 <button class="filter-btn" id="btn-pv-items" onclick="Admin.switchPriceView('items')">⚙️ Chi Tiết Đơn Giá Vật Tư</button>
               </div>
@@ -2118,6 +2128,13 @@
             <div id="admin-prices-offset-view" style="display:none;">
               <div id="admin-offset-sections" style="display:flex; flex-direction:column; gap:14px;">
                 <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải bảng giá In Offset...</div>
+              </div>
+            </div>
+
+            <!-- VIEW 1D: BẢNG GIÁ IN QUẢNG CÁO KHỔ LỚN -->
+            <div id="admin-prices-lf-view" style="display:none;">
+              <div id="admin-lf-sections" style="display:flex; flex-direction:column; gap:14px;">
+                <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải bảng giá In Quảng Cáo...</div>
               </div>
             </div>
 

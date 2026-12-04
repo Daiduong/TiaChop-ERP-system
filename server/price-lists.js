@@ -1594,6 +1594,376 @@ router.get('/price-lists/:id/print-offset', requireRole('ADMIN'), (req, res) => 
   }
 });
 
+// ==========================================================
+// BẢNG GIÁ IN QUẢNG CÁO KHỔ LỚN (4 MỤC — JSON + XUẤT PDF 2 TRANG A4)
+// ==========================================================
+function buildLargeFormatCatalogPayload(priceListId, queryMode, queryMargin) {
+  const pricing = require('./pricing');
+  const { pl, mode, marginPct } = getEffectiveMarginAndFactor(priceListId, queryMode, queryMargin);
+  const hasQueryMargin = queryMargin !== undefined && queryMargin !== '' && !Number.isNaN(Number(queryMargin));
+  const { map: marginMap } = getMarginMapForPriceList(pl ? pl.id : 'DEFAULT', marginPct);
+  const effectiveMargin = hasQueryMargin ? marginPct : (marginMap.LARGE_FORMAT ?? marginPct);
+  const div = mode === 'cost' ? 1 : Math.max(0.15, 1 - effectiveMargin / 100);
+
+  // Đọc đơn giá vật tư từ bảng giá đang chọn (mặc định + ghi đè theo bảng giá riêng)
+  const cfgMap = {};
+  db.prepare('SELECT code, base_cost FROM print_configs').all().forEach(r => { cfgMap[r.code] = Number(r.base_cost); });
+  if (pl) {
+    db.prepare('SELECT config_code, base_cost FROM price_list_items WHERE price_list_id = ?')
+      .all(pl.id)
+      .forEach(r => { cfgMap[r.config_code] = Number(r.base_cost); });
+  }
+  const P = (code, fb) => (cfgMap[code] !== undefined && cfgMap[code] !== null ? cfgMap[code] : fb);
+  // Giá mua trọn gói từ xưởng quảng cáo không cộng trùng 10% Overhead
+  const sellFn = (cost, step = 1000) => {
+    if (mode === 'cost') return Math.round(Number(cost) || 0);
+    return Math.ceil((Number(cost) / div) / step) * step;
+  };
+
+  const lamM2Cost = P('LF_LAMINATE_M2', 10000);
+  const mountM2Cost = P('LF_MOUNT_M2', 120000);
+  const hiflexFinCost = P('LF_HIFLEX_FIN_M2', 5000);
+
+  // 24 dòng chuẩn bảng giá xưởng in quảng cáo
+  const workshop_rows = pricing.LF_WORKSHOP_TABLE.map(r => ({
+    stt: r.stt,
+    name: r.name,
+    group: r.group,
+    cost: r.cost,
+    price: sellFn(r.cost, 1000),
+    note: r.note || '',
+    extraNote: r.stt === 1
+      ? `Có gia công: đóng khoen, dán biên, dán xỏ cây cộng thêm ${sellFn(hiflexFinCost, 1000).toLocaleString('vi-VN')}đ/m²`
+      : ''
+  }));
+
+  const finishings = [
+    { code: 'LF_HIFLEX_FIN_M2', name: 'Gia công Bạt Hiflex (đóng khoen, dán biên, dán xỏ cây)', unit: 'm²', price: sellFn(hiflexFinCost, 1000), note: 'Áp dụng cho Bạt Hiflex 3.2dzem & Hiflex Đế Xám' },
+    { code: 'LF_LAMINATE_M2', name: 'Cán màng bảo vệ (bóng / mờ) cho Decal', unit: 'm²', price: sellFn(lamM2Cost, 1000), note: 'PP đã bao gồm cán màng bóng/mờ trong đơn giá' },
+    { code: 'LF_MOUNT_M2', name: 'Bồi Format / Fomex (3mm – 5mm)', unit: 'm²', price: sellFn(mountM2Cost, 1000), note: 'Làm bảng chỉ dẫn, bảng menu, standee mô hình' },
+    { code: 'LF_CUT_PER_M', name: 'Cắt bế theo viền / hình dáng', unit: 'm dài', price: sellFn(P('LF_CUT_PER_M', 3000), 500), note: 'Tối thiểu 30.000đ/đơn (giá vốn)' },
+    { code: 'LF_STANDEE_FRAME', name: 'Chân Standee (chữ X / cuốn nhôm)', unit: 'bộ', price: sellFn(P('LF_STANDEE_FRAME', 120000), 1000), note: 'Kích thước chuẩn 0.6×1.6m hoặc 0.8×1.8m' },
+    { code: 'LF_FRAME_PER_M', name: 'Gia công khung sắt / khung nhôm', unit: 'm dài', price: sellFn(P('LF_FRAME_PER_M', 80000), 1000), note: 'Căng bạt bảng hiệu, backdrop sự kiện' },
+    { code: 'LF_LIGHTBOX_M2', name: 'Thi công hộp đèn hoàn thiện', unit: 'm²', price: sellFn(P('LF_LIGHTBOX_M2', 1200000), 5000), note: 'Khung nhôm + đèn LED + mặt Backlit/Hiflex' },
+    { code: 'LF_INSTALL_M2', name: 'Vận chuyển & thi công lắp đặt', unit: 'm²', price: sellFn(P('LF_INSTALL_M2', 50000), 1000), note: `Tối thiểu ${sellFn(P('LF_INSTALL_MIN', 300000), 5000).toLocaleString('vi-VN')}đ/lượt` }
+  ];
+
+  // Bảng giá tham khảo trọn gói các ấn phẩm Quảng cáo phổ biến (tính động bằng đúng công thức hệ thống)
+  const sampleSpecs = [
+    { name: 'Băng rôn Bạt Hiflex 3.2dzem (0.8 × 5 m)', desc: 'Dán biên + Đóng khoen (+gia công Hiflex)', unit: 'tấm', input: { material: 'HIFLEX', width: 5000, height: 800, finishing: ['HEM', 'EYELET'] }, qtys: [1, 5, 10] },
+    { name: 'Bạt Hiflex Đế Xám Pano (3 × 6 m)', desc: 'Chống xuyên sáng • Dán biên + Đóng khoen', unit: 'tấm', input: { material: 'HIFLEX_GRAY', width: 6000, height: 3000, finishing: ['HEM', 'EYELET'] }, qtys: [1, 2, 5] },
+    { name: 'Standee PP Trong Nhà Trọn Bộ (0.6 × 1.6 m)', desc: 'PP cán bóng/mờ + Chân Standee', unit: 'bộ', input: { material: 'PP', width: 600, height: 1600, finishing: ['STANDEE'] }, qtys: [1, 5, 10] },
+    { name: 'Standee PP Ngoài Trời Trọn Bộ (0.8 × 1.8 m)', desc: 'PP ngoài trời cán màng + Chân Standee', unit: 'bộ', input: { material: 'PP_OUTDOOR', width: 800, height: 1800, finishing: ['STANDEE'] }, qtys: [1, 5, 10] },
+    { name: 'Decal Sữa / Trong Dán Kính (1.2 × 2 m)', desc: 'In Decal + Cán bóng/mờ bảo vệ', unit: 'tấm', input: { material: 'DECAL', width: 1200, height: 2000, finishing: ['LAMINATE'] }, qtys: [1, 3, 5] },
+    { name: 'Tranh Canvas Mực Dầu Khung Gỗ (0.4 × 0.6 m)', desc: 'Canvas in mực dầu + Căng khung', unit: 'tấm', input: { material: 'CANVAS', width: 400, height: 600, finishing: ['FRAME'] }, qtys: [1, 3, 5] },
+    { name: 'Hộp Đèn Backlit Ngoài Trời (0.6 × 0.9 m)', desc: 'Backlit ngoài trời + Hộp đèn hoàn thiện', unit: 'hộp', input: { material: 'BACKLIT_OUT', width: 600, height: 900, finishing: ['LIGHTBOX'] }, qtys: [1, 2, 5] }
+  ];
+
+  const samples = sampleSpecs.map(sp => {
+    const prices = sp.qtys.map(q => {
+      const calc = pricing.calculatePrice(db, {
+        group: 'LARGE_FORMAT',
+        price_list_id: pl ? pl.id : 'DEFAULT',
+        marginPercent: effectiveMargin,
+        quantity: q,
+        unit: sp.unit,
+        ...sp.input
+      });
+      const val = mode === 'cost' ? Math.round(calc.totalCost) : Math.round(calc.suggestedSellingPrice);
+      return { qty: q, total: val, unit_price: Math.round(val / q) };
+    });
+    return { name: sp.name, desc: sp.desc, unit: sp.unit, prices };
+  });
+
+  return {
+    price_list: pl ? { id: pl.id, code: pl.code, name: pl.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng Giá Mặc Định' },
+    mode,
+    margin_pct: effectiveMargin,
+    min_m2_per_pcs: P('LF_MIN_M2_PER_PCS', 0.5),
+    min_order_price: sellFn(P('LF_MIN_ORDER', 100000), 1000),
+    hiflex_fin_m2_price: sellFn(hiflexFinCost, 1000),
+    workshop_rows,
+    finishings,
+    samples
+  };
+}
+
+router.get('/price-lists/:id/large-format-catalog', requireRole('ADMIN'), (req, res) => {
+  try {
+    res.json(buildLargeFormatCatalogPayload(req.params.id, req.query.mode, req.query.margin));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Xuất Bảng Giá In Quảng Cáo 2 trang A4 chuẩn mẫu PDF (In / Lưu PDF)
+router.get('/price-lists/:id/print-large-format', requireRole('ADMIN'), (req, res) => {
+  try {
+    const { getPortalDeliveryConfig } = require('./tiers');
+    const S = getCompanySettings();
+    const payload = buildLargeFormatCatalogPayload(req.params.id, req.query.mode, req.query.margin);
+    const { mode, margin_pct: marginPct, workshop_rows, finishings, samples, min_m2_per_pcs, min_order_price, hiflex_fin_m2_price } = payload;
+    const pl = payload.price_list;
+    const pdCfg = getPortalDeliveryConfig();
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fmt = n => (n === null || n === undefined) ? '—' : Math.round(n).toLocaleString('vi-VN');
+
+    const companyName = S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const companySlogan = S.company_slogan || 'Dịch Vụ & Thương Mại In Ấn Chuyên Nghiệp';
+    const companyAddr = S.company_address || 'TP. Hồ Chí Minh';
+    const companyHotline = S.company_hotline || '0917 667 937';
+    const companyEmail = S.company_email || 'in@tiachop.com';
+    const year = new Date().getFullYear();
+    const plBadge = pl.id !== 'DEFAULT' ? `${pl.name} (${pl.code})` : (mode === 'cost' ? 'GIÁ VỐN NỘI BỘ' : 'BẢNG GIÁ IN QUẢNG CÁO');
+
+    const pageHeader = (sectionTitle, sectionSub) => `
+      <div class="pg-top">
+        <div class="brand-box">
+          <div class="brand-logo">⚡</div>
+          <div>
+            <div class="brand-name">${esc(companyName)}</div>
+            <div class="brand-sub">${esc(companySlogan)}</div>
+          </div>
+        </div>
+        <div class="year-badge">
+          <div class="yb-title">BẢNG GIÁ QUẢNG CÁO ${year}</div>
+          <div class="yb-pill">${esc(plBadge)}</div>
+        </div>
+      </div>
+      <div class="hero-bar">
+        <div class="hero-title">${esc(sectionTitle)}</div>
+        <div class="hero-sub">${esc(sectionSub)}</div>
+      </div>
+    `;
+
+    const pageFooter = (pageNo, totalPages = 2) => `
+      <div class="pg-footer">
+        <div>
+          <div style="font-weight:700; font-size:9.5pt;">${esc(companyName)}</div>
+          <div style="font-size:8pt; opacity:0.9; margin-top:1px;">${esc(companyAddr)} • Hotline: ${esc(companyHotline)} • Email: ${esc(companyEmail)}</div>
+        </div>
+        <div class="pg-num">Trang ${pageNo}/${totalPages}</div>
+      </div>
+    `;
+
+    const wsRows = workshop_rows.map((r, i) => {
+      const bg = [1, 2, 5, 6, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 23, 24].includes(r.stt) ? '#fff7ed' : '#eff6ff';
+      return `
+        <tr style="background:${bg};">
+          <td class="tc">${r.stt}</td>
+          <td class="fw">${esc(r.name)}</td>
+          <td class="tr fw hl">${fmt(r.price)} đ</td>
+          <td class="tc">${esc(r.note)}</td>
+          ${i === 0 ? `<td rowspan="4" class="tc" style="background:#fff; color:#b91c1c; font-weight:700; font-size:7.6pt; line-height:1.45;">Có gia công: đóng khoen, dán biên, dán xỏ cây cộng thêm ${fmt(hiflex_fin_m2_price)}đ/m²</td>` : (i >= 4 ? `<td style="background:#fff;"></td>` : '')}
+        </tr>`;
+    }).join('');
+
+    const finRows = finishings.map((f, i) => `
+      <tr>
+        <td class="tc">${i + 1}</td>
+        <td class="fw">${esc(f.name)}</td>
+        <td class="tc">${esc(f.unit)}</td>
+        <td class="tr fw hl">${fmt(f.price)} đ</td>
+        <td class="muted">${esc(f.note)}</td>
+      </tr>
+    `).join('');
+
+    const sampleRows = samples.map((sp, i) => `
+      <tr>
+        <td class="tc">${i + 1}</td>
+        <td>
+          <div class="fw">${esc(sp.name)}</div>
+          <div style="font-size:7.4pt; color:#64748b;">${esc(sp.desc)}</div>
+        </td>
+        ${sp.prices.map(p => `
+          <td class="tr">
+            <div class="fw hl">${fmt(p.total)} đ</div>
+            <div style="font-size:7.1pt; color:#64748b;">SL ${p.qty} ${esc(sp.unit)} (${fmt(p.unit_price)}đ/${esc(sp.unit)})</div>
+          </td>
+        `).join('')}
+      </tr>
+    `).join('');
+
+    const page1 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('BẢNG GIÁ IN QUẢNG CÁO KHỔ LỚN', 'Bạt Hiflex 3.2dzem / Đế Xám • Decal Sữa / Trong / 3M • PP Trong Nhà / Ngoài Trời • Backlit Film • Canvas • Vải Silk')}
+          <div class="tbl-block">
+            <div class="tbl-head-bar"><span class="tbl-title">1. Bảng Đơn Giá In Vật Liệu Quảng Cáo (VNĐ / m²)</span></div>
+            <div class="tbl-sub">Đơn giá tính theo m² thành phẩm • Diện tích tối thiểu ${min_m2_per_pcs} m²/tấm • Chiết khấu tự động theo bậc diện tích 100m² &amp; 200m²</div>
+            <table class="ws-tbl">
+              <thead>
+                <tr>
+                  <th style="width:30px;">STT</th>
+                  <th>Vật Liệu In</th>
+                  <th class="tr" style="width:92px;">Đơn Giá (/m²)</th>
+                  <th style="width:130px;">Phân Loại / Bậc SL</th>
+                  <th style="width:140px;">Ghi Chú Gia Công</th>
+                </tr>
+              </thead>
+              <tbody>${wsRows}</tbody>
+            </table>
+          </div>
+        </div>
+        ${pageFooter(1, 2)}
+      </div>
+    `;
+
+    const page2 = `
+      <div class="a4-page">
+        <div class="pg-body">
+          ${pageHeader('GIA CÔNG SAU IN &amp; GIÁ TRỌN GÓI ẤN PHẨM QUẢNG CÁO', 'Gia công hoàn thiện trọn gói tại xưởng — giao hàng nhanh khu vực TP.HCM')}
+          <div class="tbl-block">
+            <div class="tbl-head-bar"><span class="tbl-title">2. Bảng Giá Gia Công Sau In, Khung &amp; Thi Công Lắp Đặt</span></div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:30px;">STT</th>
+                  <th>Hạng Mục Gia Công / Phụ Kiện</th>
+                  <th style="width:62px;">ĐVT</th>
+                  <th class="tr" style="width:92px;">Đơn Giá</th>
+                  <th>Ghi Chú Kỹ Thuật</th>
+                </tr>
+              </thead>
+              <tbody>${finRows}</tbody>
+            </table>
+          </div>
+
+          <div class="tbl-block" style="margin-top:10px;">
+            <div class="tbl-head-bar"><span class="tbl-title">3. Bảng Giá Trọn Gói Một Số Quy Cách Thường Đặt</span></div>
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:30px;">STT</th>
+                  <th>Sản Phẩm &amp; Quy Cách Hoàn Thiện</th>
+                  <th class="tr" style="width:112px;">Mức SL 1</th>
+                  <th class="tr" style="width:112px;">Mức SL 2</th>
+                  <th class="tr" style="width:112px;">Mức SL 3</th>
+                </tr>
+              </thead>
+              <tbody>${sampleRows}</tbody>
+            </table>
+          </div>
+
+          <div class="info-box" style="margin-top:10px;">
+            <div class="ib-title">📋 4. QUY ĐỊNH CHUNG &amp; LƯU Ý ĐẶT IN QUẢNG CÁO</div>
+            <div class="ib-grid">
+              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>chưa bao gồm 8% thuế GTGT (VAT)</strong> và phí thiết kế (nếu chưa có file in).</div>
+              <div>• <strong>Giá trị đơn tối thiểu:</strong> Diện tích tính tiền tối thiểu <strong>${min_m2_per_pcs} m² / tấm</strong>, đơn tối thiểu <strong>${fmt(min_order_price)} đ / đơn</strong>.</div>
+              <div>• <strong>Thời gian giao hàng:</strong> Đơn in quảng cáo thông thường giao <strong>${esc(pdCfg.rush_text)}</strong> đến 2 ngày làm việc (tùy khối lượng thi công).</div>
+              <div>• <strong>Liên hệ báo giá dự án / số lượng lớn:</strong> Hotline / Zalo <strong>${esc(companyHotline)}</strong> • Email: <strong>${esc(companyEmail)}</strong>.</div>
+            </div>
+          </div>
+        </div>
+        ${pageFooter(2, 2)}
+      </div>
+    `;
+
+    const plIdEnc = encodeURIComponent(req.params.id);
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Bảng Giá In Quảng Cáo ${year} — ${esc(companyName)}</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; background: #cbd5e1; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 999; background: #0f172a; color: #fff;
+    padding: 10px 18px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.3); font-size: 13px;
+  }
+  .toolbar-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tbtn { border: none; border-radius: 6px; padding: 7px 14px; font-weight: 700; cursor: pointer; font-size: 12.5px; }
+  .tbtn-primary { background: #0284c7; color: #fff; }
+  .tbtn-secondary { background: #334155; color: #e2e8f0; }
+  .tbtn-active { background: #16a34a; color: #fff; }
+  .tinput { background: #1e293b; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; width: 68px; text-align: center; font-weight: 700; }
+
+  .a4-page {
+    width: 210mm; min-height: 296mm; margin: 14px auto; background: #fff;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.22); display: flex; flex-direction: column; justify-content: space-between;
+    page-break-after: always; break-after: page; overflow: hidden;
+  }
+  .a4-page:last-of-type { page-break-after: auto; break-after: auto; }
+  .pg-body { padding: 8mm 10mm 5mm; flex: 1; }
+  .pg-top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0b4f8a; padding-bottom: 6px; margin-bottom: 8px; }
+  .brand-box { display: flex; align-items: center; gap: 8px; }
+  .brand-logo { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, #0b4f8a, #0284c7); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 900; }
+  .brand-name { font-size: 11.5pt; font-weight: 900; color: #0b4f8a; }
+  .brand-sub { font-size: 7.5pt; color: #475569; }
+  .year-badge { text-align: right; }
+  .yb-title { font-size: 11pt; font-weight: 900; color: #0b4f8a; }
+  .yb-pill { display: inline-block; background: #0284c7; color: #fff; font-size: 7.2pt; font-weight: 700; padding: 2px 9px; border-radius: 999px; margin-top: 2px; }
+
+  .hero-bar { background: linear-gradient(90deg, #0b4f8a, #0284c7); color: #fff; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+  .hero-title { font-size: 12.5pt; font-weight: 900; }
+  .hero-sub { font-size: 7.8pt; opacity: 0.92; margin-top: 2px; }
+
+  .tbl-block { margin-bottom: 10px; }
+  .tbl-head-bar { background: #e0f2fe; border-left: 4px solid #0284c7; padding: 5px 9px; border-radius: 0 5px 5px 0; }
+  .tbl-title { font-size: 9.8pt; font-weight: 800; color: #0c4a6e; }
+  .tbl-sub { font-size: 7.6pt; color: #475569; margin: 4px 0 5px 2px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 8.3pt; }
+  th { background: #0b4f8a; color: #fff; font-weight: 700; padding: 5.5px 6px; border: 1px solid #083b68; font-size: 8pt; }
+  td { padding: 5px 6px; border: 1px solid #cbd5e1; color: #0f172a; vertical-align: middle; }
+  tbody tr:nth-child(even) { background: #f8fafc; }
+  .tc { text-align: center; }
+  .tr { text-align: right; }
+  .fw { font-weight: 700; }
+  .hl { color: #0b4f8a; }
+  .muted { color: #64748b; }
+
+  .info-box { background: #f0f9ff; border: 1px solid #7dd3fc; border-radius: 8px; padding: 10px 12px; }
+  .ib-title { font-size: 9pt; font-weight: 800; color: #0b4f8a; margin-bottom: 6px; }
+  .ib-grid { font-size: 8pt; line-height: 1.6; color: #1e293b; display: grid; gap: 3px; }
+
+  .pg-footer { background: #0b4f8a; color: #fff; padding: 7px 10mm; display: flex; justify-content: space-between; align-items: center; }
+  .pg-num { font-weight: 700; font-size: 9pt; border-left: 1.5px solid rgba(255,255,255,0.5); padding-left: 10px; }
+
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none !important; }
+    .a4-page { margin: 0; box-shadow: none; width: 100%; min-height: 295mm; }
+    @page { size: A4 portrait; margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <strong>🪧 Bảng Giá In Quảng Cáo ${year} (${esc(pl.name)})</strong>
+      <button class="tbtn ${mode === 'selling' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadLfBook('selling')">💰 Giá Bán Cho Khách</button>
+      <button class="tbtn ${mode === 'cost' ? 'tbtn-active' : 'tbtn-secondary'}" onclick="reloadLfBook('cost')">🏭 Giá Vốn Nội Bộ</button>
+      ${mode === 'selling' ? `
+        <span>Margin (%):</span>
+        <input type="number" id="tb-margin" class="tinput" value="${marginPct}" min="0" max="85" step="1">
+        <button class="tbtn tbtn-secondary" onclick="reloadLfBook('selling')">Áp dụng</button>
+      ` : ''}
+    </div>
+    <div class="toolbar-group">
+      <button class="tbtn tbtn-primary" onclick="window.print()">🖨️ In / Lưu File PDF (2 Trang)</button>
+    </div>
+  </div>
+  ${page1}
+  ${page2}
+  <script>
+    function reloadLfBook(m) {
+      const mg = document.getElementById('tb-margin') ? document.getElementById('tb-margin').value : '${marginPct}';
+      window.location.href = '/api/admin/price-lists/${plIdEnc}/print-large-format?mode=' + m + '&margin=' + encodeURIComponent(mg);
+    }
+  </script>
+</body>
+</html>`;
+
+    res.type('html').send(html);
+  } catch (err) {
+    res.status(500).send('Lỗi xuất bảng giá Quảng cáo PDF: ' + err.message);
+  }
+});
+
 module.exports = {
   router,
   CATEGORY_ORDER,

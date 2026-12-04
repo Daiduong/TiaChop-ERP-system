@@ -421,13 +421,49 @@ function calcOffsetTable(input, P) {
   };
 }
 
+// ---------- BẢNG GIÁ IN QUẢNG CÁO GỐC (24 dòng chuẩn bảng giá xưởng) ----------
+const LF_WORKSHOP_TABLE = [
+  { stt: 1,  name: 'Bạt hiflex 3.2dzem',                          cost: 40000,  note: 'File khách gửi',             extraNote: 'Có gia công: đóng khoen, dán biên, dán xỏ cây cộng thêm 5.000đ/m²', group: 'HIFLEX' },
+  { stt: 2,  name: 'Bạt Hiflex Đế Xám',                           cost: 50000,  note: 'File khách gửi',             group: 'HIFLEX' },
+  { stt: 3,  name: 'Bạt hiflex 3.2dzem',                          cost: 50000,  note: 'File thiết kế đơn giản',     group: 'HIFLEX' },
+  { stt: 4,  name: 'Bạt Hiflex Đế Xám',                           cost: 60000,  note: 'File thiết kế đơn giản',     group: 'HIFLEX' },
+  { stt: 5,  name: 'Decal trong/Decal sữa không cán',             cost: 65000,  note: 'Áp dụng dưới 100m²',         group: 'DECAL' },
+  { stt: 6,  name: 'Decal trong/Decal sữa cán bóng/mờ',           cost: 75000,  note: 'Áp dụng dưới 100m²',         group: 'DECAL' },
+  { stt: 7,  name: 'Decal trong/Decal sữa không cán',             cost: 60000,  note: 'Áp dụng từ 100 -> 200m²',    group: 'DECAL' },
+  { stt: 8,  name: 'Decal trong/Decal sữa cán bóng/mờ',           cost: 70000,  note: 'Áp dụng từ 100 -> 200m²',    group: 'DECAL' },
+  { stt: 9,  name: 'Decal trong/Decal sữa không cán',             cost: 55000,  note: 'Áp dụng trên 200m²',         group: 'DECAL' },
+  { stt: 10, name: 'Decal trong/Decal sữa cán bóng/mờ',           cost: 65000,  note: 'Áp dụng trên 200m²',         group: 'DECAL' },
+  { stt: 11, name: 'Decal 3M in mực dầu',                         cost: 200000, note: '',                           group: 'DECAL' },
+  { stt: 12, name: 'Decal trong cán sữa',                         cost: 100000, note: '',                           group: 'DECAL' },
+  { stt: 13, name: 'PP trong nhà cán màng (Bóng/Mờ)',             cost: 60000,  note: 'Áp dụng dưới 100m²',         group: 'PP' },
+  { stt: 14, name: 'PP ngoài trời cán màng (Bóng/Mờ)',            cost: 85000,  note: 'Áp dụng dưới 100m²',         group: 'PP' },
+  { stt: 15, name: 'PP trong nhà cán màng (Bóng/Mờ)',             cost: 55000,  note: 'Áp dụng từ 100 -> 200m²',    group: 'PP' },
+  { stt: 16, name: 'PP ngoài trời cán màng (Bóng/Mờ)',            cost: 80000,  note: 'Áp dụng từ 100 -> 200m²',    group: 'PP' },
+  { stt: 17, name: 'PP trong nhà cán màng (Bóng/Mờ)',             cost: 50000,  note: 'Áp dụng trên 200m²',         group: 'PP' },
+  { stt: 18, name: 'PP ngoài trời cán màng (Bóng/Mờ)',            cost: 75000,  note: 'Áp dụng trên 200m²',         group: 'PP' },
+  { stt: 19, name: 'Backlit film trong nhà (không keo)',          cost: 90000,  note: '',                           group: 'BACKLIT' },
+  { stt: 20, name: 'Backlit film ngoài trời (không keo)',         cost: 110000, note: '',                           group: 'BACKLIT' },
+  { stt: 21, name: 'Backlit film trong nhà cán keo mặt trước',    cost: 120000, note: '',                           group: 'BACKLIT' },
+  { stt: 22, name: 'Backlit film ngoài trời cán keo mặt trước',   cost: 140000, note: '',                           group: 'BACKLIT' },
+  { stt: 23, name: 'Canvas thường in mực dầu',                    cost: 150000, note: '',                           group: 'CANVAS' },
+  { stt: 24, name: 'Vải Silk',                                    cost: 150000, note: '',                           group: 'SILK' }
+];
+
 const LF_MATERIALS = {
-  HIFLEX: { name: 'Bạt Hiflex', code: 'LF_HIFLEX', cost: 28000, rolls: [1600, 2200, 3200] },
-  PP: { name: 'PP (in dầu/ in nước)', code: 'LF_PP', cost: 45000, rolls: [914, 1070, 1270, 1520] },
-  DECAL: { name: 'Decal sữa / trong', code: 'LF_DECAL', cost: 55000, rolls: [1070, 1270, 1520] },
-  BACKLIT: { name: 'Backlit film (hộp đèn)', code: 'LF_BACKLIT', cost: 95000, rolls: [914, 1070, 1270] },
-  CANVAS: { name: 'Canvas', code: 'LF_CANVAS', cost: 120000, rolls: [914, 1070, 1270] },
-  POSTER: { name: 'Poster giấy ảnh', code: 'LF_POSTER', cost: 40000, rolls: [610, 914, 1070] }
+  HIFLEX:            { name: 'Bạt Hiflex 3.2dzem',                         code: 'LF_HIFLEX',          cost: 40000,  rolls: [1600, 2200, 3200], isHiflex: true },
+  HIFLEX_GRAY:       { name: 'Bạt Hiflex Đế Xám',                          code: 'LF_HIFLEX_GRAY',     cost: 50000,  rolls: [1600, 2200, 3200], isHiflex: true },
+  PP:                { name: 'PP trong nhà cán bóng/mờ',                   code: 'LF_PP',              cost: 60000,  rolls: [914, 1070, 1270, 1520], includesLamination: true, tiers: [[100, 60000], [200, 55000], [Infinity, 50000]] },
+  PP_OUTDOOR:        { name: 'PP ngoài trời cán bóng/mờ',                  code: 'LF_PP_OUTDOOR',      cost: 85000,  rolls: [914, 1070, 1270, 1520], includesLamination: true, tiers: [[100, 85000], [200, 80000], [Infinity, 75000]] },
+  DECAL:             { name: 'Decal trong / Decal sữa',                    code: 'LF_DECAL',           cost: 65000,  rolls: [1070, 1270, 1520], tiers: [[100, 65000], [200, 60000], [Infinity, 55000]] },
+  DECAL_MILK_LAM:    { name: 'Decal trong cán sữa',                        code: 'LF_DECAL_MILK_LAM',  cost: 100000, rolls: [1070, 1270, 1520], includesLamination: true },
+  DECAL_3M:          { name: 'Decal 3M in mực dầu',                        code: 'LF_DECAL_3M',        cost: 200000, rolls: [1070, 1270, 1520] },
+  BACKLIT:           { name: 'Backlit film trong nhà (không keo)',         code: 'LF_BACKLIT',         cost: 90000,  rolls: [914, 1070, 1270] },
+  BACKLIT_OUT:       { name: 'Backlit film ngoài trời (không keo)',        code: 'LF_BACKLIT_OUT',     cost: 110000, rolls: [914, 1070, 1270] },
+  BACKLIT_GLUE:      { name: 'Backlit film trong nhà cán keo mặt trước',   code: 'LF_BACKLIT_GLUE',    cost: 120000, rolls: [914, 1070, 1270] },
+  BACKLIT_OUT_GLUE:  { name: 'Backlit film ngoài trời cán keo mặt trước',  code: 'LF_BACKLIT_OUT_GLUE',cost: 140000, rolls: [914, 1070, 1270] },
+  CANVAS:            { name: 'Canvas thường in mực dầu',                   code: 'LF_CANVAS',          cost: 150000, rolls: [914, 1070, 1270] },
+  SILK:              { name: 'Vải Silk',                                   code: 'LF_SILK',            cost: 150000, rolls: [914, 1070, 1270] },
+  POSTER:            { name: 'Poster giấy ảnh',                            code: 'LF_POSTER',          cost: 60000,  rolls: [610, 914, 1070] }
 };
 
 function buildPriceLookup(db, priceListId = null) {
@@ -732,28 +768,48 @@ function calcLargeFormat(input, P) {
   const billM2 = billM2Per * qty;
   const wasteM2 = Math.max(0, best.usedM2 - itemM2 * qty);
 
+  // Đơn giá theo bậc m² của xưởng (<100m², 100->200m², >200m²) cho Decal & PP
+  let effectiveM2Cost = pricePerM2;
+  let tierNote = '';
+  if (Array.isArray(mat.tiers) && mat.tiers.length) {
+    const baseCfg = P(mat.code, mat.cost);
+    const delta = baseCfg - mat.cost; // giữ chênh lệch nếu Admin tự chỉnh giá bảng riêng
+    if (billM2 > 200) { effectiveM2Cost = mat.tiers[2][1] + delta; tierNote = ' (>200m²)'; }
+    else if (billM2 >= 100) { effectiveM2Cost = mat.tiers[1][1] + delta; tierNote = ' (100–200m²)'; }
+    else { effectiveM2Cost = mat.tiers[0][1] + delta; tierNote = ' (<100m²)'; }
+  }
+
   const lines = [];
-  // Chi phí vật liệu quảng cáo = diện tích tính tiền × đơn giá/m² (+ phần hao do khổ cuộn)
-  lines.push({ group: 'Vật tư', name: `${mat.name} + mực in (${billM2.toFixed(2)} m² × ${fmt(pricePerM2)})`, cost: round(billM2 * pricePerM2) });
-  const wasteCostRate = P('LF_WASTE_COST_RATE', 50) / 100; // tính 50% đơn giá cho phần hao (chỉ vật liệu, không mực)
-  if (wasteM2 > 0.01) lines.push({ group: 'Vật tư', name: `Hao hụt khổ cuộn (${wasteM2.toFixed(2)} m²)`, cost: round(wasteM2 * pricePerM2 * wasteCostRate) });
-  lines.push({ group: 'Thiết lập', name: 'Căn chỉnh file, khởi động máy', cost: P('LF_SETUP', 30000) });
+  lines.push({ group: 'Vật tư', name: `${mat.name}${tierNote} (${billM2.toFixed(2)} m² × ${fmt(effectiveM2Cost)})`, cost: round(billM2 * effectiveM2Cost) });
+  const wasteCostRate = P('LF_WASTE_COST_RATE', 0) / 100;
+  if (wasteCostRate > 0 && wasteM2 > 0.01) lines.push({ group: 'Vật tư', name: `Hao hụt khổ cuộn (${wasteM2.toFixed(2)} m²)`, cost: round(wasteM2 * effectiveM2Cost * wasteCostRate) });
+  const setupFee = P('LF_SETUP', 0);
+  if (setupFee > 0) lines.push({ group: 'Thiết lập', name: 'Căn chỉnh file, khởi động máy', cost: setupFee });
 
   const fin = Array.isArray(input.finishing) ? input.finishing : [];
-  if (fin.includes('LAMINATE')) lines.push({ group: 'Gia công', name: `Cán màng (${(itemM2 * qty).toFixed(2)} m²)`, cost: round(itemM2 * qty * P('LF_LAMINATE_M2', 20000)) });
+  // PP & Decal trong cán sữa đã bao gồm cán màng trong đơn giá xưởng -> không tính trùng
+  if (fin.includes('LAMINATE') && !mat.includesLamination) {
+    lines.push({ group: 'Gia công', name: `Cán màng bóng/mờ (${billM2.toFixed(2)} m² × ${fmt(P('LF_LAMINATE_M2', 10000))})`, cost: round(billM2 * P('LF_LAMINATE_M2', 10000)) });
+  }
   if (fin.includes('MOUNT_FOAM')) lines.push({ group: 'Gia công', name: `Bồi Format/Fomex (${(itemM2 * qty).toFixed(2)} m²)`, cost: round(itemM2 * qty * P('LF_MOUNT_M2', 120000)) });
   if (fin.includes('CONTOUR_CUT')) {
     const perim = 2 * (w + h) / 1000;
     lines.push({ group: 'Gia công', name: `Cắt bế theo viền (${(perim * qty).toFixed(1)} m)`, cost: Math.max(30000, round(perim * qty * P('LF_CUT_PER_M', 3000))) });
   }
-  if (fin.includes('EYELET')) {
-    const spacing = P('LF_EYELET_SPACING_MM', 500);
-    const perPcs = Math.max(4, 2 * (Math.ceil(w / spacing) + Math.ceil(h / spacing)));
-    lines.push({ group: 'Gia công', name: `Đóng khoen (${perPcs} khoen/tấm × ${qty})`, cost: round(perPcs * qty * P('LF_EYELET', 1500)) });
-  }
-  if (fin.includes('HEM')) {
-    const perim = 2 * (w + h) / 1000;
-    lines.push({ group: 'Gia công', name: `Dán/may biên (${(perim * qty).toFixed(1)} m)`, cost: round(perim * qty * P('LF_HEM_PER_M', 4000)) });
+  // Bạt Hiflex: có gia công đóng khoen, dán biên, dán xỏ cây cộng thêm 5.000đ/m² theo bảng giá xưởng
+  if (mat.isHiflex && (fin.includes('EYELET') || fin.includes('HEM'))) {
+    const hiflexFinM2 = P('LF_HIFLEX_FIN_M2', 5000);
+    lines.push({ group: 'Gia công', name: `Gia công Hiflex: đóng khoen / dán biên / xỏ cây (${billM2.toFixed(2)} m² × ${fmt(hiflexFinM2)})`, cost: round(billM2 * hiflexFinM2) });
+  } else {
+    if (fin.includes('EYELET')) {
+      const spacing = P('LF_EYELET_SPACING_MM', 500);
+      const perPcs = Math.max(4, 2 * (Math.ceil(w / spacing) + Math.ceil(h / spacing)));
+      lines.push({ group: 'Gia công', name: `Đóng khoen (${perPcs} khoen/tấm × ${qty})`, cost: round(perPcs * qty * P('LF_EYELET', 1500)) });
+    }
+    if (fin.includes('HEM')) {
+      const perim = 2 * (w + h) / 1000;
+      lines.push({ group: 'Gia công', name: `Dán/may biên (${(perim * qty).toFixed(1)} m)`, cost: round(perim * qty * P('LF_HEM_PER_M', 4000)) });
+    }
   }
   if (fin.includes('STANDEE')) lines.push({ group: 'Khung', name: `Chân standee (${qty} bộ)`, cost: qty * P('LF_STANDEE_FRAME', 120000) });
   if (fin.includes('FRAME')) {
@@ -763,16 +819,14 @@ function calcLargeFormat(input, P) {
   if (fin.includes('LIGHTBOX')) lines.push({ group: 'Khung', name: `Hộp đèn (${(itemM2 * qty).toFixed(2)} m²)`, cost: round(itemM2 * qty * P('LF_LIGHTBOX_M2', 1200000)) });
   if (fin.includes('INSTALL')) lines.push({ group: 'Lắp đặt', name: 'Vận chuyển & lắp đặt', cost: Math.max(P('LF_INSTALL_MIN', 300000), round(itemM2 * qty * P('LF_INSTALL_M2', 50000))) });
 
-  // Giảm theo tổng diện tích
-  const volumeDiscountPct = billM2 >= 100 ? 12 : billM2 >= 50 ? 8 : billM2 >= 20 ? 5 : 0;
-
   const layout = {
     type: 'roll', roll: best.roll, perRow: best.perRow, rowsNeeded: best.rowsNeeded,
     itemW: best.rotated ? ph : pw, itemH: best.rotated ? pw : ph, lengthMm: best.lengthMm, tiled
   };
   return {
     lines,
-    finalizeArgs: { minOrder: P('LF_MIN_ORDER', 100000), volumeDiscountPct },
+    // Bảng giá mua trọn gói xưởng quảng cáo không cộng trùng 10% Overhead
+    finalizeArgs: { minOrder: P('LF_MIN_ORDER', 100000), overheadPercent: 0, volumeDiscountPct: 0 },
     layout,
     metrics: [
       ['Kích thước thành phẩm', `${w} × ${h} mm (${itemM2.toFixed(3)} m²/tấm)`],
@@ -781,7 +835,7 @@ function calcLargeFormat(input, P) {
       ['Sơ đồ ghép', `${best.perRow} tấm/hàng × ${best.rowsNeeded} hàng${best.rotated ? ' (xoay 90°)' : ''}`],
       ['Chiều dài vật liệu', `${(best.lengthMm / 1000).toFixed(2)} m`],
       ['Vật liệu tiêu hao', `${best.usedM2.toFixed(2)} m² (hao ${wasteM2.toFixed(2)} m²)`],
-      ['Giảm theo tổng diện tích', volumeDiscountPct ? `${volumeDiscountPct}%` : 'Không']
+      ['Bậc diện tích xưởng', tierNote ? `Đã áp giá bậc${tierNote}` : 'Chuẩn bảng giá xưởng']
     ],
     impositionNote: `${mat.name} khổ cuộn ${best.roll}mm: ${best.perRow} tấm/hàng, dài ${(best.lengthMm / 1000).toFixed(2)}m, tính tiền ${billM2.toFixed(2)} m².`,
     specs: `${mat.name}, ${w}x${h}mm, ${billM2.toFixed(2)} m², khổ cuộn ${best.roll}mm`,
@@ -1059,5 +1113,5 @@ module.exports = {
   calculatePrice, fitOnSheet, sheetsNeeded, areaM2, inchToMm,
   DIG_TIER_LABELS, DIGITAL_SHEETS, DECAL_TIER_LABELS, DECAL_DEMI_BY_TIER, DECAL_TABLES,
   BOOK_PRINT_RATES, AVITECH_TABLES, DEMI_TIERS, GLUE_A4, GLUE_A5,
-  OFFSET_SHEETS, OFFSET_PRICE_TABLES, LF_MATERIALS, calcDocumentSpiral
+  OFFSET_SHEETS, OFFSET_PRICE_TABLES, LF_WORKSHOP_TABLE, LF_MATERIALS, calcDocumentSpiral
 };

@@ -346,29 +346,34 @@ window.Admin = {
     await this.loadActivePriceListItems();
     if (this.activePriceView === 'kts') await this.loadKtsCatalogView();
     if (this.activePriceView === 'offset') await this.loadOffsetCatalogView();
+    if (this.activePriceView === 'lf') await this.loadLargeFormatCatalogView();
     if (this.activePriceView === 'margins') await this.loadItemMarginsView();
   },
 
   activePriceView: 'kts',
 
   switchPriceView(view) {
-    this.activePriceView = ['kts', 'offset', 'margins', 'items'].includes(view) ? view : 'kts';
+    this.activePriceView = ['kts', 'offset', 'lf', 'margins', 'items'].includes(view) ? view : 'kts';
     document.getElementById('btn-pv-kts')?.classList.toggle('active', this.activePriceView === 'kts');
     document.getElementById('btn-pv-offset')?.classList.toggle('active', this.activePriceView === 'offset');
+    document.getElementById('btn-pv-lf')?.classList.toggle('active', this.activePriceView === 'lf');
     document.getElementById('btn-pv-margins')?.classList.toggle('active', this.activePriceView === 'margins');
     document.getElementById('btn-pv-items')?.classList.toggle('active', this.activePriceView === 'items');
     const ktsEl = document.getElementById('admin-prices-kts-view');
     const offEl = document.getElementById('admin-prices-offset-view');
+    const lfEl = document.getElementById('admin-prices-lf-view');
     const mrgEl = document.getElementById('admin-prices-margins-view');
     const itemsEl = document.getElementById('admin-prices-items-view');
     const modeBar = document.getElementById('admin-kts-mode-bar');
     if (ktsEl) ktsEl.style.display = this.activePriceView === 'kts' ? '' : 'none';
     if (offEl) offEl.style.display = this.activePriceView === 'offset' ? '' : 'none';
+    if (lfEl) lfEl.style.display = this.activePriceView === 'lf' ? '' : 'none';
     if (mrgEl) mrgEl.style.display = this.activePriceView === 'margins' ? '' : 'none';
     if (itemsEl) itemsEl.style.display = this.activePriceView === 'items' ? '' : 'none';
-    if (modeBar) modeBar.style.display = (this.activePriceView === 'kts' || this.activePriceView === 'offset') ? 'flex' : 'none';
+    if (modeBar) modeBar.style.display = ['kts', 'offset', 'lf'].includes(this.activePriceView) ? 'flex' : 'none';
     if (this.activePriceView === 'kts') this.loadKtsCatalogView();
     if (this.activePriceView === 'offset') this.loadOffsetCatalogView();
+    if (this.activePriceView === 'lf') this.loadLargeFormatCatalogView();
     if (this.activePriceView === 'margins') this.loadItemMarginsView();
   },
 
@@ -478,12 +483,14 @@ window.Admin = {
 
   reloadActiveCatalogView() {
     if (this.activePriceView === 'offset') this.loadOffsetCatalogView();
+    else if (this.activePriceView === 'lf') this.loadLargeFormatCatalogView();
     else this.loadKtsCatalogView();
   },
 
   printActiveCatalogPDF() {
     const mode = document.getElementById('admin-kts-mode')?.value || 'selling';
     if (this.activePriceView === 'offset') this.printOffsetPriceBookPDF(mode);
+    else if (this.activePriceView === 'lf') this.printLargeFormatPriceBookPDF(mode);
     else this.printPriceBookPDF(mode);
   },
 
@@ -495,6 +502,108 @@ window.Admin = {
   printOffsetPriceBookPDF(mode = 'selling') {
     const id = encodeURIComponent(this.activePriceListId || 'DEFAULT');
     window.open(`/api/admin/price-lists/${id}/print-offset?mode=${encodeURIComponent(mode)}`, '_blank');
+  },
+
+  printLargeFormatPriceBookPDF(mode = 'selling') {
+    const id = encodeURIComponent(this.activePriceListId || 'DEFAULT');
+    window.open(`/api/admin/price-lists/${id}/print-large-format?mode=${encodeURIComponent(mode)}`, '_blank');
+  },
+
+  async loadLargeFormatCatalogView() {
+    const container = document.getElementById('admin-lf-sections');
+    if (!container) return;
+    const mode = document.getElementById('admin-kts-mode')?.value || 'selling';
+    try {
+      const data = await this.api(`/price-lists/${encodeURIComponent(this.activePriceListId || 'DEFAULT')}/large-format-catalog?mode=${mode}`);
+      const fmt = n => (n === null || n === undefined) ? '—' : Math.round(n).toLocaleString('vi-VN') + ' đ';
+      const inlineMargin = data.mode === 'cost'
+        ? '<span class="badge badge-unpaid">🏭 Giá Vốn Nội Bộ</span>'
+        : `<span onclick="event.stopPropagation()" style="display:inline-flex; align-items:center; gap:5px; font-size:12px;">
+             <span style="color:var(--text-muted); font-weight:500;">Lời:</span>
+             <input type="number" id="lf-m-input" value="${data.margin_pct}" min="0" max="85" step="1"
+               class="form-control form-control-sm" style="width:58px; padding:2px 5px; text-align:center; font-weight:700;"
+               onkeydown="if(event.key==='Enter'){event.preventDefault(); Admin.saveSingleItemMargin('LARGE_FORMAT', 'lf-m-input');}">
+             <span style="color:var(--accent-green); font-weight:700;">%</span>
+             <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;"
+               onclick="Admin.saveSingleItemMargin('LARGE_FORMAT', 'lf-m-input')">💾</button>
+           </span>`;
+
+      container.innerHTML = `
+        <details open style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span>🪧 Mục 1: Bảng Đơn Giá In Vật Liệu Quảng Cáo (24 Dòng Chuẩn Xưởng — VNĐ/m²)</span>
+            ${inlineMargin}
+          </summary>
+          <div style="font-size:11.5px; color:var(--text-muted); margin:6px 0 10px;">
+            Diện tích tính tối thiểu: <strong>${data.min_m2_per_pcs} m²/tấm</strong> • Giá trị đơn tối thiểu: <strong>${fmt(data.min_order_price)}</strong> •
+            <span style="color:var(--accent-amber);">Gia công Bạt Hiflex (đóng khoen, dán biên, xỏ cây): <strong>+${fmt(data.hiflex_fin_m2_price)}/m²</strong></span>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:48px; text-align:center;">STT</th>
+                  <th>Vật Liệu In</th>
+                  <th style="text-align:right; width:140px;">Đơn Giá (VNĐ/m²)</th>
+                  <th>Phân Loại / Bậc Diện Tích</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(data.workshop_rows || []).map(r => `
+                  <tr>
+                    <td style="text-align:center; color:var(--text-muted);">${r.stt}</td>
+                    <td><strong>${this.esc(r.name)}</strong></td>
+                    <td style="text-align:right; color:var(--primary-light); font-weight:700;">${fmt(r.price)}</td>
+                    <td style="color:var(--text-muted); font-size:12px;">${this.esc(r.note)}${r.extraNote ? ` <span style="color:var(--accent-amber);">(${this.esc(r.extraNote)})</span>` : ''}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <details open style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span>✂️ Mục 2: Gia Công Sau In, Khung Standee &amp; Thi Công Lắp Đặt</span>
+            <span class="badge badge-draft">${(data.finishings || []).length} hạng mục</span>
+          </summary>
+          <div class="table-responsive" style="margin-top:10px;">
+            <table class="data-table">
+              <thead><tr><th>Hạng Mục Gia Công</th><th>ĐVT</th><th style="text-align:right;">Đơn Giá</th><th>Ghi Chú</th></tr></thead>
+              <tbody>
+                ${(data.finishings || []).map(f => `
+                  <tr>
+                    <td><strong>${this.esc(f.name)}</strong></td>
+                    <td>${this.esc(f.unit)}</td>
+                    <td style="text-align:right; color:var(--accent-green); font-weight:700;">${fmt(f.price)}</td>
+                    <td style="color:var(--text-muted); font-size:12px;">${this.esc(f.note)}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <details open style="background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:10px; padding:12px 14px;">
+          <summary style="cursor:pointer; font-weight:700; font-size:14px; color:var(--primary-light); display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span>🎯 Mục 3: Bảng Giá Trọn Gói Ấn Phẩm Quảng Cáo Phổ Biến</span>
+            <span class="badge badge-paid">Tự động theo công thức ERP</span>
+          </summary>
+          <div class="table-responsive" style="margin-top:10px;">
+            <table class="data-table">
+              <thead><tr><th>Sản Phẩm &amp; Quy Cách</th><th style="text-align:right;">Mức SL 1</th><th style="text-align:right;">Mức SL 2</th><th style="text-align:right;">Mức SL 3</th></tr></thead>
+              <tbody>
+                ${(data.samples || []).map(sp => `
+                  <tr>
+                    <td><strong>${this.esc(sp.name)}</strong><div style="font-size:11px; color:var(--text-muted);">${this.esc(sp.desc)}</div></td>
+                    ${sp.prices.map(p => `<td style="text-align:right;"><strong style="color:var(--primary-light);">${fmt(p.total)}</strong><div style="font-size:10.5px; color:var(--text-muted);">SL ${p.qty} ${this.esc(sp.unit)} (${fmt(p.unit_price)}/${this.esc(sp.unit)})</div></td>`).join('')}
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      `;
+    } catch (e) {
+      container.innerHTML = `<div style="color:var(--accent-rose); padding:16px;">❌ Lỗi tải bảng giá Quảng cáo: ${this.esc(e.message)}</div>`;
+    }
   },
 
   async loadOffsetCatalogView() {
