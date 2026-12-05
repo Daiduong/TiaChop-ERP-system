@@ -21,6 +21,16 @@ function initDebtReminder() {
       error_message TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS order_alert_logs (
+      id TEXT PRIMARY KEY,
+      alert_type TEXT NOT NULL, -- UNSENT_FACTORY, OVERDUE_DELIVERY, COMBINED
+      unsent_count INTEGER DEFAULT 0,
+      overdue_count INTEGER DEFAULT 0,
+      summary TEXT,
+      status TEXT DEFAULT 'SENT',
+      error_message TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -28,6 +38,9 @@ function initDebtReminder() {
   ins.run('telegram_chat_id', '');
   ins.run('telegram_debt_enabled', '0');
   ins.run('telegram_debt_hour', '08:30');
+  ins.run('telegram_unsent_enabled', '0');
+  ins.run('telegram_overdue_delivery_enabled', '0');
+  ins.run('telegram_order_alert_last_date', '');
 }
 
 initDebtReminder();
@@ -51,13 +64,19 @@ function cycleLabel(days) {
 function getTelegramSettings() {
   const rows = db.prepare(`
     SELECT key, value FROM settings
-    WHERE key IN ('telegram_bot_token', 'telegram_chat_id', 'telegram_debt_enabled', 'telegram_debt_hour')
+    WHERE key IN (
+      'telegram_bot_token', 'telegram_chat_id', 'telegram_debt_enabled', 'telegram_debt_hour',
+      'telegram_unsent_enabled', 'telegram_overdue_delivery_enabled', 'telegram_order_alert_last_date'
+    )
   `).all();
   const cfg = {
     telegram_bot_token: '',
     telegram_chat_id: '',
     telegram_debt_enabled: '0',
-    telegram_debt_hour: '08:30'
+    telegram_debt_hour: '08:30',
+    telegram_unsent_enabled: '0',
+    telegram_overdue_delivery_enabled: '0',
+    telegram_order_alert_last_date: ''
   };
   rows.forEach(r => { cfg[r.key] = r.value ?? ''; });
   return cfg;
@@ -242,6 +261,162 @@ async function runDebtReminderCheck({ force = false } = {}) {
 }
 
 // ==========================================
+// QUÉT ĐƠN HÀNG CHƯA GỬI XƯỞNG & ĐƠN HÀNG QUÁ HẠN GIAO
+// ==========================================
+const ORDER_STATUS_VN = {
+  PENDING_REVIEW: 'Chờ duyệt file & giá',
+  ORDER_CONFIRMED: 'Đã chốt — Chờ gửi xưởng',
+  IN_PRODUCTION: 'Đang in xưởng',
+  PRODUCED: 'Đã có hàng',
+  DELIVERING: 'Đang giao hàng'
+};
+
+function fmtDateVN(isoDate) {
+  if (!isoDate) return 'Chưa hẹn';
+  const s = String(isoDate).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.split('-').reverse().join('/') : s;
+}
+
+// 1. Đơn hàng chưa gửi xưởng (có hạng mục còn PENDING hoặc đơn đang PENDING_REVIEW / ORDER_CONFIRMED)
+function getUnsentToFactoryOrders() {
+  const rows = db.prepare(`
+    SELECT o.id, o.code, o.status, o.created_at, o.delivery_deadline, o.total_selling,
+           c.name AS customer_name, c.phone AS customer_phone,
+           COUNT(oi.id) AS total_items,
+           SUM(CASE WHEN oi.status = 'PENDING' THEN 1 ELSE 0 END) AS pending_items,
+           GROUP_CONCAT(CASE WHEN oi.status = 'PENDING' THEN oi.item_name || ' (' || oi.quantity || ' ' || COALESCE(oi.unit, '') || ')' END, '; ') AS pending_summary
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_items oi ON oi.order_id = o.id
+    WHERE o.type = 'ORDER'
+      AND o.status IN ('PENDING_REVIEW', 'ORDER_CONFIRMED', 'IN_PRODUCTION')
+    GROUP BY o.id
+    HAVING pending_items > 0 OR (o.status IN ('PENDING_REVIEW', 'ORDER_CONFIRMED') AND total_items = 0)
+    ORDER BY COALESCE(o.delivery_deadline, '9999-12-31') ASC, o.created_at ASC
+  `).all();
+  return rows;
+}
+
+// 2. Đơn hàng quá hạn giao (chưa hoàn tất / chưa hủy, có delivery_deadline < hôm nay giờ VN)
+function getOverdueDeliveryOrders() {
+  const todayVn = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const rows = db.prepare(`
+    SELECT o.id, o.code, o.status, o.created_at, o.delivery_deadline, o.total_selling,
+           c.name AS customer_name, c.phone AS customer_phone,
+           CAST(julianday(?) - julianday(substr(o.delivery_deadline, 1, 10)) AS INTEGER) AS overdue_days,
+           GROUP_CONCAT(oi.item_name || ' (' || oi.quantity || ' ' || COALESCE(oi.unit, '') || ')', '; ') AS items_summary
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN order_items oi ON oi.order_id = o.id
+    WHERE o.type = 'ORDER'
+      AND o.status NOT IN ('DELIVERED', 'COMPLETED', 'CANCELLED')
+      AND o.delivery_deadline IS NOT NULL
+      AND TRIM(o.delivery_deadline) != ''
+      AND substr(o.delivery_deadline, 1, 10) < ?
+    GROUP BY o.id
+    ORDER BY overdue_days DESC, o.delivery_deadline ASC
+  `).all(todayVn, todayVn);
+  return rows;
+}
+
+// Chạy kiểm tra & gửi cảnh báo Telegram cho Đơn chưa gửi xưởng + Đơn quá hạn giao
+async function runOrderAlertCheck({ force = false, type = 'all' } = {}) {
+  const cfg = getTelegramSettings();
+  const checkUnsent = force ? (type === 'all' || type === 'unsent') : (cfg.telegram_unsent_enabled === '1');
+  const checkOverdue = force ? (type === 'all' || type === 'overdue_delivery') : (cfg.telegram_overdue_delivery_enabled === '1');
+
+  if (!force && !checkUnsent && !checkOverdue) {
+    return { skipped: true, reason: 'Chưa bật cảnh báo đơn hàng tự động' };
+  }
+  if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) {
+    if (force) throw new Error('Vui lòng cấu hình Telegram Bot Token và Chat ID trước khi gửi');
+    return { skipped: true, reason: 'Thiếu cấu hình Telegram' };
+  }
+
+  const todayVn = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  if (!force && cfg.telegram_order_alert_last_date === todayVn) {
+    return { skipped: true, reason: 'Đã gửi cảnh báo đơn hàng hôm nay' };
+  }
+
+  const unsentOrders = checkUnsent ? getUnsentToFactoryOrders() : [];
+  const overdueOrders = checkOverdue ? getOverdueDeliveryOrders() : [];
+
+  if (unsentOrders.length === 0 && overdueOrders.length === 0) {
+    return {
+      sent: false,
+      unsent_count: 0,
+      overdue_delivery_count: 0,
+      message: 'Hiện không có đơn hàng nào chưa gửi xưởng hoặc quá hạn giao!'
+    };
+  }
+
+  const todayDisplay = todayVn.split('-').reverse().join('/');
+  const lines = [
+    `📦 <b>CẢNH BÁO TIẾN ĐỘ ĐƠN HÀNG - IN TIA CHỚP</b>`,
+    `📅 Ngày: <b>${todayDisplay}</b>`,
+    checkUnsent ? `🏭 Đơn chưa gửi xưởng: <b>${unsentOrders.length} đơn</b>` : null,
+    checkOverdue ? `⏰ Đơn quá hạn giao: <b>${overdueOrders.length} đơn</b>` : null,
+    `━━━━━━━━━━━━━━━━━━━━`
+  ];
+
+  if (overdueOrders.length > 0) {
+    lines.push(`\n🔴 <b>ĐƠN HÀNG QUÁ HẠN GIAO (${overdueOrders.length} đơn):</b>`);
+    overdueOrders.slice(0, 15).forEach((o, idx) => {
+      const stLabel = ORDER_STATUS_VN[o.status] || o.status;
+      lines.push(
+        `<b>${idx + 1}. ${escHtml(o.code)}</b> — ${escHtml(o.customer_name || 'Khách lẻ')}`,
+        `   ⏰ Hạn giao: <b>${fmtDateVN(o.delivery_deadline)}</b> (trễ <b>${o.overdue_days} ngày</b>) • TT: <i>${escHtml(stLabel)}</i>`,
+        o.items_summary ? `   📄 ${escHtml(String(o.items_summary).slice(0, 120))}` : null
+      );
+    });
+    if (overdueOrders.length > 15) lines.push(`<i>... và ${overdueOrders.length - 15} đơn quá hạn khác.</i>`);
+  }
+
+  if (unsentOrders.length > 0) {
+    lines.push(`\n🟡 <b>ĐƠN HÀNG CHƯA GỬI XƯỞNG (${unsentOrders.length} đơn):</b>`);
+    unsentOrders.slice(0, 15).forEach((o, idx) => {
+      const stLabel = ORDER_STATUS_VN[o.status] || o.status;
+      lines.push(
+        `<b>${idx + 1}. ${escHtml(o.code)}</b> — ${escHtml(o.customer_name || 'Khách lẻ')}`,
+        `   🏭 Chưa gửi: <b>${o.pending_items || 1} món</b> • Hạn giao: <b>${fmtDateVN(o.delivery_deadline)}</b> • TT: <i>${escHtml(stLabel)}</i>`,
+        o.pending_summary ? `   📄 ${escHtml(String(o.pending_summary).slice(0, 120))}` : null
+      );
+    });
+    if (unsentOrders.length > 15) lines.push(`<i>... và ${unsentOrders.length - 15} đơn chưa gửi xưởng khác.</i>`);
+  }
+
+  const messageText = lines.filter(Boolean).join('\n');
+  const alertType = (unsentOrders.length > 0 && overdueOrders.length > 0)
+    ? 'COMBINED'
+    : (overdueOrders.length > 0 ? 'OVERDUE_DELIVERY' : 'UNSENT_FACTORY');
+  const summary = `${unsentOrders.length} đơn chưa gửi xưởng, ${overdueOrders.length} đơn quá hạn giao`;
+
+  const insertLog = db.prepare(`
+    INSERT INTO order_alert_logs (id, alert_type, unsent_count, overdue_count, summary, status, error_message)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  try {
+    await sendTelegramMessage(cfg.telegram_bot_token, cfg.telegram_chat_id, messageText);
+    insertLog.run(`oal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, alertType, unsentOrders.length, overdueOrders.length, summary, 'SENT', '');
+    if (!force) {
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run('telegram_order_alert_last_date', todayVn);
+    }
+    console.log(`📨 [Order Alert] Đã gửi cảnh báo Telegram: ${summary}`);
+    return {
+      sent: true,
+      unsent_count: unsentOrders.length,
+      overdue_delivery_count: overdueOrders.length,
+      summary
+    };
+  } catch (err) {
+    insertLog.run(`oal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, alertType, unsentOrders.length, overdueOrders.length, summary, 'FAILED', err.message);
+    throw err;
+  }
+}
+
+// ==========================================
 // BACKGROUND SCHEDULER (Kiểm tra mỗi 5 phút)
 // ==========================================
 let schedulerStarted = false;
@@ -252,16 +427,20 @@ function startDebtReminderScheduler() {
   const tick = async () => {
     try {
       const cfg = getTelegramSettings();
-      if (cfg.telegram_debt_enabled !== '1') return;
       if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
 
       const targetHM = /^\d{2}:\d{2}$/.test(cfg.telegram_debt_hour) ? cfg.telegram_debt_hour : '08:30';
       const nowHM = getVnTimeHM();
       if (nowHM < targetHM) return;
 
-      await runDebtReminderCheck({ force: false });
+      if (cfg.telegram_debt_enabled === '1') {
+        await runDebtReminderCheck({ force: false });
+      }
+      if (cfg.telegram_unsent_enabled === '1' || cfg.telegram_overdue_delivery_enabled === '1') {
+        await runOrderAlertCheck({ force: false });
+      }
     } catch (err) {
-      console.warn('[Debt Reminder Scheduler Error]:', err.message);
+      console.warn('[Telegram Alert Scheduler Error]:', err.message);
     }
   };
 
@@ -275,17 +454,21 @@ function startDebtReminderScheduler() {
 // ==========================================
 const maskToken = t => (t ? `••••••${String(t).slice(-6)}` : '');
 
-// Lấy cấu hình Telegram nhắc nợ (chỉ Admin)
+// Lấy cấu hình Telegram (nhắc nợ + cảnh báo đơn hàng)
 router.get('/telegram-config', requireRole('ADMIN'), (req, res) => {
   try {
     const cfg = getTelegramSettings();
     res.json({
       telegram_debt_enabled: cfg.telegram_debt_enabled === '1',
+      telegram_unsent_enabled: cfg.telegram_unsent_enabled === '1',
+      telegram_overdue_delivery_enabled: cfg.telegram_overdue_delivery_enabled === '1',
       telegram_debt_hour: cfg.telegram_debt_hour || '08:30',
       telegram_chat_id: cfg.telegram_chat_id || '',
       has_bot_token: !!cfg.telegram_bot_token,
       bot_token_masked: maskToken(cfg.telegram_bot_token),
-      overdue_count: getOverdueCustomers().length
+      overdue_count: getOverdueCustomers().length,
+      unsent_orders_count: getUnsentToFactoryOrders().length,
+      overdue_delivery_count: getOverdueDeliveryOrders().length
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -295,8 +478,12 @@ router.get('/telegram-config', requireRole('ADMIN'), (req, res) => {
 // Lưu cấu hình Telegram (chỉ Admin)
 router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
   try {
-    const { telegram_bot_token, telegram_chat_id, telegram_debt_enabled, telegram_debt_hour } = req.body || {};
+    const {
+      telegram_bot_token, telegram_chat_id, telegram_debt_enabled, telegram_debt_hour,
+      telegram_unsent_enabled, telegram_overdue_delivery_enabled
+    } = req.body || {};
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+    const toFlag = v => (v === true || v === 1 || v === '1') ? '1' : '0';
 
     db.transaction(() => {
       if (telegram_bot_token !== undefined && String(telegram_bot_token).trim() !== '') {
@@ -306,8 +493,13 @@ router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
         up.run('telegram_chat_id', String(telegram_chat_id).trim());
       }
       if (telegram_debt_enabled !== undefined) {
-        const enabled = (telegram_debt_enabled === true || telegram_debt_enabled === 1 || telegram_debt_enabled === '1') ? '1' : '0';
-        up.run('telegram_debt_enabled', enabled);
+        up.run('telegram_debt_enabled', toFlag(telegram_debt_enabled));
+      }
+      if (telegram_unsent_enabled !== undefined) {
+        up.run('telegram_unsent_enabled', toFlag(telegram_unsent_enabled));
+      }
+      if (telegram_overdue_delivery_enabled !== undefined) {
+        up.run('telegram_overdue_delivery_enabled', toFlag(telegram_overdue_delivery_enabled));
       }
       if (telegram_debt_hour !== undefined && /^\d{2}:\d{2}$/.test(String(telegram_debt_hour).trim())) {
         up.run('telegram_debt_hour', String(telegram_debt_hour).trim());
@@ -315,6 +507,27 @@ router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
     })();
 
     res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Chạy kiểm tra & gửi cảnh báo Đơn chưa gửi xưởng / Quá hạn giao qua Telegram ngay lập tức
+router.post('/order-alerts/run', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const type = req.body?.type || 'all';
+    const result = await runOrderAlertCheck({ force: true, type });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Lịch sử gửi cảnh báo đơn hàng
+router.get('/order-alerts/logs', requireRole('ADMIN'), (req, res) => {
+  try {
+    const logs = db.prepare('SELECT * FROM order_alert_logs ORDER BY created_at DESC LIMIT 30').all();
+    res.json(logs);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

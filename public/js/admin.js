@@ -1959,11 +1959,21 @@ window.Admin = {
       if (hourEl) hourEl.value = cfg.telegram_debt_hour || '08:30';
       const enEl = document.getElementById('tg-debt-enabled');
       if (enEl) enEl.checked = !!cfg.telegram_debt_enabled;
+      const unsentEl = document.getElementById('tg-unsent-enabled');
+      if (unsentEl) unsentEl.checked = !!cfg.telegram_unsent_enabled;
+      const overDelEl = document.getElementById('tg-overdue-delivery-enabled');
+      if (overDelEl) overDelEl.checked = !!cfg.telegram_overdue_delivery_enabled;
 
+      const unsentBadge = document.getElementById('tg-unsent-count-badge');
+      if (unsentBadge) unsentBadge.textContent = `${cfg.unsent_orders_count || 0} đơn`;
+      const overDelBadge = document.getElementById('tg-overdue-delivery-badge');
+      if (overDelBadge) overDelBadge.textContent = `${cfg.overdue_delivery_count || 0} đơn`;
+
+      const anyAuto = cfg.telegram_debt_enabled || cfg.telegram_unsent_enabled || cfg.telegram_overdue_delivery_enabled;
       const badge = document.getElementById('admin-tg-status-badge');
       if (badge) {
-        if (cfg.has_bot_token && cfg.telegram_chat_id && cfg.telegram_debt_enabled) {
-          badge.textContent = `🟢 Tự động (${cfg.telegram_debt_hour})${cfg.overdue_count > 0 ? ` • ${cfg.overdue_count} KH quá hạn` : ''}`;
+        if (cfg.has_bot_token && cfg.telegram_chat_id && anyAuto) {
+          badge.textContent = `🟢 Tự động (${cfg.telegram_debt_hour}) • ${cfg.unsent_orders_count || 0} chưa gửi xưởng • ${cfg.overdue_delivery_count || 0} trễ giao`;
           badge.style.background = '#dcfce7';
           badge.style.color = '#166534';
         } else if (cfg.has_bot_token && cfg.telegram_chat_id) {
@@ -1977,7 +1987,26 @@ window.Admin = {
         }
       }
 
-      const logs = await this.api('/debt-reminder/logs').catch(() => []);
+      const [logs, orderLogs] = await Promise.all([
+        this.api('/debt-reminder/logs').catch(() => []),
+        this.api('/order-alerts/logs').catch(() => [])
+      ]);
+      const orderLogEl = document.getElementById('tg-order-alert-logs');
+      if (orderLogEl) {
+        if (Array.isArray(orderLogs) && orderLogs.length > 0) {
+          orderLogEl.innerHTML = orderLogs.map(l => {
+            const dt = l.created_at ? new Date(String(l.created_at).replace(' ', 'T') + 'Z').toLocaleString('vi-VN') : '';
+            const icon = l.status === 'SENT' ? '✅' : '❌';
+            return `<div style="padding:6px 0; border-bottom:1px dashed var(--border-subtle);">
+              ${icon} <strong>${this.esc(l.summary || '')}</strong>
+              <div style="color:var(--text-muted); font-size:11px;">${dt}</div>
+              ${l.error_message ? `<div style="color:#dc2626; font-size:11px;">${this.esc(l.error_message)}</div>` : ''}
+            </div>`;
+          }).join('');
+        } else {
+          orderLogEl.textContent = 'Chưa có lịch sử gửi cảnh báo đơn hàng.';
+        }
+      }
       const logEl = document.getElementById('tg-debt-logs');
       if (logEl) {
         if (Array.isArray(logs) && logs.length > 0) {
@@ -2007,9 +2036,28 @@ window.Admin = {
         telegram_bot_token: document.getElementById('tg-debt-bot-token')?.value.trim() || '',
         telegram_chat_id: document.getElementById('tg-debt-chat-id')?.value.trim() || '',
         telegram_debt_hour: document.getElementById('tg-debt-hour')?.value.trim() || '08:30',
-        telegram_debt_enabled: !!document.getElementById('tg-debt-enabled')?.checked
+        telegram_debt_enabled: !!document.getElementById('tg-debt-enabled')?.checked,
+        telegram_unsent_enabled: !!document.getElementById('tg-unsent-enabled')?.checked,
+        telegram_overdue_delivery_enabled: !!document.getElementById('tg-overdue-delivery-enabled')?.checked
       });
-      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã lưu cấu hình Telegram nhắc nợ thành công!</span>`;
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã lưu cấu hình thông báo Telegram thành công!</span>`;
+      await this.loadTelegramConfig();
+    } catch (err) {
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
+    }
+  },
+
+  async runOrderAlertNow() {
+    if (!confirm('Quét ngay các đơn hàng CHƯA GỬI XƯỞNG và ĐƠN QUÁ HẠN GIAO để gửi báo cáo qua Telegram?')) return;
+    const feedback = document.getElementById('tg-debt-feedback');
+    if (feedback) feedback.innerHTML = `<span style="color:var(--primary-light);">⏳ Đang quét đơn hàng chưa gửi xưởng &amp; quá hạn giao...</span>`;
+    try {
+      const data = await this.api('/order-alerts/run', 'POST', { type: 'all' });
+      if (data.sent) {
+        if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã gửi cảnh báo Telegram: ${this.esc(data.summary)}</span>`;
+      } else {
+        if (feedback) feedback.innerHTML = `<span style="color:var(--text-muted);">ℹ️ ${this.esc(data.message || 'Hiện không có đơn hàng cần cảnh báo.')}</span>`;
+      }
       await this.loadTelegramConfig();
     } catch (err) {
       if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
