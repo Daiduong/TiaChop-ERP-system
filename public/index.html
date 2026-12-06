@@ -136,12 +136,12 @@
             🌙
           </button>
 
-          <button class="btn btn-accent" id="btn-quick-pricing">
-            ⚡ Tính Giá [P]
+          <button class="btn btn-accent" id="btn-quick-pricing" title="Tính giá nhanh [P]">
+            ⚡<span class="hide-on-mobile"> Tính Giá [P]</span>
           </button>
 
-          <button class="btn btn-primary" id="btn-quick-new-order">
-            + Tạo Đơn Nhanh [N]
+          <button class="btn btn-primary" id="btn-quick-new-order" title="Tạo đơn nhanh [N]">
+            +<span class="hide-on-mobile"> Tạo Đơn Nhanh [N]</span>
           </button>
         </div>
       </header>
@@ -1076,10 +1076,17 @@
 
         <!-- ==================== TAB CSKH: CHĂM SÓC KHÁCH HÀNG & AI ==================== -->
         <section class="tab-view" id="tab-cskh">
-          <div style="display: grid; grid-template-columns: minmax(235px, 270px) minmax(0, 1fr) minmax(265px, 320px); gap: 12px; height: calc(100vh - 120px); min-height: 600px;">
+          <!-- Thanh chuyển 3 màn hình riêng cho Mobile (ẩn trên Desktop) -->
+          <div class="cskh-mobile-tabs" id="cskh-mobile-tabs">
+            <button type="button" class="cskh-mtab active" data-mpane="list" onclick="App.switchCSKHMobilePane('list')">💬 Hội Thoại</button>
+            <button type="button" class="cskh-mtab" data-mpane="chat" onclick="App.switchCSKHMobilePane('chat')">🗨️ Chat</button>
+            <button type="button" class="cskh-mtab" data-mpane="ai" onclick="App.switchCSKHMobilePane('ai')">✨ Trợ Lý AI</button>
+          </div>
+
+          <div class="cskh-workspace">
             
             <!-- Cột 1: Danh sách hội thoại khách hàng -->
-            <div class="card-panel" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 12px; overflow: hidden; min-width: 0;">
+            <div class="card-panel cskh-pane cskh-pane-list active-mobile" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 12px; overflow: hidden; min-width: 0;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; flex-wrap: wrap;">
                 <h3 style="font-size: 14px; font-weight: 700; display:flex; align-items:center; gap:6px; margin:0;">
                   <span>💬 Hội Thoại</span>
@@ -1111,18 +1118,19 @@
             </div>
 
             <!-- Cột 2: Cửa sổ nhắn tin trực tiếp -->
-            <div class="card-panel" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 0; overflow: hidden; background: var(--bg-card); min-width: 0;">
+            <div class="card-panel cskh-pane cskh-pane-chat" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 0; overflow: hidden; background: var(--bg-card); min-width: 0;">
               <!-- Header cuộc trò chuyện -->
-              <div id="cskh-chat-header" style="padding: 12px 16px; border-bottom: 1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; background: var(--bg-card-secondary);">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                  <div id="cskh-current-avatar" style="width: 38px; height: 38px; border-radius: 50%; background: #0284c7; color: #fff; font-weight: 700; display:flex; align-items:center; justify-content:center; font-size:14px;">?</div>
-                  <div>
-                    <div id="cskh-current-name" style="font-weight: 700; font-size: 14px; color: var(--text-primary);">Chưa chọn cuộc hội thoại</div>
-                    <div id="cskh-current-platform" style="font-size: 11px; color: var(--text-muted);">Vui lòng chọn khách từ danh sách bên trái</div>
+              <div id="cskh-chat-header" style="padding: 10px 12px; border-bottom: 1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; gap:8px; background: var(--bg-card-secondary);">
+                <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
+                  <button type="button" class="btn btn-secondary btn-sm cskh-mobile-back-btn" onclick="App.switchCSKHMobilePane('list')" title="Quay lại danh sách">←</button>
+                  <div id="cskh-current-avatar" style="width: 36px; height: 36px; border-radius: 50%; background: #0284c7; color: #fff; font-weight: 700; display:flex; align-items:center; justify-content:center; font-size:14px; flex-shrink:0;">?</div>
+                  <div style="min-width:0;">
+                    <div id="cskh-current-name" style="font-weight: 700; font-size: 14px; color: var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Chưa chọn cuộc hội thoại</div>
+                    <div id="cskh-current-platform" style="font-size: 11px; color: var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Vui lòng chọn khách từ danh sách</div>
                   </div>
                 </div>
-                <div id="cskh-chat-actions" style="display:none; gap:6px;">
-                  <button class="btn btn-accent btn-sm" onclick="App.aiAnalyzeCurrentChat()" title="AI đọc tin nhắn và đề xuất chốt đơn">🤖 AI Báo Giá / Chốt Đơn</button>
+                <div id="cskh-chat-actions" style="display:none; gap:6px; flex-shrink:0;">
+                  <button class="btn btn-accent btn-sm" onclick="App.aiAnalyzeCurrentChat(true)" title="AI đọc tin nhắn và đề xuất chốt đơn">🤖 <span class="hide-on-mobile">AI Báo Giá / Chốt Đơn</span><span class="show-on-mobile">AI</span></button>
                 </div>
               </div>
 
@@ -1143,7 +1151,7 @@
             </div>
 
             <!-- Cột 3: Hồ sơ khách & Trợ lý AI Báo giá / Chốt đơn tự động -->
-            <div class="card-panel" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 12px; overflow-y: auto; min-width: 0;">
+            <div class="card-panel cskh-pane cskh-pane-ai" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 12px; overflow-y: auto; min-width: 0;">
               <h3 style="font-size: 14px; font-weight: 700; margin-bottom: 10px; display:flex; align-items:center; gap:6px;">
                 <span>✨ Trợ Lý AI &amp; Tạo Đơn Nhanh</span>
               </h3>

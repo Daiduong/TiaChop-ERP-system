@@ -180,12 +180,27 @@
       }
 
       try {
+        if (window.innerWidth <= 900) this.switchCSKHMobilePane('chat');
         S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${convId}/messages`);
         this.renderCSKHMessages();
         this.aiAnalyzeCurrentChat(false);
         this.loadCSKHConversations(true); // cập nhật số chưa đọc
       } catch (err) {
         console.error('Lỗi tải tin nhắn:', err.message);
+      }
+    },
+
+    switchCSKHMobilePane(pane) {
+      const target = ['list', 'chat', 'ai'].includes(pane) ? pane : 'list';
+      document.querySelectorAll('#cskh-mobile-tabs .cskh-mtab').forEach(b => {
+        b.classList.toggle('active', b.dataset.mpane === target);
+      });
+      document.querySelectorAll('#tab-cskh .cskh-pane').forEach(el => {
+        el.classList.toggle('active-mobile', el.classList.contains(`cskh-pane-${target}`));
+      });
+      if (target === 'chat') {
+        const box = document.getElementById('cskh-messages-box');
+        if (box) setTimeout(() => { box.scrollTop = box.scrollHeight; }, 40);
       }
     },
 
@@ -259,6 +274,7 @@
       const draftText = document.getElementById('cskh-ai-draft-text');
       const btn = document.getElementById('btn-quick-create-order');
 
+      if (showAlert && window.innerWidth <= 900) this.switchCSKHMobilePane('ai');
       if (showAlert && box) box.textContent = '⏳ Trợ lý AI đang đọc đoạn chat, tính giá ERP và soạn tin báo giá...';
 
       try {
