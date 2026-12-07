@@ -692,15 +692,14 @@ router.post('/:supplierId/pay', (req, res) => {
     if (amount <= 0) return res.status(400).json({ error: 'Số tiền thanh toán phải lớn hơn 0' });
 
     const payment_method = String(req.body?.payment_method || 'Chuyển khoản').trim();
-    const reference_code = String(req.body?.reference_code || '').trim();
+    const ref_code = String(req.body?.reference_code || req.body?.ref_code || '').trim();
     const notes = String(req.body?.notes || `Thanh toán công nợ xưởng ${supplier.name}`).trim();
-    const actor = req.user?.full_name || req.user?.username || 'Admin';
     const txId = `tx_sup_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     db.prepare(`
-      INSERT INTO transactions (id, type, amount, payment_method, supplier_id, reference_code, notes, created_by)
-      VALUES (?, 'EXPENSE_SUPPLIER', ?, ?, ?, ?, ?, ?)
-    `).run(txId, amount, payment_method, supplier.id, reference_code, notes, actor);
+      INSERT INTO transactions (id, type, category, amount, payment_method, supplier_id, ref_code, notes, transaction_date)
+      VALUES (?, 'EXPENSE_SUPPLIER', 'Thanh toán xưởng', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).run(txId, amount, payment_method, supplier.id, ref_code, notes);
 
     res.json({ success: true, id: txId });
   } catch (err) {
@@ -835,7 +834,7 @@ router.get('/:supplierId/export', async (req, res) => {
       <tr>
         <td class="tc">${idx + 1}</td>
         <td class="tc">${fmtDate(p.created_at)}</td>
-        <td>${esc(p.payment_method || 'Chuyển khoản')} ${p.reference_code ? `(${esc(p.reference_code)})` : ''}</td>
+        <td>${esc(p.payment_method || 'Chuyển khoản')} ${p.ref_code ? `(${esc(p.ref_code)})` : ''}</td>
         <td>${esc(p.notes || '')}</td>
         <td class="tr fw" style="color:#16a34a;">${money(p.amount)} đ</td>
       </tr>

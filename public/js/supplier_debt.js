@@ -209,7 +209,7 @@ window.SupplierDebt = {
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-bottom:1px dashed var(--border-subtle); font-size:12.5px;">
               <div>
                 <strong style="color:var(--accent-green);">${this.money(p.amount)}</strong>
-                <span style="color:var(--text-muted);">• ${this.esc(p.payment_method || 'Chuyển khoản')}${p.reference_code ? ' (' + this.esc(p.reference_code) + ')' : ''}</span>
+                <span style="color:var(--text-muted);">• ${this.esc(p.payment_method || 'Chuyển khoản')}${p.ref_code ? ' (' + this.esc(p.ref_code) + ')' : ''}</span>
                 <div style="font-size:11px; color:var(--text-dim);">${this.fmtDate(p.created_at)} ${p.notes ? '• ' + this.esc(p.notes) : ''}</div>
               </div>
               <button class="btn btn-secondary btn-sm" style="color:var(--accent-rose); padding:3px 7px;" onclick="SupplierDebt.deletePayment('${p.id}')" title="Xóa phiếu chi này">🗑️</button>
