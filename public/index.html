@@ -1197,6 +1197,13 @@
 
         <!-- ==================== TAB 6: TÀI CHÍNH & CÔNG NỢ ==================== -->
         <section class="tab-view" id="tab-finance">
+          <!-- Thanh chuyển 2 phân hệ: Công Nợ Khách Hàng (AR) vs Công Nợ & Đối Soát Xưởng (AP) -->
+          <div class="filter-tabs" style="margin-bottom: 16px;">
+            <button type="button" class="filter-btn active" id="btn-fin-sub-customer" onclick="SupplierDebt.switchFinanceSub('customer')">📥 Công Nợ Khách Hàng &amp; Bảng Kê (Phải Thu)</button>
+            <button type="button" class="filter-btn" id="btn-fin-sub-supplier" onclick="SupplierDebt.switchFinanceSub('supplier')">🏭 Công Nợ &amp; Đối Soát Xưởng (Phải Trả)</button>
+          </div>
+
+          <div id="finance-sub-customer">
           <div style="display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); gap: 20px; align-items: start;">
             <!-- Sổ công nợ phải thu của khách hàng -->
             <div class="card-panel" style="margin-bottom: 0;">
@@ -1363,6 +1370,110 @@
                 <thead><tr><th></th><th>Đơn Hàng</th><th>Khách Hàng</th><th>VAT</th><th>Số Hóa Đơn</th><th>Ngày Xuất</th><th>Thao Tác</th></tr></thead>
                 <tbody></tbody>
               </table>
+            </div>
+          </div>
+          </div><!-- /#finance-sub-customer -->
+
+          <!-- ==================== PHÂN HỆ 2: QUẢN LÝ & ĐỐI SOÁT CÔNG NỢ XƯỞNG (AP) ==================== -->
+          <div id="finance-sub-supplier" style="display:none;">
+            <!-- Bộ lọc kỳ đối soát + 4 KPI -->
+            <div class="card-panel" style="margin-bottom:16px;">
+              <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+                <div>
+                  <h2 class="panel-title">🏭 Quản Lý &amp; Đối Soát Công Nợ Xưởng Gia Công (AP)</h2>
+                  <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+                    Đối chiếu giá gia công từng lệnh in với từng xưởng (khớp giá / phát hiện chênh lệch), ghi nhận thanh toán trả xưởng và xuất phiếu đối soát PDF / Excel.
+                  </p>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <input type="date" id="sd-filter-from" class="form-control form-control-sm" style="width:auto;" title="Từ ngày">
+                  <span style="color:var(--text-muted); font-size:12px;">→</span>
+                  <input type="date" id="sd-filter-to" class="form-control form-control-sm" style="width:auto;" title="Đến ngày">
+                  <button class="btn btn-primary btn-sm" onclick="SupplierDebt.loadSummary()">🔄 Lọc</button>
+                  <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.clearDateFilter()">Tất cả</button>
+                </div>
+              </div>
+
+              <div class="kpi-grid" style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px; margin-bottom:16px;">
+                <div style="background:rgba(14,165,233,0.08); border:1px solid var(--border-subtle); border-radius:10px; padding:12px;">
+                  <div style="font-size:11.5px; color:var(--text-muted);">Tổng Phải Trả Xưởng</div>
+                  <div id="sd-kpi-payable" style="font-size:18px; font-weight:800; color:var(--primary-light); margin-top:4px;">0 đ</div>
+                </div>
+                <div style="background:rgba(34,197,94,0.08); border:1px solid var(--border-subtle); border-radius:10px; padding:12px;">
+                  <div style="font-size:11.5px; color:var(--text-muted);">Đã Thanh Toán Xưởng</div>
+                  <div id="sd-kpi-paid" style="font-size:18px; font-weight:800; color:var(--accent-green); margin-top:4px;">0 đ</div>
+                </div>
+                <div style="background:rgba(244,63,94,0.08); border:1px solid var(--border-subtle); border-radius:10px; padding:12px;">
+                  <div style="font-size:11.5px; color:var(--text-muted);">Còn Nợ Xưởng</div>
+                  <div id="sd-kpi-remaining" style="font-size:18px; font-weight:800; color:var(--accent-rose); margin-top:4px;">0 đ</div>
+                </div>
+                <div style="background:rgba(245,158,11,0.08); border:1px solid var(--border-subtle); border-radius:10px; padding:12px;">
+                  <div style="font-size:11.5px; color:var(--text-muted);">Lệnh Chưa Đối Soát</div>
+                  <div id="sd-kpi-unreconciled" style="font-size:16px; font-weight:800; color:var(--accent-amber); margin-top:4px;">0 mục</div>
+                </div>
+              </div>
+
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Xưởng Gia Công</th>
+                      <th style="text-align:center;">Lệnh In &amp; Đối Soát</th>
+                      <th style="text-align:right;">Tổng Phải Trả</th>
+                      <th style="text-align:right;">Đã Thanh Toán</th>
+                      <th style="text-align:right;">Còn Nợ Xưởng</th>
+                      <th style="text-align:center;">Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sd-summary-tbody">
+                    <tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">Đang tải công nợ xưởng...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Chi tiết đối soát lệnh in & lịch sử thanh toán của xưởng đang chọn -->
+            <div class="card-panel" id="sd-detail-card" style="display:none;">
+              <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+                <div>
+                  <h2 class="panel-title" id="sd-detail-title">🔍 Chi Tiết Đối Soát Xưởng</h2>
+                  <p id="sd-detail-sub" style="font-size:12.5px; color:var(--text-muted); margin-top:3px;"></p>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <select id="sd-detail-rec-filter" class="form-control form-control-sm" style="width:auto;" onchange="SupplierDebt.openDetail(SupplierDebt.activeSupplierId, true)">
+                    <option value="ALL">Tất cả trạng thái</option>
+                    <option value="UNRECONCILED">Chưa đối soát</option>
+                    <option value="MATCHED">✓ Đã khớp giá</option>
+                    <option value="DISCREPANCY">⚠ Có chênh lệch</option>
+                  </select>
+                  <button class="btn btn-accent btn-sm" onclick="SupplierDebt.bulkConfirmMatched()">✅ Khớp Giá Mục Đã Chọn</button>
+                  <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.exportActive('html')">🖨️ In Phiếu Đối Soát (PDF)</button>
+                  <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.exportActive('xlsx')">📊 Xuất Excel</button>
+                </div>
+              </div>
+
+              <div class="table-responsive" style="margin-bottom:16px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:34px; text-align:center;"><input type="checkbox" id="sd-chk-all" onchange="SupplierDebt.toggleSelectAll(this.checked)"></th>
+                      <th>Mã Đơn / Ngày</th>
+                      <th>Ấn Phẩm &amp; Khách Hàng</th>
+                      <th style="text-align:right;">Giá Vốn ERP</th>
+                      <th style="text-align:right;">Giá Chốt Xưởng (đ)</th>
+                      <th style="text-align:right;">Chênh Lệch</th>
+                      <th>Đối Soát &amp; Ghi Chú</th>
+                      <th style="text-align:center;">Lưu</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sd-detail-tbody"></tbody>
+                </table>
+              </div>
+
+              <div style="border-top:1px solid var(--border-subtle); padding-top:12px;">
+                <div style="font-weight:700; font-size:13px; margin-bottom:8px;">💳 Lịch Sử Thanh Toán Cho Xưởng Này</div>
+                <div id="sd-payments-list"></div>
+              </div>
             </div>
           </div>
         </section>
@@ -3458,11 +3569,50 @@
     </div>
   </div>
 
+  <!-- MODAL THANH TOÁN CÔNG NỢ XƯỞNG -->
+  <div class="modal-overlay" id="modal-supplier-pay">
+    <div class="modal-dialog" style="max-width:460px;">
+      <div class="modal-header">
+        <h3>💳 Thanh Toán Công Nợ Xưởng</h3>
+        <button class="modal-close-btn" onclick="document.getElementById('modal-supplier-pay').classList.remove('active')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sd-pay-sup-id">
+        <div style="margin-bottom:12px; font-size:13px;">Xưởng gia công: <strong id="sd-pay-sup-name" style="color:var(--primary-light);"></strong></div>
+        <div class="form-group">
+          <label class="form-label">Số tiền thanh toán (VNĐ) *</label>
+          <input type="number" id="sd-pay-amount" class="form-control" min="1000" step="1000" style="font-size:16px; font-weight:700;">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Phương thức thanh toán</label>
+            <select id="sd-pay-method" class="form-control">
+              <option value="Chuyển khoản">Chuyển khoản</option>
+              <option value="Tiền mặt">Tiền mặt</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Mã giao dịch / UNC (nếu có)</label>
+            <input type="text" id="sd-pay-ref" class="form-control" placeholder="VD: FT261207...">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Ghi chú phiếu chi</label>
+          <input type="text" id="sd-pay-notes" class="form-control">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="document.getElementById('modal-supplier-pay').classList.remove('active')">Hủy</button>
+        <button class="btn btn-primary" onclick="SupplierDebt.submitPayment()">💾 Xác Nhận Đã Thanh Toán</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     // Cache-buster: tải lại JS với version mới khi có thay đổi
     (function() {
       var v = Date.now();
-      var scripts = ['/js/app.js', '/js/cskh.js', '/js/admin.js', '/js/reports.js', '/js/management.js', '/js/auth.js'];
+      var scripts = ['/js/app.js', '/js/cskh.js', '/js/admin.js', '/js/reports.js', '/js/supplier_debt.js', '/js/management.js', '/js/auth.js'];
       scripts.forEach(function(src) {
         var s = document.createElement('script');
         s.src = src + '?v=' + v;

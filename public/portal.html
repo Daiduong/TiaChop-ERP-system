@@ -203,6 +203,31 @@
     .track-step.current { border-color: var(--primary); background: var(--primary-light); color: #0c4a6e; font-weight: 700; }
     .track-step .ico { font-size: 20px; display: block; margin-bottom: 4px; }
 
+    /* Mobile Optimization for /portal */
+    @media (max-width: 680px) {
+      .topbar { padding: 8px 12px; gap: 8px; }
+      .brand { flex: 1; min-width: 0; order: 1; gap: 7px; }
+      .brand img { width: 28px; height: 28px; }
+      .brand h1 { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .brand small { display: none; }
+      #portal-user-bar { order: 2; flex-shrink: 0; gap: 6px !important; }
+      #portal-user-bar .btn-sm { padding: 5px 9px; font-size: 11.5px; }
+      .nav-pills {
+        order: 3; width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+        background: var(--surface); padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+      }
+      .pill { padding: 7px 4px; font-size: 12px; text-align: center; white-space: nowrap; border-radius: 9px; }
+      .container { padding: 12px 10px 44px; }
+      .card, .order-item-card { padding: 14px 12px; }
+      .tracker { grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 10px; }
+      .track-step { padding: 6px 2px; font-size: 9.5px; line-height: 1.2; border-radius: 8px; }
+      .track-step .ico { font-size: 15px; margin-bottom: 2px; }
+      .order-price-box {
+        width: 100%; display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px;
+        padding-top: 8px; margin-top: 4px; border-top: 1px dashed var(--border); text-align: left !important;
+      }
+    }
+
     .tier-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
     @media (max-width: 900px) { .tier-grid { grid-template-columns: repeat(2, 1fr); } }
     @media (max-width: 550px) { .tier-grid { grid-template-columns: 1fr; } }

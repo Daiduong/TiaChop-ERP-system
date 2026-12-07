@@ -47,6 +47,7 @@ app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), require('./pr
 app.use('/api/admin/backup', auth.requireAuth, auth.requireRole('ADMIN'), backupRoutes);
 app.use('/api/excel', auth.requireAuth, excelRoutes);
 app.use('/api/finance', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT'));
+app.use('/api/supplier-debt', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT', 'COORDINATOR'), require('./supplier_debt'));
 app.use('/api/reports', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT'), require('./reports'));
 app.use('/api/management-reports', auth.requireAuth, auth.requireRole('ADMIN', 'ACCOUNTANT'), require('./management_reports'));
 app.post('/api/suppliers', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR'));

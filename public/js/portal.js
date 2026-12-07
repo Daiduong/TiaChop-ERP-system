@@ -719,9 +719,9 @@ window.Portal = {
                 ${o.tracking_code ? ` • Vận đơn: <strong>${this.esc(o.tracking_code)}</strong>` : ''}
               </div>
             </div>
-            <div style="text-align:right;">
+            <div class="order-price-box" style="text-align:right;">
               <div style="font-size:16px; font-weight:800; color:var(--text);">${this.vnd(o.total_selling)}</div>
-              <div style="font-size:11.5px; color:${o.remaining_amount > 0 ? '#fbbf24' : '#22c55e'};">
+              <div style="font-size:11.5px; font-weight:600; color:${o.remaining_amount > 0 ? '#d97706' : '#16a34a'};">
                 ${o.remaining_amount > 0 ? `Còn thanh toán: ${this.vnd(o.remaining_amount)}` : '✓ Đã thanh toán đủ'}
               </div>
             </div>
