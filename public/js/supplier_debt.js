@@ -4,6 +4,9 @@ window.SupplierDebt = {
   activeSupplierId: null,
   activeDetail: null,
   selectedItemIds: new Set(),
+  suppliersCache: [],
+  stCandidateItems: [],
+  stSelectedIds: new Set(),
 
   esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -27,7 +30,10 @@ window.SupplierDebt = {
     const sEl = document.getElementById('finance-sub-supplier');
     if (cEl) cEl.style.display = this.activeSub === 'customer' ? '' : 'none';
     if (sEl) sEl.style.display = this.activeSub === 'supplier' ? '' : 'none';
-    if (this.activeSub === 'supplier') this.loadSummary();
+    if (this.activeSub === 'supplier') {
+      this.loadSummary();
+      this.loadStatements();
+    }
   },
 
   getDateParams() {
@@ -64,6 +70,8 @@ window.SupplierDebt = {
       setTxt('sd-kpi-unreconciled', `${k.total_unreconciled || 0} mục${k.total_discrepancy ? ` (${k.total_discrepancy} lệch)` : ''}`);
 
       const rows = data.suppliers || [];
+      this.suppliersCache = rows;
+      this.populateSupplierSelects(rows);
       if (!rows.length) {
         tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">Chưa có xưởng gia công nào.</td></tr>';
         return;
@@ -329,6 +337,304 @@ window.SupplierDebt = {
       if (!res.ok) throw new Error(data.error || 'Lỗi xóa phiếu chi');
       await this.loadSummary();
       if (window.App && App.loadFinance) App.loadFinance();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  // ================= QUẢN LÝ & TẠO BẢNG KÊ ĐỐI SOÁT XƯỞNG =================
+  populateSupplierSelects(suppliers) {
+    const filterSel = document.getElementById('sd-st-filter-sup');
+    if (filterSel) {
+      const prev = filterSel.value || 'ALL';
+      filterSel.innerHTML = '<option value="ALL">Tất cả xưởng</option>' +
+        suppliers.map(s => `<option value="${s.id}">${this.esc(s.name)}</option>`).join('');
+      if ([...filterSel.options].some(o => o.value === prev)) filterSel.value = prev;
+    }
+    const modalSel = document.getElementById('sd-st-sup');
+    if (modalSel) {
+      const prev = modalSel.value || '';
+      modalSel.innerHTML = '<option value="">-- Chọn xưởng gia công --</option>' +
+        suppliers.map(s => `<option value="${s.id}">${this.esc(s.name)}</option>`).join('');
+      if ([...modalSel.options].some(o => o.value === prev)) modalSel.value = prev;
+    }
+  },
+
+  async loadStatements() {
+    const tbody = document.getElementById('sd-statements-tbody');
+    if (!tbody) return;
+    try {
+      const p = new URLSearchParams();
+      const sup = document.getElementById('sd-st-filter-sup')?.value || 'ALL';
+      const st = document.getElementById('sd-st-filter-status')?.value || 'ALL';
+      const q = (document.getElementById('sd-st-filter-q')?.value || '').trim();
+      if (sup && sup !== 'ALL') p.set('supplier_id', sup);
+      if (st && st !== 'ALL') p.set('status', st);
+      if (q) p.set('q', q);
+
+      const res = await fetch(`/api/supplier-debt/statements?${p.toString()}`);
+      const rows = await res.json();
+      if (!res.ok) throw new Error(rows.error || 'Lỗi tải bảng kê đối soát');
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:18px; color:var(--text-dim);">Chưa có bảng kê đối soát xưởng nào. Bấm <strong>+ Tạo Bảng Kê Đối Soát</strong> để lập bảng kê đầu tiên.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(s => {
+        const period = (s.date_from || s.date_to)
+          ? `${s.date_from ? this.fmtDate(s.date_from) : '...'} → ${s.date_to ? this.fmtDate(s.date_to) : '...'}`
+          : 'Theo lệnh đã chọn';
+        const diffHtml = s.diff_total
+          ? `<div style="font-size:11px; color:${s.diff_total > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">Lệch ERP: ${s.diff_total > 0 ? '+' : ''}${this.money(s.diff_total)}</div>`
+          : '';
+        return `
+          <tr>
+            <td class="cell-nowrap"><strong style="color:var(--primary-light);">${this.esc(s.code)}</strong></td>
+            <td style="max-width:220px;" class="cell-wrap">
+              <div style="font-weight:600; font-size:13px;">${this.esc(s.title)}</div>
+              <div style="font-size:11px; color:var(--text-dim);">Kỳ: ${this.esc(period)}</div>
+            </td>
+            <td><strong>${this.esc(s.supplier_name)}</strong></td>
+            <td style="text-align:center; font-weight:700;">${s.items_count || 0} lệnh</td>
+            <td style="text-align:right; font-weight:700;">
+              ${this.money(s.actual_total)}
+              ${diffHtml}
+            </td>
+            <td class="cell-nowrap">
+              <select class="form-control form-control-sm" style="font-size:12px; padding:4px 6px; min-width:148px;"
+                onchange="SupplierDebt.updateStatementStatus('${s.id}', this.value)">
+                <option value="DRAFT" ${s.status === 'DRAFT' ? 'selected' : ''}>📝 Nháp</option>
+                <option value="SENT" ${s.status === 'SENT' ? 'selected' : ''}>📤 Đã gửi xưởng</option>
+                <option value="CONFIRMED" ${s.status === 'CONFIRMED' ? 'selected' : ''}>✅ Xưởng đã xác nhận</option>
+                <option value="PAID" ${s.status === 'PAID' ? 'selected' : ''}>💰 Đã thanh toán</option>
+                <option value="CANCELLED" ${s.status === 'CANCELLED' ? 'selected' : ''}>❌ Đã hủy</option>
+              </select>
+            </td>
+            <td class="cell-nowrap" style="font-size:12px;">
+              <div>${this.fmtDate(s.created_at)}</div>
+              ${s.created_by ? `<div style="font-size:11px; color:var(--text-dim);">${this.esc(s.created_by)}</div>` : ''}
+            </td>
+            <td class="cell-nowrap">
+              <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:center;">
+                <button class="btn btn-secondary btn-sm" onclick="window.open('/api/supplier-debt/statements/${s.id}/export?format=html','_blank')" title="In / Lưu PDF bảng kê đối soát">🖨️ PDF</button>
+                <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/supplier-debt/statements/${s.id}/export?format=xlsx'" title="Tải Excel bảng kê đối soát">📊 Excel</button>
+                <button class="btn btn-secondary btn-sm" style="color:var(--accent-green);" onclick="SupplierDebt.openPayModal('${s.supplier_id}', '${this.esc(s.supplier_name).replace(/'/g, "\\'")}', ${Math.round(Number(s.actual_total) || 0)})" title="Thanh toán theo bảng kê này">💳 Trả</button>
+                <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.openStatementModal('${s.id}')" title="Sửa bảng kê">✏️ Sửa</button>
+                <button class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="SupplierDebt.deleteStatement('${s.id}', '${this.esc(s.code)}')" title="Xóa bảng kê">🗑️</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--accent-rose); padding:16px;">❌ ${this.esc(err.message)}</td></tr>`;
+    }
+  },
+
+  async updateStatementStatus(id, status) {
+    try {
+      const res = await fetch(`/api/supplier-debt/statements/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status })
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error || 'Lỗi cập nhật trạng thái bảng kê');
+        this.loadStatements();
+      }
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  async deleteStatement(id, code) {
+    if (!confirm(`Xóa bảng kê đối soát ${code}? Các lệnh in bên trong vẫn giữ nguyên.`)) return;
+    try {
+      const res = await fetch(`/api/supplier-debt/statements/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const d = await res.json();
+        throw new Error(d.error || 'Lỗi xóa bảng kê');
+      }
+      this.loadStatements();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  createStatementFromSelected() {
+    if (!this.activeSupplierId) { alert('Chưa chọn xưởng gia công'); return; }
+    const preIds = [...this.selectedItemIds];
+    this.openStatementModal(null, this.activeSupplierId, preIds);
+  },
+
+  async openStatementModal(statementId = null, preSupplierId = null, preItemIds = null) {
+    const isEdit = !!statementId;
+    document.getElementById('modal-sd-st-title').textContent = isEdit ? '✏️ Chỉnh Sửa Bảng Kê Đối Soát Xưởng' : '📋 Tạo Bảng Kê Đối Soát Xưởng';
+    document.getElementById('sd-st-id').value = statementId || '';
+    this.stSelectedIds = new Set();
+    this.stCandidateItems = [];
+    if (this.suppliersCache.length) this.populateSupplierSelects(this.suppliersCache);
+
+    const supSel = document.getElementById('sd-st-sup');
+    if (isEdit) {
+      const res = await fetch(`/api/supplier-debt/statements/${encodeURIComponent(statementId)}`);
+      if (!res.ok) { alert('Không tải được bảng kê đối soát'); return; }
+      const st = await res.json();
+      supSel.value = st.supplier_id;
+      supSel.disabled = true;
+      document.getElementById('sd-st-code').value = st.code || '';
+      document.getElementById('sd-st-title').value = st.title || 'BẢNG KÊ ĐỐI SOÁT CÔNG NỢ XƯỞNG GIA CÔNG';
+      document.getElementById('sd-st-status').value = st.status || 'DRAFT';
+      document.getElementById('sd-st-from').value = st.date_from || '';
+      document.getElementById('sd-st-to').value = st.date_to || '';
+      document.getElementById('sd-st-notes').value = st.notes || '';
+      (st.item_ids || []).forEach(id => this.stSelectedIds.add(id));
+      document.getElementById('modal-supplier-statement').classList.add('active');
+      await this.loadStatementCandidates(true);
+    } else {
+      supSel.disabled = false;
+      const defaultSup = preSupplierId || this.activeSupplierId || (document.getElementById('sd-st-filter-sup')?.value !== 'ALL' ? document.getElementById('sd-st-filter-sup')?.value : '');
+      supSel.value = defaultSup || '';
+      document.getElementById('sd-st-code').value = '';
+      document.getElementById('sd-st-title').value = 'BẢNG KÊ ĐỐI SOÁT CÔNG NỢ XƯỞNG GIA CÔNG';
+      document.getElementById('sd-st-status').value = 'DRAFT';
+      document.getElementById('sd-st-from').value = document.getElementById('sd-filter-from')?.value || '';
+      document.getElementById('sd-st-to').value = document.getElementById('sd-filter-to')?.value || '';
+      document.getElementById('sd-st-notes').value = '';
+      if (Array.isArray(preItemIds) && preItemIds.length) {
+        preItemIds.forEach(id => this.stSelectedIds.add(id));
+      }
+      document.getElementById('modal-supplier-statement').classList.add('active');
+      await this.loadStatementCandidates(Array.isArray(preItemIds) && preItemIds.length > 0);
+    }
+  },
+
+  async loadStatementCandidates(preserveSelection = false) {
+    const tbody = document.getElementById('sd-st-candidates-tbody');
+    const supId = document.getElementById('sd-st-sup')?.value || '';
+    if (!supId) {
+      if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">Chọn xưởng gia công để tải danh sách lệnh in.</td></tr>';
+      this.updateStatementSelectedSummary();
+      return;
+    }
+    if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">⏳ Đang tải danh sách lệnh in...</td></tr>';
+    try {
+      const p = new URLSearchParams({ supplier_id: supId });
+      const from = document.getElementById('sd-st-from')?.value || '';
+      const to = document.getElementById('sd-st-to')?.value || '';
+      const stId = document.getElementById('sd-st-id')?.value || '';
+      if (from) p.set('from', from);
+      if (to) p.set('to', to);
+      if (stId) p.set('statement_id', stId);
+
+      const res = await fetch(`/api/supplier-debt/statements/candidate-items?${p.toString()}`);
+      const items = await res.json();
+      if (!res.ok) throw new Error(items.error || 'Lỗi tải lệnh in');
+      this.stCandidateItems = items;
+
+      if (!preserveSelection) {
+        this.stSelectedIds.clear();
+        items.forEach(it => { if (!it.existing_statement_code) this.stSelectedIds.add(it.id); });
+      }
+      this.renderStatementCandidates();
+    } catch (err) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--accent-rose); padding:16px;">❌ ${this.esc(err.message)}</td></tr>`;
+    }
+  },
+
+  renderStatementCandidates() {
+    const tbody = document.getElementById('sd-st-candidates-tbody');
+    if (!tbody) return;
+    if (!this.stCandidateItems.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:var(--text-muted);">Không có lệnh in nào của xưởng trong khoảng thời gian này.</td></tr>';
+      this.updateStatementSelectedSummary();
+      return;
+    }
+    tbody.innerHTML = this.stCandidateItems.map(it => {
+      const checked = this.stSelectedIds.has(it.id);
+      const dupBadge = it.existing_statement_code
+        ? `<div style="font-size:10.5px; color:var(--accent-amber);">⚠ Đã thuộc ${this.esc(it.existing_statement_code)}</div>`
+        : '';
+      const stBadge = it.reconcile_status === 'MATCHED'
+        ? '<span class="badge badge-paid" style="font-size:10.5px;">✓ Khớp</span>'
+        : (it.reconcile_status === 'DISCREPANCY'
+          ? '<span class="badge badge-unpaid" style="font-size:10.5px;">⚠ Lệch</span>'
+          : '<span class="badge badge-draft" style="font-size:10.5px;">Chưa ĐS</span>');
+      return `
+        <tr>
+          <td style="text-align:center;">
+            <input type="checkbox" ${checked ? 'checked' : ''} onchange="SupplierDebt.toggleStatementCandidate('${it.id}', this.checked)">
+          </td>
+          <td class="cell-nowrap">
+            <strong style="color:var(--primary-light);">${this.esc(it.order_code)}</strong>
+            <div style="font-size:10.5px; color:var(--text-dim);">${this.fmtDate(it.order_date)}</div>
+          </td>
+          <td>
+            <strong>${this.esc(it.item_name)}</strong>
+            <div style="font-size:11px; color:var(--text-muted);">${it.quantity} ${this.esc(it.unit || '')}</div>
+            ${dupBadge}
+          </td>
+          <td style="text-align:right;">${this.money(it.total_cost)}</td>
+          <td style="text-align:right; font-weight:700; color:var(--primary-light);">${this.money(it.effective_cost)}</td>
+          <td>${stBadge}</td>
+        </tr>`;
+    }).join('');
+    this.updateStatementSelectedSummary();
+  },
+
+  toggleStatementCandidate(id, checked) {
+    if (checked) this.stSelectedIds.add(id);
+    else this.stSelectedIds.delete(id);
+    this.updateStatementSelectedSummary();
+  },
+
+  selectAllStatementCandidates(select) {
+    this.stSelectedIds.clear();
+    if (select) {
+      this.stCandidateItems.forEach(it => { if (!it.existing_statement_code) this.stSelectedIds.add(it.id); });
+    }
+    this.renderStatementCandidates();
+  },
+
+  updateStatementSelectedSummary() {
+    const el = document.getElementById('sd-st-selected-summary');
+    if (!el) return;
+    const chosen = this.stCandidateItems.filter(it => this.stSelectedIds.has(it.id));
+    const erpSum = chosen.reduce((a, i) => a + i.total_cost, 0);
+    const actSum = chosen.reduce((a, i) => a + i.effective_cost, 0);
+    el.innerHTML = `Đã chọn: <strong>${chosen.length} lệnh</strong> • Tổng giá ERP: <strong>${this.money(erpSum)}</strong> • Tổng chốt xưởng: <strong style="color:var(--primary-light);">${this.money(actSum)}</strong>`;
+  },
+
+  async saveStatement() {
+    const id = document.getElementById('sd-st-id')?.value || '';
+    const supplier_id = document.getElementById('sd-st-sup')?.value || '';
+    const item_ids = [...this.stSelectedIds];
+    if (!supplier_id) { alert('Vui lòng chọn xưởng gia công!'); return; }
+    if (!item_ids.length) { alert('Vui lòng chọn ít nhất 1 lệnh in đưa vào bảng kê!'); return; }
+
+    const payload = {
+      supplier_id,
+      code: document.getElementById('sd-st-code')?.value.trim() || '',
+      title: document.getElementById('sd-st-title')?.value.trim() || 'BẢNG KÊ ĐỐI SOÁT CÔNG NỢ XƯỞNG GIA CÔNG',
+      status: document.getElementById('sd-st-status')?.value || 'DRAFT',
+      date_from: document.getElementById('sd-st-from')?.value || '',
+      date_to: document.getElementById('sd-st-to')?.value || '',
+      notes: document.getElementById('sd-st-notes')?.value.trim() || '',
+      item_ids
+    };
+
+    try {
+      const url = id ? `/api/supplier-debt/statements/${encodeURIComponent(id)}` : '/api/supplier-debt/statements';
+      const res = await fetch(url, {
+        method: id ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu bảng kê đối soát');
+      document.getElementById('modal-supplier-statement').classList.remove('active');
+      this.loadStatements();
     } catch (err) {
       alert('❌ ' + err.message);
     }
