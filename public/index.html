@@ -1441,10 +1441,12 @@
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                   <select id="sd-detail-rec-filter" class="form-control form-control-sm" style="width:auto;" onchange="SupplierDebt.openDetail(SupplierDebt.activeSupplierId, true)">
-                    <option value="ALL">Tất cả trạng thái</option>
-                    <option value="UNRECONCILED">Chưa đối soát</option>
-                    <option value="MATCHED">✓ Đã khớp giá</option>
+                    <option value="NEED_RECONCILE" selected>🔍 Cần đối soát (chưa vào BK)</option>
+                    <option value="UNRECONCILED">Chưa đối soát (chưa vào BK)</option>
+                    <option value="MATCHED">✓ Đã khớp giá (chưa vào BK)</option>
                     <option value="DISCREPANCY">⚠ Có chênh lệch</option>
+                    <option value="IN_STATEMENT">📋 Đã tạo bảng kê đối soát</option>
+                    <option value="ALL">Tất cả (gồm cả đã vào BK)</option>
                   </select>
                   <button class="btn btn-accent btn-sm" onclick="SupplierDebt.bulkConfirmMatched()">✅ Khớp Giá Mục Đã Chọn</button>
                   <button class="btn btn-primary btn-sm" onclick="SupplierDebt.createStatementFromSelected()">📋 Tạo Bảng Kê Từ Mục Đã Chọn</button>

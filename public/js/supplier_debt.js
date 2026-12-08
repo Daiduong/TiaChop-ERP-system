@@ -139,8 +139,8 @@ window.SupplierDebt = {
 
     try {
       const p = this.getDateParams();
-      const recFilter = document.getElementById('sd-detail-rec-filter')?.value || 'ALL';
-      if (recFilter && recFilter !== 'ALL') p.set('reconcile_status', recFilter);
+      const recFilter = document.getElementById('sd-detail-rec-filter')?.value || 'NEED_RECONCILE';
+      if (recFilter) p.set('reconcile_status', recFilter);
 
       const res = await fetch(`/api/supplier-debt/${encodeURIComponent(supplierId)}/detail?${p.toString()}`);
       const data = await res.json();
@@ -442,6 +442,8 @@ window.SupplierDebt = {
         const d = await res.json();
         alert(d.error || 'Lỗi cập nhật trạng thái bảng kê');
         this.loadStatements();
+      } else {
+        this.loadSummary();
       }
     } catch (err) {
       alert('❌ ' + err.message);
@@ -457,6 +459,7 @@ window.SupplierDebt = {
         throw new Error(d.error || 'Lỗi xóa bảng kê');
       }
       this.loadStatements();
+      this.loadSummary();
     } catch (err) {
       alert('❌ ' + err.message);
     }
@@ -634,7 +637,8 @@ window.SupplierDebt = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi lưu bảng kê đối soát');
       document.getElementById('modal-supplier-statement').classList.remove('active');
-      this.loadStatements();
+      await this.loadStatements();
+      await this.loadSummary();
     } catch (err) {
       alert('❌ ' + err.message);
     }

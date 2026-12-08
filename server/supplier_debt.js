@@ -98,7 +98,12 @@ router.get('/summary', (req, res) => {
         COUNT(oi.id) AS items_count,
         COALESCE(SUM(oi.total_cost), 0) AS erp_total,
         COALESCE(SUM(COALESCE(oi.actual_supplier_cost, oi.total_cost)), 0) AS effective_total,
-        SUM(CASE WHEN COALESCE(oi.reconcile_status, 'UNRECONCILED') = 'UNRECONCILED' THEN 1 ELSE 0 END) AS unreconciled_count,
+        SUM(CASE WHEN COALESCE(oi.reconcile_status, 'UNRECONCILED') = 'UNRECONCILED'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM supplier_statement_items ssi
+                    JOIN supplier_statements ss ON ss.id = ssi.statement_id
+                    WHERE ssi.order_item_id = oi.id AND ss.status != 'CANCELLED'
+                  ) THEN 1 ELSE 0 END) AS unreconciled_count,
         SUM(CASE WHEN oi.reconcile_status = 'MATCHED' THEN 1 ELSE 0 END) AS matched_count,
         SUM(CASE WHEN oi.reconcile_status = 'DISCREPANCY' THEN 1 ELSE 0 END) AS discrepancy_count,
         SUM(CASE WHEN oi.status = 'PRINTING' THEN 1 ELSE 0 END) AS printing_count
@@ -203,6 +208,13 @@ router.get('/statements/candidate-items', (req, res) => {
     const params = [supplier_id];
     if (from) { where.push("date(o.created_at, '+7 hours') >= ?"); params.push(from); }
     if (to) { where.push("date(o.created_at, '+7 hours') <= ?"); params.push(to); }
+    // Ẩn các lệnh đã thuộc bảng kê đối soát khác (trừ bảng kê đang sửa)
+    where.push(`NOT EXISTS (
+      SELECT 1 FROM supplier_statement_items ssi_ex
+      JOIN supplier_statements ss_ex ON ss_ex.id = ssi_ex.statement_id
+      WHERE ssi_ex.order_item_id = oi.id AND ss_ex.status != 'CANCELLED' AND ss_ex.id != ?
+    )`);
+    params.push(statement_id || '');
 
     const items = db.prepare(`
       SELECT
@@ -575,9 +587,28 @@ router.get('/:supplierId/detail', (req, res) => {
       txWhere.push("date(created_at, '+7 hours') <= ?");
       txParams.push(to);
     }
-    if (reconcile_status && reconcile_status !== 'ALL') {
+    const notInStatementSql = `NOT EXISTS (
+      SELECT 1 FROM supplier_statement_items ssi_f
+      JOIN supplier_statements ss_f ON ss_f.id = ssi_f.statement_id
+      WHERE ssi_f.order_item_id = oi.id AND ss_f.status != 'CANCELLED'
+    )`;
+    const inStatementSql = `EXISTS (
+      SELECT 1 FROM supplier_statement_items ssi_f
+      JOIN supplier_statements ss_f ON ss_f.id = ssi_f.statement_id
+      WHERE ssi_f.order_item_id = oi.id AND ss_f.status != 'CANCELLED'
+    )`;
+
+    const filterMode = reconcile_status || 'NEED_RECONCILE';
+    if (filterMode === 'NEED_RECONCILE') {
+      where.push(notInStatementSql);
+    } else if (filterMode === 'IN_STATEMENT') {
+      where.push(inStatementSql);
+    } else if (filterMode === 'UNRECONCILED' || filterMode === 'MATCHED') {
+      where.push(notInStatementSql);
       where.push("COALESCE(oi.reconcile_status, 'UNRECONCILED') = ?");
-      params.push(reconcile_status);
+      params.push(filterMode);
+    } else if (filterMode === 'DISCREPANCY') {
+      where.push("COALESCE(oi.reconcile_status, 'UNRECONCILED') = 'DISCREPANCY'");
     }
 
     const items = db.prepare(`
@@ -588,7 +619,11 @@ router.get('/:supplierId/detail', (req, res) => {
         COALESCE(oi.reconcile_note, '') AS reconcile_note,
         oi.reconciled_at, oi.reconciled_by,
         o.code AS order_code, o.created_at AS order_date, o.delivery_deadline, o.status AS order_status,
-        c.name AS customer_name
+        c.name AS customer_name,
+        (SELECT ss_c.code FROM supplier_statement_items ssi_c
+         JOIN supplier_statements ss_c ON ss_c.id = ssi_c.statement_id
+         WHERE ssi_c.order_item_id = oi.id AND ss_c.status != 'CANCELLED'
+         ORDER BY ss_c.created_at DESC LIMIT 1) AS statement_code
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       LEFT JOIN customers c ON c.id = o.customer_id
