@@ -9,8 +9,8 @@ const PORT = process.env.PORT || 4000;
 
 // Middleware
 app.use(cors());
-// Giữ raw body để xác thực chữ ký X-Hub-Signature-256 của Meta
-app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
+// Giữ raw body để xác thực chữ ký X-Hub-Signature-256 của Meta (tăng limit 15mb để hỗ trợ upload Excel/PDF/Ảnh đối soát)
+app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve static frontend

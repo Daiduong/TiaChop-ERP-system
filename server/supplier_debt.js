@@ -994,5 +994,444 @@ router.get('/:supplierId/export', async (req, res) => {
   }
 });
 
+// ==========================================
+// 7. TỰ ĐỘNG ĐỐI SOÁT TỪ FILE EXCEL / ẢNH / PDF / DÁN ZALO (PHƯƠNG ÁN 1)
+// ==========================================
+function normText(str) {
+  return String(str || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseMoneyVal(val) {
+  if (typeof val === 'number') return Math.round(val);
+  let s = String(val || '').trim().toLowerCase();
+  if (!s) return 0;
+  // Hỗ trợ dạng "450k" -> 450000
+  const kMatch = s.match(/^(\d+(?:[.,]\d+)?)\s*k$/);
+  if (kMatch) return Math.round(parseFloat(kMatch[1].replace(',', '.')) * 1000);
+  // Bỏ ký tự tiền tệ, dấu chấm/phẩy hàng nghìn
+  s = s.replace(/[đvnd\s]/g, '');
+  if (/^\d{1,3}([.,]\d{3})+$/.test(s)) {
+    return parseInt(s.replace(/[.,]/g, ''), 10) || 0;
+  }
+  const num = parseFloat(s.replace(/,/g, ''));
+  return Number.isNaN(num) ? 0 : Math.round(num);
+}
+
+function parseDateIso(val) {
+  if (!val) return '';
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return new Date(val.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+  }
+  const s = String(val).trim();
+  const m1 = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+  if (m1) {
+    const y = m1[3].length === 2 ? '20' + m1[3] : m1[3];
+    return `${y}-${m1[2].padStart(2, '0')}-${m1[1].padStart(2, '0')}`;
+  }
+  const m2 = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (m2) return `${m2[1]}-${m2[2].padStart(2, '0')}-${m2[3].padStart(2, '0')}`;
+  return '';
+}
+
+async function parseWorkshopExcelBuffer(buffer) {
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  if (!ws) throw new Error('File Excel không có sheet dữ liệu nào');
+
+  const rawRows = [];
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    const vals = [];
+    for (let c = 1; c <= row.cellCount; c++) {
+      let v = row.getCell(c).value;
+      if (v && typeof v === 'object') {
+        if (v.result !== undefined) v = v.result;
+        else if (v.text !== undefined) v = v.text;
+        else if (Array.isArray(v.richText)) v = v.richText.map(r => r.text).join('');
+      }
+      vals.push(v ?? '');
+    }
+    rawRows.push(vals);
+  });
+
+  // Tự động dò hàng tiêu đề (chứa "tên", "nội dung", "quy cách", "thành tiền", "số tiền"...)
+  let headerIdx = -1;
+  let colMap = { date: -1, code: -1, name: -1, specsCols: [], qty: -1, unit: -1, unitPrice: -1, amount: -1 };
+  for (let i = 0; i < Math.min(15, rawRows.length); i++) {
+    const cells = rawRows[i].map(v => normText(v));
+    const idxAmount = cells.findIndex(c => /thanh tien|tong tien|so tien|gia chot|tien in|cong tien|amount|total/.test(c));
+    let idxName = cells.findIndex(c => /ten|noi dung|dien giai|san pham|an pham|hang hoa|bai in/.test(c));
+    if (idxName < 0) {
+      idxName = cells.findIndex(c => /quy cach/.test(c));
+    }
+    if (idxAmount >= 0 || idxName >= 0) {
+      headerIdx = i;
+      colMap.amount = idxAmount;
+      colMap.name = idxName;
+      colMap.date = cells.findIndex(c => /ngay|date/.test(c));
+      colMap.code = cells.findIndex(c => /ma don|so don|order|ma phieu|ma hang/.test(c));
+      colMap.qty = cells.findIndex(c => /^sl$|so luong|qty/.test(c));
+      colMap.unit = cells.findIndex(c => /^dvt$|don vi|unit/.test(c));
+      colMap.unitPrice = cells.findIndex(c => /don gia|gia le|unit price/.test(c));
+      // Gom tất cả cột mô tả quy cách / kích thước / chất liệu / gia công / ghi chú (khác cột name)
+      colMap.specsCols = [];
+      cells.forEach((c, ci) => {
+        if (ci === colMap.name || ci === colMap.amount || ci === colMap.date || ci === colMap.code || ci === colMap.qty || ci === colMap.unit || ci === colMap.unitPrice) return;
+        if (/quy cach|mo ta|chi tiet|kich thuoc|chat lieu|gia cong|ghi chu|thong so|spec|desc|size|material|note/.test(c)) {
+          colMap.specsCols.push(ci);
+        }
+      });
+      break;
+    }
+  }
+
+  const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+  const out = [];
+  for (let i = startRow; i < rawRows.length; i++) {
+    const r = rawRows[i];
+    const joinedNorm = normText(r.join(' '));
+    if (!joinedNorm) continue;
+    // Bỏ qua dòng tổng kết
+    if (/^(tong|tong cong|cong|total|subtotal|da thanh toan|con phai tra|con no)\b/.test(joinedNorm)) continue;
+
+    let amount = colMap.amount >= 0 ? parseMoneyVal(r[colMap.amount]) : 0;
+    // Nếu không tìm thấy cột tiền rõ ràng, lấy số lớn nhất (>= 1000) từ phải qua trái
+    if (amount <= 0) {
+      for (let c = r.length - 1; c >= 0; c--) {
+        const mv = parseMoneyVal(r[c]);
+        if (mv >= 1000 && c !== colMap.qty && c !== colMap.unitPrice) { amount = mv; break; }
+      }
+    }
+    if (amount <= 0) continue;
+
+    let itemName = colMap.name >= 0 ? String(r[colMap.name] || '').trim() : '';
+    if (!itemName) {
+      // Lấy ô text dài nhất không phải số thuần
+      const textCells = r.map(v => String(v || '').trim()).filter(s => s && !/^[\d.,\s]+$/.test(s));
+      itemName = textCells.sort((a, b) => b.length - a.length)[0] || `Dòng ${i + 1}`;
+    }
+    const specsParts = colMap.specsCols
+      .map(ci => String(r[ci] || '').trim())
+      .filter(Boolean);
+    const specs = specsParts.join(' • ');
+    const orderCode = colMap.code >= 0 ? String(r[colMap.code] || '').trim() : ((`${itemName} ${specs}`.match(/(?:DH|WP|BG)[_\-]?\d{4,}/i) || [])[0] || '');
+    const qty = colMap.qty >= 0 ? (parseInt(String(r[colMap.qty] || '').replace(/[^\d]/g, ''), 10) || 0) : 0;
+    const unit = colMap.unit >= 0 ? String(r[colMap.unit] || '').trim() : '';
+    const unitPrice = colMap.unitPrice >= 0 ? parseMoneyVal(r[colMap.unitPrice]) : 0;
+    const date = colMap.date >= 0 ? parseDateIso(r[colMap.date]) : '';
+
+    out.push({ row_no: out.length + 1, date, order_code: orderCode, item_name: itemName, specs, quantity: qty, unit, unit_price: unitPrice, amount });
+  }
+  return out;
+}
+
+function parseWorkshopTabularText(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const out = [];
+  for (const line of lines) {
+    const norm = normText(line);
+    if (/^(stt|ngay|ma don|tong|tong cong|cong|total)\b/.test(norm)) continue;
+    const parts = line.includes('\t') ? line.split('\t') : (line.includes('|') ? line.split('|') : line.split(/[,;]/));
+    if (parts.length < 2) continue;
+
+    let amount = 0;
+    let amountIdx = -1;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const mv = parseMoneyVal(parts[i]);
+      if (mv >= 1000) { amount = mv; amountIdx = i; break; }
+    }
+    if (amount <= 0) continue;
+
+    const datePart = parts.find(p => /^\d{1,2}[\/\-]\d{1,2}([\/\-]\d{2,4})?$/.test(p.trim()));
+    const codeMatch = line.match(/(?:DH|WP|BG)[_\-]?\d{4,}/i);
+    const textParts = parts
+      .filter((p, idx) => idx !== amountIdx && p !== datePart && !/^\d{1,6}$/.test(p.trim()))
+      .map(s => s.trim())
+      .filter(Boolean);
+    const itemName = textParts[0] || line;
+    const specs = textParts.length > 1 ? textParts.slice(1).join(' • ') : '';
+    const qtyPart = parts.find((p, idx) => idx !== amountIdx && /^\d{1,6}$/.test(p.trim()));
+
+    out.push({
+      row_no: out.length + 1,
+      date: parseDateIso(datePart || ''),
+      order_code: codeMatch ? codeMatch[0] : '',
+      item_name: itemName.slice(0, 180),
+      specs: specs.slice(0, 300),
+      quantity: qtyPart ? parseInt(qtyPart.trim(), 10) : 0,
+      amount
+    });
+  }
+  return out;
+}
+
+const WORKSHOP_EXTRACT_SCHEMA = {
+  type: 'object',
+  properties: {
+    rows: {
+      type: 'array',
+      description: 'Danh sách từng dòng lệnh in trong bảng kê của xưởng (bỏ qua dòng tiêu đề và dòng tổng cộng)',
+      items: {
+        type: 'object',
+        properties: {
+          date: { type: 'string', description: 'Ngày đặt/in dạng YYYY-MM-DD (để rỗng nếu không có)' },
+          order_code: { type: 'string', description: 'Mã đơn hàng nếu có (VD: DH_123456, WP_123456), không có thì rỗng' },
+          item_name: { type: 'string', description: 'Tên sản phẩm / nội dung bài in' },
+          specs: { type: 'string', description: 'Quy cách, kích thước, chất liệu, gia công, ghi chú chi tiết của bài in (để rỗng nếu không có)' },
+          quantity: { type: 'integer', description: 'Số lượng (0 nếu không rõ)' },
+          amount: { type: 'number', description: 'Thành tiền của dòng đó tính bằng VNĐ (số nguyên, bỏ dấu chấm/phẩy)' }
+        },
+        required: ['item_name', 'amount']
+      }
+    }
+  },
+  required: ['rows']
+};
+
+async function parseWorkshopWithGemini({ base64, mimeType, rawText }) {
+  const { getAIConfig } = require('./ai_assistant');
+  const { GoogleGenAI } = require('@google/genai');
+  const cfg = getAIConfig();
+  if (!cfg.gemini_api_key) {
+    throw new Error('Chưa cấu hình Google AI Studio API Key trong Quản Trị Hệ Thống → Trợ Lý AI Gemini (cần API Key để đọc Ảnh/PDF/Tin nhắn Zalo tự động).');
+  }
+
+  const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+  const promptText = `Hãy trích xuất chính xác toàn bộ các dòng lệnh in / hạng mục tính tiền từ bảng kê đối soát công nợ của xưởng in dưới đây.
+Quy tắc:
+- Chỉ lấy các dòng chi tiết sản phẩm/lệnh in, KHÔNG lấy dòng Tổng cộng / Đã thanh toán / Còn lại.
+- Nếu có cột Quy cách / Kích thước / Chất liệu / Gia công / Ghi chú, hãy trích xuất đầy đủ vào trường specs.
+- Số tiền (amount) phải là số nguyên VNĐ chính xác (VD: 1.250.000 -> 1250000, 450k -> 450000).
+- Nếu có ngày (DD/MM/YYYY), chuyển sang YYYY-MM-DD.
+- Trả về đúng JSON theo schema yêu cầu.${rawText ? `\n\nNội dung bảng kê:\n"""\n${rawText}\n"""` : ''}`;
+
+  const input = base64 && mimeType
+    ? [
+        { type: 'text', text: promptText },
+        { type: mimeType === 'application/pdf' ? 'document' : 'image', data: base64, mime_type: mimeType }
+      ]
+    : promptText;
+
+  const interaction = await ai.interactions.create({
+    model: cfg.gemini_model || 'gemini-4-hydrogen',
+    input,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: WORKSHOP_EXTRACT_SCHEMA
+    },
+    store: false
+  });
+
+  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  return (parsed.rows || [])
+    .filter(r => parseMoneyVal(r.amount) > 0)
+    .map((r, idx) => ({
+      row_no: idx + 1,
+      date: parseDateIso(r.date || ''),
+      order_code: String(r.order_code || '').trim(),
+      item_name: String(r.item_name || `Dòng ${idx + 1}`).trim(),
+      specs: String(r.specs || '').trim(),
+      quantity: parseInt(r.quantity, 10) || 0,
+      amount: parseMoneyVal(r.amount)
+    }));
+}
+
+function matchWorkshopRowsWithErp(workshopRows, erpItems) {
+  const tokenSet = (s) => new Set(normText(s).split(' ').filter(w => w.length >= 2));
+  const usedErpIds = new Set();
+
+  // Tính điểm cho tất cả cặp (workshopRow, erpItem) rồi ghép tham lam 1-1 theo điểm cao nhất
+  const pairs = [];
+  workshopRows.forEach((wr, wi) => {
+    const wTokens = tokenSet(`${wr.item_name} ${wr.specs || ''} ${wr.order_code}`);
+    const wCodeNorm = normText(wr.order_code).replace(/\s+/g, '');
+    const wDigits = (String(wr.order_code || `${wr.item_name} ${wr.specs || ''}`).match(/\d{5,}/g) || []);
+
+    erpItems.forEach((ei) => {
+      let score = 0;
+      const eCodeNorm = normText(ei.order_code).replace(/\s+/g, '');
+      const eDigits = (String(ei.order_code || '').match(/\d{5,}/g) || []);
+
+      // 1. Khớp mã đơn hàng (điểm cực cao)
+      if (wCodeNorm && eCodeNorm && (eCodeNorm.includes(wCodeNorm) || wCodeNorm.includes(eCodeNorm))) {
+        score += 100;
+      } else if (wDigits.length && eDigits.some(ed => wDigits.some(wd => ed.endsWith(wd) || wd.endsWith(ed)))) {
+        score += 90;
+      }
+
+      // 2. Độ tương đồng tên sản phẩm + quy cách + tên khách
+      const eTokens = tokenSet(`${ei.item_name} ${ei.specs || ''} ${ei.size || ''} ${ei.customer_name || ''}`);
+      let overlap = 0;
+      wTokens.forEach(t => { if (eTokens.has(t)) overlap++; });
+      const denom = Math.max(1, Math.min(wTokens.size, eTokens.size));
+      const sim = overlap / denom;
+      score += Math.round(sim * 45);
+
+      // 3. Khớp ngày đặt
+      const eDate = String(ei.order_date || '').slice(0, 10);
+      if (wr.date && eDate) {
+        const diffDays = Math.abs((new Date(wr.date) - new Date(eDate)) / 86400000);
+        if (diffDays === 0) score += 24;
+        else if (diffDays <= 2) score += 12;
+        else if (diffDays <= 5) score += 5;
+      }
+
+      // 4. Khớp số lượng
+      if (wr.quantity > 0 && Number(ei.quantity) > 0 && wr.quantity === Number(ei.quantity)) {
+        score += 22;
+      }
+
+      // 5. Khớp số tiền
+      const diffAmt = Math.abs(wr.amount - ei.total_cost);
+      if (diffAmt <= 1000) score += 32;
+      else if (ei.total_cost > 0 && diffAmt / ei.total_cost <= 0.1) score += 16;
+      else if (ei.total_cost > 0 && diffAmt / ei.total_cost <= 0.25) score += 6;
+
+      if (score >= 35) {
+        pairs.push({ wi, erpId: ei.id, score, diffAmt });
+      }
+    });
+  });
+
+  pairs.sort((a, b) => b.score - a.score || a.diffAmt - b.diffAmt);
+
+  const matchedByWorkshopIdx = new Map();
+  const erpById = new Map(erpItems.map(e => [e.id, e]));
+  for (const p of pairs) {
+    if (matchedByWorkshopIdx.has(p.wi) || usedErpIds.has(p.erpId)) continue;
+    matchedByWorkshopIdx.set(p.wi, { erp: erpById.get(p.erpId), score: p.score });
+    usedErpIds.add(p.erpId);
+  }
+
+  const exact_matches = [];
+  const price_diffs = [];
+  const unmatched_workshop = [];
+
+  workshopRows.forEach((wr, wi) => {
+    const hit = matchedByWorkshopIdx.get(wi);
+    if (!hit) {
+      unmatched_workshop.push({ workshop: wr, status: 'UNMATCHED_WORKSHOP' });
+      return;
+    }
+    const diff = wr.amount - hit.erp.total_cost;
+    const entry = {
+      workshop: wr,
+      erp: hit.erp,
+      score: hit.score,
+      diff,
+      status: Math.abs(diff) <= 1000 ? 'EXACT_MATCH' : 'PRICE_DIFF'
+    };
+    if (entry.status === 'EXACT_MATCH') exact_matches.push(entry);
+    else price_diffs.push(entry);
+  });
+
+  const unmatched_erp = erpItems.filter(e => !usedErpIds.has(e.id));
+
+  return {
+    summary: {
+      workshop_rows_count: workshopRows.length,
+      workshop_total: workshopRows.reduce((a, r) => a + r.amount, 0),
+      exact_count: exact_matches.length,
+      price_diff_count: price_diffs.length,
+      unmatched_workshop_count: unmatched_workshop.length,
+      unmatched_erp_count: unmatched_erp.length
+    },
+    exact_matches,
+    price_diffs,
+    unmatched_workshop,
+    unmatched_erp
+  };
+}
+
+router.post('/:supplierId/auto-reconcile', async (req, res) => {
+  try {
+    const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.supplierId);
+    if (!supplier) return res.status(404).json({ error: 'Không tìm thấy xưởng gia công' });
+
+    const { file_name, mime_type, file_base64, raw_text, from, to } = req.body || {};
+    let workshopRows = [];
+    let source = 'EXCEL';
+
+    if (file_base64) {
+      const ext = String(file_name || '').toLowerCase();
+      const buf = Buffer.from(String(file_base64), 'base64');
+      if (ext.endsWith('.xlsx') || String(mime_type).includes('spreadsheet')) {
+        workshopRows = await parseWorkshopExcelBuffer(buf);
+        source = 'EXCEL';
+      } else if (ext.endsWith('.csv') || ext.endsWith('.txt')) {
+        workshopRows = parseWorkshopTabularText(buf.toString('utf8'));
+        source = 'TEXT';
+      } else {
+        // Ảnh chụp (PNG/JPG/WEBP) hoặc PDF -> Gemini AI đọc bảng kê
+        const detectedMime = mime_type || (ext.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+        workshopRows = await parseWorkshopWithGemini({ base64: file_base64, mimeType: detectedMime });
+        source = 'GEMINI_VISION';
+      }
+    } else if (raw_text && String(raw_text).trim()) {
+      workshopRows = parseWorkshopTabularText(raw_text);
+      source = 'TEXT';
+      // Nếu văn bản Zalo tự do không tách được dạng bảng -> dùng Gemini AI đọc
+      if (workshopRows.length === 0) {
+        workshopRows = await parseWorkshopWithGemini({ rawText: raw_text });
+        source = 'GEMINI_TEXT';
+      }
+    } else {
+      return res.status(400).json({ error: 'Vui lòng tải lên file Excel / Ảnh / PDF hoặc dán nội dung bảng kê xưởng gửi.' });
+    }
+
+    if (!workshopRows.length) {
+      return res.status(400).json({ error: 'Không trích xuất được dòng tính tiền nào từ bảng kê đã gửi. Vui lòng kiểm tra lại file hoặc dán rõ hơn.' });
+    }
+
+    // Lấy danh sách lệnh in chưa vào bảng kê đối soát của xưởng này
+    const where = [
+      "o.type = 'ORDER'",
+      "o.status != 'CANCELLED'",
+      "oi.supplier_id = ?",
+      `NOT EXISTS (
+        SELECT 1 FROM supplier_statement_items ssi_x
+        JOIN supplier_statements ss_x ON ss_x.id = ssi_x.statement_id
+        WHERE ssi_x.order_item_id = oi.id AND ss_x.status != 'CANCELLED'
+      )`
+    ];
+    const params = [supplier.id];
+    if (from) { where.push("date(o.created_at, '+7 hours') >= ?"); params.push(from); }
+    if (to) { where.push("date(o.created_at, '+7 hours') <= ?"); params.push(to); }
+
+    const erpItems = db.prepare(`
+      SELECT oi.id, oi.order_id, oi.item_name, oi.size, oi.specs, oi.quantity, oi.unit, oi.total_cost, oi.actual_supplier_cost,
+             o.code AS order_code, o.created_at AS order_date, c.name AS customer_name
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      LEFT JOIN customers c ON c.id = o.customer_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY o.created_at DESC
+      LIMIT 500
+    `).all(...params).map(it => ({
+      ...it,
+      total_cost: Math.round(Number(it.total_cost) || 0)
+    }));
+
+    const matched = matchWorkshopRowsWithErp(workshopRows, erpItems);
+    res.json({
+      success: true,
+      source,
+      supplier: { id: supplier.id, name: supplier.name },
+      ...matched,
+      erp_candidates: erpItems
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 module.exports = router;
 

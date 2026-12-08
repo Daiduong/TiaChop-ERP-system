@@ -1448,7 +1448,8 @@
                     <option value="IN_STATEMENT">📋 Đã tạo bảng kê đối soát</option>
                     <option value="ALL">Tất cả (gồm cả đã vào BK)</option>
                   </select>
-                  <button class="btn btn-accent btn-sm" onclick="SupplierDebt.bulkConfirmMatched()">✅ Khớp Giá Mục Đã Chọn</button>
+                  <button class="btn btn-accent btn-sm" onclick="SupplierDebt.openAutoReconcileModal()" title="Tải file Excel / Ảnh / PDF hoặc dán bảng kê xưởng gửi để tự động dò khớp">🤖 Tự Động Đối Soát (Excel/Ảnh/Zalo)</button>
+                  <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.bulkConfirmMatched()">✅ Khớp Giá Mục Đã Chọn</button>
                   <button class="btn btn-primary btn-sm" onclick="SupplierDebt.createStatementFromSelected()">📋 Tạo Bảng Kê Từ Mục Đã Chọn</button>
                   <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.exportActive('html')">🖨️ In Phiếu Đối Soát (PDF)</button>
                   <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.exportActive('xlsx')">📊 Xuất Excel</button>
@@ -3740,6 +3741,123 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" onclick="document.getElementById('modal-supplier-statement').classList.remove('active')">Hủy</button>
         <button class="btn btn-primary" onclick="SupplierDebt.saveStatement()">💾 Lưu Bảng Kê Đối Soát</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL TỰ ĐỘNG ĐỐI SOÁT CÔNG NỢ XƯỞNG (EXCEL / ẢNH / PDF / ZALO) -->
+  <div class="modal-overlay" id="modal-sd-auto-reconcile">
+    <div class="modal-dialog" style="max-width:960px;">
+      <div class="modal-header">
+        <h3 id="modal-sd-auto-title">🤖 Tự Động Đối Soát Công Nợ Xưởng</h3>
+        <button class="modal-close-btn" onclick="document.getElementById('modal-sd-auto-reconcile').classList.remove('active')">&times;</button>
+      </div>
+      <div class="modal-body" style="max-height:78vh; overflow-y:auto;">
+        <input type="hidden" id="sd-auto-sup-id">
+
+        <!-- Bước 1: Tải file hoặc dán nội dung bảng kê xưởng gửi -->
+        <div id="sd-auto-input-box" style="background:rgba(14,165,233,0.06); border:1px dashed var(--primary); border-radius:10px; padding:14px; margin-bottom:14px;">
+          <div style="font-size:13px; font-weight:700; color:var(--primary-light); margin-bottom:8px;">
+            📥 Cách 1: Chọn file bảng kê xưởng gửi (Excel <code>.xlsx</code>, <code>.csv</code>, Ảnh chụp <code>.png/.jpg</code>, hoặc <code>.pdf</code>)
+          </div>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer; margin:0;">
+              📂 Chọn File Bảng Kê Xưởng
+              <input type="file" id="sd-auto-file" accept=".xlsx,.csv,.txt,.pdf,image/*" style="display:none;" onchange="SupplierDebt.onAutoReconcileFileChange(this)">
+            </label>
+            <span id="sd-auto-file-label" style="font-size:12px; color:var(--text-muted);">Chưa chọn file (hỗ trợ tối đa 10MB)</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-sd-auto-clear-file" style="display:none;" onclick="SupplierDebt.clearAutoReconcileFile()">✕ Bỏ file</button>
+          </div>
+
+          <div style="font-size:13px; font-weight:700; color:var(--primary-light); margin-bottom:6px;">
+            📋 Cách 2: Hoặc dán (Paste) trực tiếp bảng từ Excel / tin nhắn Zalo của xưởng vào đây
+          </div>
+          <textarea id="sd-auto-raw-text" class="form-control" rows="4" style="font-size:12.5px;" placeholder="VD: copy các dòng từ Excel hoặc tin nhắn Zalo của xưởng dán vào đây...&#10;04/11/2026 | DH_91010855 | Flyer A4 | 60 | 251.580&#10;03/11/2026 | Namecard An Nguyễn | 1 hộp | 50.000"></textarea>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px;">
+            <span id="sd-auto-status" style="font-size:12px; color:var(--text-muted);">Hệ thống tự so khớp theo Mã đơn, Tên bài, Ngày, SL &amp; Số tiền (dùng Gemini AI khi đọc Ảnh/PDF/Zalo).</span>
+            <button type="button" class="btn btn-primary" id="btn-sd-auto-run" onclick="SupplierDebt.runAutoReconcile()">⚡ Phân Tích &amp; Tự Động Dò Khớp</button>
+          </div>
+        </div>
+
+        <!-- Bước 2: Kết quả tự động dò khớp (3 nhóm Xanh / Vàng / Đỏ) -->
+        <div id="sd-auto-results-wrap" style="display:none;">
+          <div id="sd-auto-kpi-bar" style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-bottom:12px;"></div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">
+            💡 <strong>Mẹo:</strong> Bấm trực tiếp vào <strong>bất kỳ dòng nào</strong> (dù đã khớp, lệch giá hay chưa khớp) để xem chi tiết quy cách &amp; chọn ghép lại lệnh ERP chính xác.
+          </div>
+          <div id="sd-auto-results-body"></div>
+        </div>
+      </div>
+      <div class="modal-footer" id="sd-auto-footer" style="display:none;">
+        <button class="btn btn-secondary" onclick="document.getElementById('modal-sd-auto-reconcile').classList.remove('active')">Đóng</button>
+        <button class="btn btn-accent" onclick="SupplierDebt.applyAutoReconcile(false)">✅ Lưu Kết Quả Đối Soát</button>
+        <button class="btn btn-primary" onclick="SupplierDebt.applyAutoReconcile(true)">📋 Duyệt Khớp &amp; Tạo Luôn Bảng Kê</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL CON: ĐỐI CHIẾU & SO KHỚP LẠI TỪNG DÒNG -->
+  <div class="modal-overlay" id="modal-sd-row-inspect" style="z-index:1100;">
+    <div class="modal-dialog" style="max-width:860px;">
+      <div class="modal-header">
+        <h3 id="modal-sd-inspect-title">🔍 Đối Chiếu &amp; So Khớp Lại Dòng Xưởng</h3>
+        <button class="modal-close-btn" onclick="document.getElementById('modal-sd-row-inspect').classList.remove('active')">&times;</button>
+      </div>
+      <div class="modal-body" style="max-height:78vh; overflow-y:auto;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:14px;">
+          <!-- Bên trái: Thông tin xưởng báo -->
+          <div style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); border-radius:10px; padding:12px;">
+            <div style="font-size:12px; font-weight:800; color:#fbbf24; margin-bottom:6px;">🏭 THÔNG TIN XƯỞNG BÁO</div>
+            <div id="sd-inspect-workshop-info" style="font-size:12.5px; line-height:1.55;"></div>
+          </div>
+          <!-- Bên phải: Lệnh ERP đang ghép -->
+          <div style="background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span style="font-size:12px; font-weight:800; color:var(--primary-light);">📋 LỆNH ERP ĐANG GHÉP</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-sd-inspect-unlink" style="padding:2px 8px; font-size:11px; color:var(--accent-rose);" onclick="SupplierDebt.unlinkInspectRow()">✕ Bỏ ghép</button>
+            </div>
+            <div id="sd-inspect-erp-info" style="font-size:12.5px; line-height:1.55;"></div>
+          </div>
+        </div>
+
+        <!-- Chỉnh giá chốt & ghi chú nếu đang có lệnh ghép -->
+        <div id="sd-inspect-price-bar" style="display:none; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); border-radius:10px; padding:10px 12px; margin-bottom:14px;">
+          <div class="form-row" style="margin-bottom:0;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Giá chốt cuối cùng (VNĐ)</label>
+              <input type="number" id="sd-inspect-final-price" class="form-control form-control-sm" min="0" step="1000" style="font-weight:700;">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Ghi chú đối soát</label>
+              <input type="text" id="sd-inspect-note" class="form-control form-control-sm" placeholder="VD: Đã kiểm tra lại giá xưởng đúng...">
+            </div>
+          </div>
+        </div>
+
+        <!-- Tìm & chọn lại lệnh ERP để so khớp -->
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <strong style="font-size:13px;">🔄 Chọn / Đổi Lệnh ERP Để So Khớp (gợi ý gần giá nhất xếp lên đầu):</strong>
+          <input type="text" id="sd-inspect-search" class="form-control form-control-sm" style="width:260px;" placeholder="🔍 Tìm mã đơn, tên bài, khách, giá..." oninput="SupplierDebt.renderInspectCandidates()">
+        </div>
+        <div class="table-responsive" style="max-height:260px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:8px;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Mã Đơn / Ngày</th>
+                <th>Ấn Phẩm &amp; Quy Cách</th>
+                <th style="text-align:right;">Giá ERP</th>
+                <th style="text-align:right;">Lệch So Với Xưởng</th>
+                <th style="text-align:center;">Chọn Ghép</th>
+              </tr>
+            </thead>
+            <tbody id="sd-inspect-candidates-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="document.getElementById('modal-sd-row-inspect').classList.remove('active')">Đóng</button>
+        <button class="btn btn-primary" onclick="SupplierDebt.saveInspectChanges()">✅ Xác Nhận Khớp 100%</button>
       </div>
     </div>
   </div>

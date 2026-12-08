@@ -113,6 +113,7 @@ window.SupplierDebt = {
             <td class="cell-nowrap">
               <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:center;">
                 <button class="btn btn-primary btn-sm" onclick="SupplierDebt.openDetail('${s.id}')" title="Xem lệnh in & đối soát từng mục">🔍 Đối Soát</button>
+                <button class="btn btn-accent btn-sm" onclick="SupplierDebt.openAutoReconcileModal('${s.id}', '${this.esc(s.name).replace(/'/g, "\\'")}')" title="Tải file Excel / Ảnh / PDF hoặc dán bảng kê xưởng để tự động dò khớp">🤖 Dò Nhanh</button>
                 <button class="btn btn-secondary btn-sm" style="color:var(--accent-green);" onclick="SupplierDebt.openPayModal('${s.id}', '${this.esc(s.name).replace(/'/g, "\\'")}', ${Math.max(0, s.remaining_debt)})" title="Ghi nhận thanh toán cho xưởng">💳 Trả Nợ</button>
                 <button class="btn btn-secondary btn-sm" onclick="window.open('/api/supplier-debt/${s.id}/export?format=html&${qs}','_blank')" title="In / Lưu PDF Phiếu Đối Soát">🖨️ PDF</button>
                 <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/supplier-debt/${s.id}/export?format=xlsx&${qs}'" title="Tải file Excel đối soát">📊 Excel</button>
@@ -639,6 +640,496 @@ window.SupplierDebt = {
       document.getElementById('modal-supplier-statement').classList.remove('active');
       await this.loadStatements();
       await this.loadSummary();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  // ================= TỰ ĐỘNG ĐỐI SOÁT (EXCEL / ẢNH / PDF / ZALO) =================
+  autoReconcileFileData: null,
+  autoReconcileResult: null,
+  autoRowsState: [], // [{ uid, workshop, erpId, finalPrice, note, checked }]
+  inspectRowUid: null,
+
+  openAutoReconcileModal(supplierId = null, supplierName = null) {
+    const supId = supplierId || this.activeSupplierId;
+    if (!supId) { alert('Vui lòng chọn 1 xưởng gia công trước!'); return; }
+    const supObj = this.suppliersCache.find(s => s.id === supId);
+    const name = supplierName || supObj?.name || this.activeDetail?.supplier?.name || '';
+
+    document.getElementById('sd-auto-sup-id').value = supId;
+    document.getElementById('modal-sd-auto-title').textContent = `🤖 Tự Động Đối Soát Xưởng: ${name}`;
+    document.getElementById('sd-auto-raw-text').value = '';
+    document.getElementById('sd-auto-status').innerHTML = 'Hệ thống tự so khớp theo Mã đơn, Tên bài, Ngày, SL &amp; Số tiền (dùng Gemini AI khi đọc Ảnh/PDF/Zalo).';
+    document.getElementById('sd-auto-results-wrap').style.display = 'none';
+    document.getElementById('sd-auto-footer').style.display = 'none';
+    this.clearAutoReconcileFile();
+    this.autoReconcileResult = null;
+    document.getElementById('modal-sd-auto-reconcile').classList.add('active');
+  },
+
+  onAutoReconcileFileChange(input) {
+    const file = input?.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      alert('File không được vượt quá 10MB!');
+      input.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const resStr = String(reader.result || '');
+      const base64 = resStr.includes(',') ? resStr.split(',')[1] : resStr;
+      this.autoReconcileFileData = {
+        file_name: file.name,
+        mime_type: file.type || '',
+        file_base64: base64
+      };
+      document.getElementById('sd-auto-file-label').innerHTML = `<strong style="color:var(--accent-green);">✓ ${this.esc(file.name)}</strong> (${Math.round(file.size / 1024)} KB)`;
+      document.getElementById('btn-sd-auto-clear-file').style.display = '';
+    };
+    reader.readAsDataURL(file);
+  },
+
+  clearAutoReconcileFile() {
+    this.autoReconcileFileData = null;
+    const inp = document.getElementById('sd-auto-file');
+    if (inp) inp.value = '';
+    const lbl = document.getElementById('sd-auto-file-label');
+    if (lbl) lbl.textContent = 'Chưa chọn file (hỗ trợ tối đa 10MB)';
+    const btn = document.getElementById('btn-sd-auto-clear-file');
+    if (btn) btn.style.display = 'none';
+  },
+
+  async runAutoReconcile() {
+    const supId = document.getElementById('sd-auto-sup-id')?.value;
+    const rawText = document.getElementById('sd-auto-raw-text')?.value.trim() || '';
+    const statusEl = document.getElementById('sd-auto-status');
+    const runBtn = document.getElementById('btn-sd-auto-run');
+
+    if (!this.autoReconcileFileData && !rawText) {
+      alert('Vui lòng chọn file Excel/Ảnh/PDF hoặc dán nội dung bảng kê xưởng gửi!');
+      return;
+    }
+
+    if (runBtn) { runBtn.disabled = true; runBtn.textContent = '⏳ Đang phân tích & dò khớp...'; }
+    if (statusEl) statusEl.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang trích xuất dữ liệu và đối chiếu với các lệnh in trên ERP...</span>';
+
+    try {
+      const payload = {
+        ...(this.autoReconcileFileData || {}),
+        raw_text: rawText,
+        from: document.getElementById('sd-filter-from')?.value || '',
+        to: document.getElementById('sd-filter-to')?.value || ''
+      };
+      const res = await fetch(`/api/supplier-debt/${encodeURIComponent(supId)}/auto-reconcile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tự động đối soát');
+
+      this.autoReconcileResult = data;
+      // Khởi tạo state thống nhất cho mọi dòng để click đối chiếu / ghép lại tự do
+      this.autoRowsState = [];
+      let uid = 0;
+      (data.price_diffs || []).forEach(m => {
+        this.autoRowsState.push({
+          uid: ++uid, workshop: m.workshop, erpId: m.erp.id,
+          finalPrice: m.workshop.amount, note: 'Tự động đối soát (đã điều chỉnh theo giá chốt xưởng)', checked: true, confirmed: false
+        });
+      });
+      (data.exact_matches || []).forEach(m => {
+        this.autoRowsState.push({
+          uid: ++uid, workshop: m.workshop, erpId: m.erp.id,
+          finalPrice: m.workshop.amount, note: 'Tự động đối soát khớp 100%', checked: true, confirmed: false
+        });
+      });
+      (data.unmatched_workshop || []).forEach(u => {
+        this.autoRowsState.push({
+          uid: ++uid, workshop: u.workshop, erpId: '',
+          finalPrice: u.workshop.amount, note: '', checked: false, confirmed: false
+        });
+      });
+
+      const srcLabel = data.source === 'EXCEL' ? 'File Excel' : (data.source.startsWith('GEMINI') ? 'Gemini AI' : 'Dữ liệu dán');
+      if (statusEl) statusEl.innerHTML = `<span style="color:var(--accent-green); font-weight:600;">✅ Đã đọc ${data.summary.workshop_rows_count} dòng từ ${srcLabel} (Tổng bảng xưởng: ${this.money(data.summary.workshop_total)})</span>`;
+      this.renderAutoReconcileResults();
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = `<span style="color:var(--accent-rose); font-weight:600;">❌ ${this.esc(err.message)}</span>`;
+    } finally {
+      if (runBtn) { runBtn.disabled = false; runBtn.textContent = '⚡ Phân Tích & Tự Động Dò Khớp'; }
+    }
+  },
+
+  getAutoErpMap() {
+    const map = new Map();
+    (this.autoReconcileResult?.erp_candidates || []).forEach(e => map.set(e.id, e));
+    return map;
+  },
+
+  toggleAutoRowCheck(uid, checked) {
+    const row = this.autoRowsState.find(r => r.uid === uid);
+    if (row) row.checked = checked;
+  },
+
+  updateAutoRowPrice(uid, val) {
+    const row = this.autoRowsState.find(r => r.uid === uid);
+    if (row) row.finalPrice = Math.max(0, Math.round(Number(val) || 0));
+  },
+
+  renderAutoReconcileResults() {
+    const wrap = document.getElementById('sd-auto-results-wrap');
+    const kpiBar = document.getElementById('sd-auto-kpi-bar');
+    const body = document.getElementById('sd-auto-results-body');
+    const footer = document.getElementById('sd-auto-footer');
+    if (!wrap || !kpiBar || !body || !this.autoReconcileResult) return;
+
+    const erpMap = this.getAutoErpMap();
+    const usedErpIds = new Set(this.autoRowsState.filter(r => r.erpId).map(r => r.erpId));
+    const exactRows = [];
+    const diffRows = [];
+    const unmatchedRows = [];
+
+    this.autoRowsState.forEach(r => {
+      const erp = r.erpId ? erpMap.get(r.erpId) : null;
+      if (!erp) {
+        unmatchedRows.push(r);
+      } else {
+        const diff = r.finalPrice - erp.total_cost;
+        if (r.confirmed || Math.abs(diff) <= 1000) exactRows.push({ ...r, erp, diff });
+        else diffRows.push({ ...r, erp, diff });
+      }
+    });
+    const unmatchedErpCount = (this.autoReconcileResult.erp_candidates || []).filter(e => !usedErpIds.has(e.id)).length;
+
+    kpiBar.innerHTML = `
+      <div style="background:rgba(34,197,94,0.12); border:1px solid rgba(34,197,94,0.35); border-radius:8px; padding:8px 10px;">
+        <div style="font-size:11px; color:#86efac;">🟢 Khớp 100% / Đã xác nhận</div>
+        <div style="font-size:18px; font-weight:800; color:#4ade80;">${exactRows.length} dòng</div>
+      </div>
+      <div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:8px; padding:8px 10px;">
+        <div style="font-size:11px; color:#fcd34d;">🟡 Khớp lệnh • Lệch giá</div>
+        <div style="font-size:18px; font-weight:800; color:#fbbf24;">${diffRows.length} dòng</div>
+      </div>
+      <div style="background:rgba(244,63,94,0.12); border:1px solid rgba(244,63,94,0.35); border-radius:8px; padding:8px 10px;">
+        <div style="font-size:11px; color:#fda4af;">🔴 Chưa khớp trên ERP</div>
+        <div style="font-size:18px; font-weight:800; color:#fb7185;">${unmatchedRows.length} dòng</div>
+      </div>
+      <div style="background:rgba(148,163,184,0.12); border:1px solid var(--border-subtle); border-radius:8px; padding:8px 10px;">
+        <div style="font-size:11px; color:var(--text-muted);">⚪ ERP chưa thấy xưởng báo</div>
+        <div style="font-size:18px; font-weight:800; color:var(--text-main);">${unmatchedErpCount} lệnh</div>
+      </div>
+    `;
+
+    const sections = [];
+
+    // 1. Nhóm Vàng (Lệch giá)
+    if (diffRows.length) {
+      sections.push(`
+        <div style="margin-bottom:14px;">
+          <div style="font-weight:700; font-size:13px; color:#fbbf24; margin-bottom:6px;">🟡 Khớp Lệnh Nhưng Lệch Giá (${diffRows.length} dòng — bấm vào dòng để đối chiếu / xác nhận chuyển xuống Khớp 100%):</div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th style="width:32px;">Duyệt</th><th>Dòng Xưởng Báo</th><th>Lệnh Khớp Trên ERP</th><th style="text-align:right;">Giá ERP</th><th style="text-align:right;">Giá Chốt (đ)</th><th style="text-align:right;">Lệch</th><th style="text-align:center;">Đối Chiếu</th></tr></thead>
+              <tbody>
+                ${diffRows.map(m => `
+                  <tr style="background:rgba(245,158,11,0.06); cursor:pointer;" onclick="SupplierDebt.openRowInspectModal(${m.uid})">
+                    <td style="text-align:center;" onclick="event.stopPropagation()"><input type="checkbox" ${m.checked ? 'checked' : ''} onchange="SupplierDebt.toggleAutoRowCheck(${m.uid}, this.checked)"></td>
+                    <td>
+                      <strong>${this.esc(m.workshop.item_name)}</strong>
+                      ${m.workshop.specs ? `<div style="font-size:11px; color:#fcd34d; margin-top:1px;">📋 ${this.esc(m.workshop.specs)}</div>` : ''}
+                      <div style="font-size:11px; color:var(--text-muted);">${m.workshop.date ? this.fmtDate(m.workshop.date) + ' • ' : ''}Xưởng báo: <strong>${this.money(m.workshop.amount)}</strong></div>
+                    </td>
+                    <td>
+                      <strong style="color:var(--primary-light);">${this.esc(m.erp.order_code)}</strong> — ${this.esc(m.erp.item_name)}
+                      <div style="font-size:11px; color:var(--text-muted);">${this.fmtDate(m.erp.order_date)} • SL: ${m.erp.quantity} ${this.esc(m.erp.unit || '')}${m.erp.customer_name ? ' • ' + this.esc(m.erp.customer_name) : ''}</div>
+                    </td>
+                    <td style="text-align:right;">${this.money(m.erp.total_cost)}</td>
+                    <td style="width:112px;" onclick="event.stopPropagation()">
+                      <input type="number" class="form-control form-control-sm" value="${m.finalPrice}" min="0" step="1000" style="text-align:right; font-weight:700;"
+                        onchange="SupplierDebt.updateAutoRowPrice(${m.uid}, this.value); SupplierDebt.renderAutoReconcileResults();">
+                    </td>
+                    <td style="text-align:right; font-weight:700; color:${m.diff > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">${m.diff > 0 ? '+' : ''}${this.money(m.diff)}</td>
+                    <td style="text-align:center;" onclick="event.stopPropagation()">
+                      <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;" onclick="SupplierDebt.openRowInspectModal(${m.uid})">🔍 So khớp</button>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `);
+    }
+
+    // 2. Nhóm Xanh (Khớp 100% & Đã Kiểm Tra Xác Nhận)
+    if (exactRows.length) {
+      sections.push(`
+        <div style="margin-bottom:14px;">
+          <div style="font-weight:700; font-size:13px; color:#4ade80; margin-bottom:6px;">🟢 Khớp 100% &amp; Đã Xác Nhận (${exactRows.length} dòng — bấm vào dòng để kiểm tra lại quy cách nếu cần):</div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th style="width:32px;">Duyệt</th><th>Dòng Xưởng Báo</th><th>Lệnh Khớp Trên ERP</th><th style="text-align:right;">Giá Chốt</th><th style="text-align:center;">Đối Chiếu</th></tr></thead>
+              <tbody>
+                ${exactRows.map(m => `
+                  <tr style="cursor:pointer; ${m.confirmed ? 'background:rgba(34,197,94,0.06);' : ''}" onclick="SupplierDebt.openRowInspectModal(${m.uid})">
+                    <td style="text-align:center;" onclick="event.stopPropagation()"><input type="checkbox" ${m.checked ? 'checked' : ''} onchange="SupplierDebt.toggleAutoRowCheck(${m.uid}, this.checked)"></td>
+                    <td>
+                      <strong>${this.esc(m.workshop.item_name)}</strong>
+                      ${m.confirmed ? ' <span class="badge badge-paid" style="font-size:10px; padding:1px 6px;">✓ Đã xác nhận</span>' : ''}
+                      ${m.workshop.specs ? `<div style="font-size:11px; color:#86efac; margin-top:1px;">📋 ${this.esc(m.workshop.specs)}</div>` : ''}
+                      <div style="font-size:11px; color:var(--text-muted);">${m.workshop.date ? this.fmtDate(m.workshop.date) : ''} ${m.workshop.order_code ? '• ' + this.esc(m.workshop.order_code) : ''}</div>
+                    </td>
+                    <td>
+                      <strong style="color:var(--primary-light);">${this.esc(m.erp.order_code)}</strong> — ${this.esc(m.erp.item_name)}
+                      <div style="font-size:11px; color:var(--text-muted);">${this.fmtDate(m.erp.order_date)} • SL: ${m.erp.quantity} ${this.esc(m.erp.unit || '')}${m.erp.customer_name ? ' • ' + this.esc(m.erp.customer_name) : ''}</div>
+                    </td>
+                    <td style="text-align:right;">
+                      <div style="font-weight:700; color:#4ade80;">${this.money(m.finalPrice)}</div>
+                      ${Math.abs(m.diff) > 1000 ? `<div style="font-size:10.5px; color:var(--text-muted);">ERP: ${this.money(m.erp.total_cost)} (${m.diff > 0 ? '+' : ''}${this.money(m.diff)})</div>` : ''}
+                    </td>
+                    <td style="text-align:center;" onclick="event.stopPropagation()">
+                      <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;" onclick="SupplierDebt.openRowInspectModal(${m.uid})">🔍 So khớp</button>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `);
+    }
+
+    // 3. Nhóm Đỏ (Chưa khớp)
+    if (unmatchedRows.length) {
+      sections.push(`
+        <div style="margin-bottom:14px;">
+          <div style="font-weight:700; font-size:13px; color:#fb7185; margin-bottom:6px;">🔴 Xưởng Báo Nhưng Chưa Khớp Trên ERP (${unmatchedRows.length} dòng — bấm vào dòng để tìm &amp; ghép lệnh ERP):</div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Dòng Xưởng Báo</th><th style="text-align:right;">Xưởng Báo</th><th style="text-align:center;">Thao Tác</th></tr></thead>
+              <tbody>
+                ${unmatchedRows.map(u => `
+                  <tr style="background:rgba(244,63,94,0.06); cursor:pointer;" onclick="SupplierDebt.openRowInspectModal(${u.uid})">
+                    <td>
+                      <strong>${this.esc(u.workshop.item_name)}</strong>
+                      ${u.workshop.specs ? `<div style="font-size:11px; color:#fda4af; margin-top:1px;">📋 ${this.esc(u.workshop.specs)}</div>` : ''}
+                      <div style="font-size:11px; color:var(--text-muted);">${u.workshop.date ? this.fmtDate(u.workshop.date) + ' • ' : ''}${u.workshop.order_code || 'Không có mã đơn'}${u.workshop.quantity ? ' • SL: ' + u.workshop.quantity : ''}</div>
+                    </td>
+                    <td style="text-align:right; font-weight:700; color:#fb7185;">${this.money(u.workshop.amount)}</td>
+                    <td style="text-align:center;" onclick="event.stopPropagation()">
+                      <button type="button" class="btn btn-primary btn-sm" style="padding:4px 10px; font-size:11.5px;" onclick="SupplierDebt.openRowInspectModal(${u.uid})">🔍 Tìm &amp; Ghép Lệnh ERP</button>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `);
+    }
+
+    body.innerHTML = sections.join('') || '<div style="text-align:center; padding:18px; color:var(--text-muted);">Không có dữ liệu khớp.</div>';
+    wrap.style.display = '';
+    footer.style.display = '';
+  },
+
+  openRowInspectModal(uid) {
+    const row = this.autoRowsState.find(r => r.uid === uid);
+    if (!row) return;
+    this.inspectRowUid = uid;
+    document.getElementById('sd-inspect-search').value = '';
+    this.renderInspectModalContent();
+    document.getElementById('modal-sd-row-inspect').classList.add('active');
+  },
+
+  renderInspectModalContent() {
+    const row = this.autoRowsState.find(r => r.uid === this.inspectRowUid);
+    if (!row) return;
+    const erpMap = this.getAutoErpMap();
+    const erp = row.erpId ? erpMap.get(row.erpId) : null;
+    const w = row.workshop;
+
+    document.getElementById('sd-inspect-workshop-info').innerHTML = `
+      <div><strong>Tên bài xưởng ghi:</strong> ${this.esc(w.item_name)}</div>
+      <div><strong>Ngày xưởng ghi:</strong> ${w.date ? this.fmtDate(w.date) : 'Không ghi ngày'}</div>
+      ${w.order_code ? `<div><strong>Mã đơn xưởng ghi:</strong> ${this.esc(w.order_code)}</div>` : ''}
+      ${w.quantity ? `<div><strong>Số lượng:</strong> ${w.quantity}${w.unit ? ' ' + this.esc(w.unit) : ''}</div>` : ''}
+      ${w.unit_price ? `<div><strong>Đơn giá xưởng báo:</strong> ${this.money(w.unit_price)}</div>` : ''}
+      ${w.specs ? `<div style="margin-top:5px; padding:6px 8px; background:rgba(245,158,11,0.12); border-left:3px solid #fbbf24; border-radius:4px; font-size:12px;"><strong>Quy cách xưởng ghi:</strong> ${this.esc(w.specs)}</div>` : ''}
+      <div style="margin-top:5px;"><strong>Thành tiền xưởng báo:</strong> <span style="font-size:15px; font-weight:800; color:#fbbf24;">${this.money(w.amount)}</span></div>
+    `;
+
+    const erpBox = document.getElementById('sd-inspect-erp-info');
+    const unlinkBtn = document.getElementById('btn-sd-inspect-unlink');
+    const priceBar = document.getElementById('sd-inspect-price-bar');
+
+    if (erp) {
+      const diff = row.finalPrice - erp.total_cost;
+      erpBox.innerHTML = `
+        <div><strong>Mã đơn:</strong> <span style="color:var(--primary-light); font-weight:800;">${this.esc(erp.order_code)}</span> (${this.fmtDate(erp.order_date)})</div>
+        <div><strong>Khách hàng:</strong> ${this.esc(erp.customer_name || 'Khách lẻ')}</div>
+        <div><strong>Ấn phẩm:</strong> ${this.esc(erp.item_name)} — SL: <strong>${erp.quantity} ${this.esc(erp.unit || '')}</strong></div>
+        ${erp.specs ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;"><strong>Quy cách:</strong> ${this.esc(erp.specs)}</div>` : ''}
+        <div style="margin-top:4px;">
+          <strong>Giá vốn ERP:</strong> <span style="font-weight:800;">${this.money(erp.total_cost)}</span>
+          • Lệch: <strong style="color:${diff === 0 ? '#4ade80' : (diff > 0 ? '#fb7185' : '#4ade80')};">${diff === 0 ? '0 đ (Khớp)' : (diff > 0 ? '+' : '') + this.money(diff)}</strong>
+        </div>
+      `;
+      if (unlinkBtn) unlinkBtn.style.display = '';
+      if (priceBar) priceBar.style.display = '';
+      document.getElementById('sd-inspect-final-price').value = row.finalPrice;
+      document.getElementById('sd-inspect-note').value = row.note || '';
+    } else {
+      erpBox.innerHTML = '<div style="color:#fb7185; font-weight:600; padding:10px 0;">Chưa ghép với lệnh ERP nào. Hãy tìm và bấm <strong>Chọn ghép</strong> ở danh sách bên dưới.</div>';
+      if (unlinkBtn) unlinkBtn.style.display = 'none';
+      if (priceBar) priceBar.style.display = 'none';
+    }
+
+    this.renderInspectCandidates();
+  },
+
+  renderInspectCandidates() {
+    const row = this.autoRowsState.find(r => r.uid === this.inspectRowUid);
+    const tbody = document.getElementById('sd-inspect-candidates-tbody');
+    if (!row || !tbody) return;
+
+    const q = (document.getElementById('sd-inspect-search')?.value || '').trim().toLowerCase();
+    const candidates = [...(this.autoReconcileResult?.erp_candidates || [])];
+    const usedByOther = new Map();
+    this.autoRowsState.forEach(r => {
+      if (r.uid !== row.uid && r.erpId) usedByOther.set(r.erpId, r.workshop.item_name);
+    });
+
+    const filtered = candidates.filter(e => {
+      if (!q) return true;
+      const hay = `${e.order_code} ${e.item_name} ${e.specs || ''} ${e.customer_name || ''} ${this.fmtDate(e.order_date)} ${e.total_cost}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    // Sắp xếp gợi ý thông minh: lệnh đang ghép lên đầu -> lệnh gần giá xưởng nhất
+    filtered.sort((a, b) => {
+      if (a.id === row.erpId) return -1;
+      if (b.id === row.erpId) return 1;
+      const da = Math.abs(a.total_cost - row.workshop.amount);
+      const db = Math.abs(b.total_cost - row.workshop.amount);
+      return da - db;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:16px; color:var(--text-muted);">Không tìm thấy lệnh ERP phù hợp.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = filtered.slice(0, 80).map(e => {
+      const isCurrent = e.id === row.erpId;
+      const otherName = usedByOther.get(e.id);
+      const diff = row.workshop.amount - e.total_cost;
+      return `
+        <tr style="${isCurrent ? 'background:rgba(14,165,233,0.16);' : ''}">
+          <td class="cell-nowrap">
+            <strong style="color:var(--primary-light);">${this.esc(e.order_code)}</strong>
+            <div style="font-size:10.5px; color:var(--text-dim);">${this.fmtDate(e.order_date)}</div>
+          </td>
+          <td>
+            <strong>${this.esc(e.item_name)}</strong> (${e.quantity} ${this.esc(e.unit || '')})
+            <div style="font-size:11px; color:var(--text-muted);">${this.esc(e.customer_name || '')}${e.specs ? ' • ' + this.esc(e.specs.slice(0, 90)) : ''}</div>
+            ${otherName ? `<div style="font-size:10.5px; color:#fbbf24;">⚠ Đang ghép với dòng "${this.esc(otherName)}"</div>` : ''}
+          </td>
+          <td style="text-align:right; font-weight:700;">${this.money(e.total_cost)}</td>
+          <td style="text-align:right; font-weight:700; color:${Math.abs(diff) <= 1000 ? '#4ade80' : (diff > 0 ? '#fb7185' : '#4ade80')};">
+            ${diff === 0 ? '0 đ ✓' : (diff > 0 ? '+' : '') + this.money(diff)}
+          </td>
+          <td style="text-align:center;" class="cell-nowrap">
+            ${isCurrent
+              ? '<span class="badge badge-paid">✓ Đang ghép</span>'
+              : `<button type="button" class="btn btn-primary btn-sm" style="padding:4px 9px; font-size:11.5px;" onclick="SupplierDebt.assignInspectErp('${e.id}')">✅ Chọn ghép</button>`}
+          </td>
+        </tr>`;
+    }).join('');
+  },
+
+  assignInspectErp(erpId) {
+    const row = this.autoRowsState.find(r => r.uid === this.inspectRowUid);
+    if (!row) return;
+    // Nếu lệnh ERP này đang được ghép cho dòng khác -> gỡ ra khỏi dòng kia để tránh trùng 2 dòng 1 lệnh
+    this.autoRowsState.forEach(r => {
+      if (r.uid !== row.uid && r.erpId === erpId) {
+        r.erpId = '';
+        r.checked = false;
+        r.confirmed = false;
+      }
+    });
+    row.erpId = erpId;
+    row.checked = true;
+    row.finalPrice = row.workshop.amount;
+    const erp = this.getAutoErpMap().get(erpId);
+    row.note = (erp && Math.abs(row.finalPrice - erp.total_cost) <= 1000)
+      ? 'Đã kiểm tra & khớp 100%'
+      : `Đã kiểm tra & đối chiếu lại (${row.workshop.item_name})`;
+    this.renderInspectModalContent();
+    this.renderAutoReconcileResults();
+  },
+
+  unlinkInspectRow() {
+    const row = this.autoRowsState.find(r => r.uid === this.inspectRowUid);
+    if (!row) return;
+    row.erpId = '';
+    row.checked = false;
+    row.confirmed = false;
+    this.renderInspectModalContent();
+    this.renderAutoReconcileResults();
+  },
+
+  saveInspectChanges() {
+    const row = this.autoRowsState.find(r => r.uid === this.inspectRowUid);
+    if (row && row.erpId) {
+      row.finalPrice = Math.max(0, Math.round(Number(document.getElementById('sd-inspect-final-price')?.value) || 0));
+      row.note = document.getElementById('sd-inspect-note')?.value.trim() || '';
+      row.checked = true;
+      row.confirmed = true; // Đã kiểm tra & xác nhận -> chuyển xuống nhóm Khớp 100%
+    }
+    document.getElementById('modal-sd-row-inspect').classList.remove('active');
+    this.renderAutoReconcileResults();
+  },
+
+  async applyAutoReconcile(createStatementAfter = false) {
+    const supId = document.getElementById('sd-auto-sup-id')?.value;
+    const toSave = [];
+    const seen = new Set();
+
+    this.autoRowsState.forEach(r => {
+      if (!r.checked || !r.erpId || seen.has(r.erpId)) return;
+      seen.add(r.erpId);
+      toSave.push({
+        item_id: r.erpId,
+        actual_supplier_cost: Math.max(0, Math.round(Number(r.finalPrice) || 0)),
+        reconcile_note: r.note || 'Tự động đối soát'
+      });
+    });
+
+    if (!toSave.length) {
+      alert('Chưa có dòng nào được chọn để lưu đối soát!');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/supplier-debt/reconcile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: toSave })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu kết quả đối soát');
+
+      document.getElementById('modal-sd-auto-reconcile').classList.remove('active');
+      await this.loadSummary();
+
+      if (createStatementAfter) {
+        const itemIds = toSave.map(x => x.item_id);
+        this.openStatementModal(null, supId, itemIds);
+      } else {
+        alert(`✅ Đã lưu đối soát thành công ${toSave.length} lệnh in!`);
+      }
     } catch (err) {
       alert('❌ ' + err.message);
     }
