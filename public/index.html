@@ -3808,7 +3808,14 @@
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:14px;">
           <!-- Bên trái: Thông tin xưởng báo -->
           <div style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); border-radius:10px; padding:12px;">
-            <div style="font-size:12px; font-weight:800; color:#fbbf24; margin-bottom:6px;">🏭 THÔNG TIN XƯỞNG BÁO</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+              <span style="font-size:12px; font-weight:800; color:#fbbf24;">🏭 THÔNG TIN XƯỞNG BÁO</span>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="SupplierDebt.toggleSplitPanel()" title="Tách 1 dòng xưởng gộp thành 2 dòng để ghép nhiều lệnh ERP">✂️ Tách dòng</button>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="SupplierDebt.toggleMergePanel()" title="Gộp thêm dòng xưởng khác vào dòng này để khớp 1 lệnh ERP">🔗 Gộp dòng</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-sd-inspect-unmerge" style="display:none; padding:2px 7px; font-size:11px; color:#fbbf24;" onclick="SupplierDebt.unmergeInspectRow()" title="Tách trả lại các dòng gốc trước khi gộp">↩️ Hoàn tác gộp</button>
+              </div>
+            </div>
             <div id="sd-inspect-workshop-info" style="font-size:12.5px; line-height:1.55;"></div>
           </div>
           <!-- Bên phải: Lệnh ERP đang ghép -->
@@ -3818,6 +3825,48 @@
               <button type="button" class="btn btn-secondary btn-sm" id="btn-sd-inspect-unlink" style="padding:2px 8px; font-size:11px; color:var(--accent-rose);" onclick="SupplierDebt.unlinkInspectRow()">✕ Bỏ ghép</button>
             </div>
             <div id="sd-inspect-erp-info" style="font-size:12.5px; line-height:1.55;"></div>
+          </div>
+        </div>
+
+        <!-- Panel Tách Dòng Xưởng (1 dòng xưởng -> nhiều lệnh ERP) -->
+        <div id="sd-inspect-split-panel" style="display:none; background:rgba(168,85,247,0.08); border:1px solid rgba(168,85,247,0.4); border-radius:10px; padding:12px; margin-bottom:14px;">
+          <div style="font-size:12.5px; font-weight:800; color:#c084fc; margin-bottom:8px;">✂️ Tách Dòng Xưởng (khi xưởng gộp nhiều đơn vào 1 dòng)</div>
+          <div class="form-row" style="margin-bottom:8px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Số tiền tách ra dòng mới (VNĐ) *</label>
+              <input type="number" id="sd-split-amount" class="form-control form-control-sm" min="1" step="1000" oninput="SupplierDebt.updateSplitPreview()" style="font-weight:700;">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Tên bài dòng tách mới</label>
+              <input type="text" id="sd-split-name" class="form-control form-control-sm" placeholder="VD: IN TEM (Tách)">
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="form-label">Quy cách / Ghi chú dòng tách mới (tùy chọn)</label>
+            <input type="text" id="sd-split-specs" class="form-control form-control-sm" placeholder="Nhập quy cách nếu muốn phân biệt...">
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div id="sd-split-preview" style="font-size:12px; color:var(--text-muted);"></div>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="SupplierDebt.toggleSplitPanel(false)">Hủy</button>
+              <button type="button" class="btn btn-primary btn-sm" onclick="SupplierDebt.confirmSplitRow()">✂️ Xác Nhận Tách Dòng</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel Gộp Dòng Xưởng (nhiều dòng xưởng -> 1 lệnh ERP) -->
+        <div id="sd-inspect-merge-panel" style="display:none; background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.4); border-radius:10px; padding:12px; margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <span style="font-size:12.5px; font-weight:800; color:#38bdf8;">🔗 Chọn Các Dòng Xưởng Khác Để Gộp Chung Vào Dòng Này</span>
+            <input type="text" id="sd-merge-search" class="form-control form-control-sm" style="width:220px;" placeholder="🔍 Lọc tên bài, quy cách, giá..." oninput="SupplierDebt.renderMergeList()">
+          </div>
+          <div id="sd-merge-list" style="max-height:175px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:8px; padding:6px; margin-bottom:8px; background:rgba(15,23,42,0.35);"></div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div id="sd-merge-preview" style="font-size:12px; color:var(--text-muted);"></div>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="SupplierDebt.toggleMergePanel(false)">Hủy</button>
+              <button type="button" class="btn btn-primary btn-sm" onclick="SupplierDebt.confirmMergeRows()">🔗 Xác Nhận Gộp Thành 1 Dòng</button>
+            </div>
           </div>
         </div>
 
