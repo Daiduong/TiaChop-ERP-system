@@ -5,6 +5,23 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
+const { resolveVietQrBankCode } = require('./autopilot');
+
+function buildStatementVietQrBlock(S, { transferContent, amount, primary }) {
+  const payAmt = Math.max(0, Math.round(Number(amount) || 0));
+  const bankAcc = String(S.bank_account || '').replace(/\s+/g, '');
+  if (payAmt <= 0 || !bankAcc) return '';
+  const bankCode = resolveVietQrBankCode(S.bank_name || 'Vietcombank');
+  const bankHolder = S.bank_holder || S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+  const qrUrl = `https://img.vietqr.io/image/${bankCode}-${bankAcc}-compact2.png?amount=${payAmt}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`;
+  return `
+    <div style="width:150px;flex-shrink:0;text-align:center;border:1px solid #cbd5e1;border-radius:8px;padding:6px;background:#fff;">
+      <img src="${qrUrl}" alt="VietQR" style="width:134px;height:auto;display:block;margin:0 auto;">
+      <div style="font-size:8pt;font-weight:700;color:${primary || '#0284c7'};margin-top:3px;">QUÉT MÃ VIETQR</div>
+      <div style="font-size:7.5pt;color:#475569;">${esc(transferContent)}</div>
+    </div>
+  `;
+}
 
 // ---------- Schema ----------
 db.exec(`
@@ -620,13 +637,24 @@ router.get('/vat-invoices/:id/print', (req, res) => {
     <td style="text-align:right">${money(o.total_selling - o.vat_amount)}</td><td style="text-align:center">${o.vat_rate}%</td>
     <td style="text-align:right">${money(o.vat_amount)}</td><td style="text-align:right">${money(o.total_selling)}</td></tr>`;
   }).join('');
+  const invRemaining = orders.reduce((s, o) => s + Math.max(0, Math.round(Number(o.remaining_amount) || 0)), 0);
+  const invTransfer = `TT HD ${inv.invoice_no}`;
+  const invQrBlock = (inv.status !== 'CANCELLED' && invRemaining > 0)
+    ? buildStatementVietQrBlock(S, { transferContent: invTransfer, amount: invRemaining, primary: S.primary_color || '#0284c7' })
+    : '';
   const inner = companyHeader(S) + `<h1>BẢNG KÊ KÈM HÓA ĐƠN GTGT</h1>
     <div style="text-align:center;font-size:10pt">Số hóa đơn: <b>${esc(inv.invoice_no)}</b> • Ngày: ${fmtDate(inv.invoice_date)} ${inv.status === 'CANCELLED' ? '• (ĐÃ HỦY)' : ''}</div>
     ${customerBlock(customer)}
     <table class="tb"><thead><tr style="background:${S.primary_color || '#0284c7'};color:#fff"><th>STT</th><th>Mã đơn</th><th>Ngày</th><th>Nội dung</th><th>Chưa VAT</th><th>Thuế</th><th>Tiền VAT</th><th>Cộng</th></tr></thead>
     <tbody>${body}<tr style="font-weight:700;background:#f1f5f9"><td colspan="4" style="text-align:right">TỔNG CỘNG</td><td style="text-align:right">${money(inv.subtotal)}</td><td></td><td style="text-align:right">${money(inv.vat_amount)}</td><td style="text-align:right">${money(inv.total)}</td></tr></tbody></table>
-    <div><b>Tổng thanh toán: ${money(inv.total)} đồng</b><br><i>Bằng chữ: ${moneyToWords(inv.total)}</i></div>
-    ${inv.notes ? `<p>Ghi chú: ${nl2br(inv.notes)}</p>` : ''}
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:10px;">
+      <div style="flex:1;min-width:0;">
+        <div><b>Tổng thanh toán: ${money(inv.total)} đồng</b>${invRemaining > 0 && invRemaining !== Math.round(inv.total) ? ` • <b style="color:#b91c1c">Còn phải thanh toán: ${money(invRemaining)} đồng</b>` : ''}<br><i>Bằng chữ: ${moneyToWords(invRemaining > 0 ? invRemaining : inv.total)}</i></div>
+        ${invQrBlock ? `<div style="margin-top:6px;font-size:9.2pt;">• Tài khoản nhận: <b>${esc(S.bank_name || 'Vietcombank')} ${esc(S.bank_account || '')} - ${esc(S.bank_holder || '')}</b><br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(invTransfer)}</b></div>` : ''}
+        ${inv.notes ? `<p style="margin-top:6px;">Ghi chú: ${nl2br(inv.notes)}</p>` : ''}
+      </div>
+      ${invQrBlock}
+    </div>
     ${signatures({ show_signature: true, signature_left: 'Người mua hàng', signature_right: 'Người bán hàng' })}`;
   res.type('html').send(wrapHtml('Bảng kê hóa đơn ' + inv.invoice_no, inner, true));
 });
@@ -1097,13 +1125,24 @@ router.get('/statements/:id/export', async (req, res) => {
     }
 
     const periodText = (st.date_from || st.date_to) ? ` • Kỳ: ${st.date_from ? fmtDate(st.date_from) : '...'} → ${st.date_to ? fmtDate(st.date_to) : '...'}` : '';
+    const stTransfer = `TT ${st.code}`;
+    const showStQr = st.status !== 'PAID' && st.status !== 'CANCELLED' && remainingAmount > 0;
+    const stQrBlock = showStQr
+      ? buildStatementVietQrBlock(S, { transferContent: stTransfer, amount: remainingAmount, primary })
+      : '';
     const inner = companyHeader(S)
       + `<h1>${esc(st.title.toUpperCase())}</h1>`
       + `<div style="text-align:center;font-size:10pt;margin-bottom:8px;">Mã bảng kê: <b>${esc(st.code)}</b> • Ngày lập: ${fmtDate(st.created_at)}${periodText}</div>`
       + customerBlock(customer)
       + tableHtml
-      + `<div style="margin-top:10px;"><b>Tổng giá trị bảng kê: ${money(totalAmount)} đồng</b>${remainingAmount !== totalAmount ? ` • <b>Còn phải thanh toán: ${money(remainingAmount)} đồng</b>` : ''}<br><i>Bằng chữ (số tiền còn thanh toán): ${moneyToWords(remainingAmount > 0 ? remainingAmount : totalAmount)}</i></div>`
-      + (st.notes ? `<p style="margin-top:8px;"><b>Ghi chú:</b> ${nl2br(st.notes)}</p>` : '')
+      + `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:10px;page-break-inside:avoid;">`
+      + `  <div style="flex:1;min-width:0;">`
+      + `    <div><b>Tổng giá trị bảng kê: ${money(totalAmount)} đồng</b>${remainingAmount !== totalAmount ? ` • <b style="color:#b91c1c">Còn phải thanh toán: ${money(remainingAmount)} đồng</b>` : ''}<br><i>Bằng chữ (số tiền còn thanh toán): ${moneyToWords(remainingAmount > 0 ? remainingAmount : totalAmount)}</i></div>`
+      + (showStQr ? `<div style="margin-top:6px;font-size:9.3pt;">• Thông tin tài khoản: <b>${esc(S.bank_name || 'Vietcombank')} ${esc(S.bank_account || '')} - ${esc(S.bank_holder || '')}</b><br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(stTransfer)}</b> (${money(remainingAmount)} đ)</div>` : '')
+      + (st.notes ? `<p style="margin-top:6px;"><b>Ghi chú:</b> ${nl2br(st.notes)}</p>` : '')
+      + `  </div>`
+      + stQrBlock
+      + `</div>`
       + signatures({ show_signature: true, signature_left: 'Đại diện khách hàng', signature_right: 'Người lập bảng kê' });
 
     res.type('html').send(wrapHtml(`Bảng kê ${st.code}`, inner, true));

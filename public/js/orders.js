@@ -1477,6 +1477,17 @@ Object.assign(App, {
         order.show_cod_on_delivery === '0'
       );
 
+      const remainingToPay = Math.max(0, Math.round(Number(order.remaining_amount) || 0));
+      const paidTotal = Math.max(0, Math.round((Number(order.total_selling) || 0) - remainingToPay));
+      const bankAcc = String(S.bank_account || '0721000556346').replace(/\s+/g, '');
+      const bankCode = this.resolveVietQrBankCode(S.bank_name || 'Vietcombank');
+      const bankHolder = S.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+      const transferContent = `TT ${order.code}`;
+      const showDeliveryQr = !isCodHidden && remainingToPay > 0 && order.payment_status !== 'PAID' && order.status !== 'CANCELLED' && !!bankAcc;
+      const deliveryQrUrl = showDeliveryQr
+        ? `https://img.vietqr.io/image/${bankCode}-${bankAcc}-compact2.png?amount=${remainingToPay}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`
+        : '';
+
       printable.innerHTML = `
         <div class="print-header" style="border-bottom-color:${C};">
           <div class="print-logo-box">
@@ -1537,30 +1548,40 @@ Object.assign(App, {
           </tbody>
         </table>
 
-        <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:flex-start; background:#fff7ed; padding:10px 14px; border:1px solid #fed7aa; border-radius:6px; page-break-inside:avoid;">
-          <div style="font-size:8.8pt; color:#9a3412; line-height:1.45;">
-            <div>• Quý khách vui lòng kiểm tra kỹ số lượng và tình trạng ấn phẩm trước khi ký nhận.</div>
-            <div>• Mọi thắc mắc xin vui lòng gọi hotline <strong>${S.company_hotline || '0917 667 937'}</strong> để được hỗ trợ tức thì.</div>
+        <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; gap:14px; background:#fff7ed; padding:10px 14px; border:1px solid #fed7aa; border-radius:6px; page-break-inside:avoid;">
+          <div style="flex:1; min-width:0;">
+            <div style="font-size:8.8pt; color:#9a3412; line-height:1.45;">
+              <div>• Quý khách vui lòng kiểm tra kỹ số lượng và tình trạng ấn phẩm trước khi ký nhận.</div>
+              <div>• Mọi thắc mắc xin vui lòng gọi hotline <strong>${S.company_hotline || '0917 667 937'}</strong> để được hỗ trợ tức thì.</div>
+            </div>
+            <div style="margin-top:6px; font-size:9.3pt;">
+              ${order.shipping_fee > 0 ? `
+                <div>Cước phí vận chuyển: <strong>${this.formatNumber(order.shipping_fee)} đ</strong>
+                  <span style="font-size:8.5pt; font-weight:600; color:${order.shipping_payer === 'SHOP' ? '#16a34a' : (order.shipping_payer === 'ADVANCE_COLLECT' ? '#d97706' : '#0284c7')};">
+                    (${order.shipping_payer === 'SHOP'
+              ? 'Tia Chớp hỗ trợ / Freeship'
+              : (order.shipping_payer === 'ADVANCE_COLLECT' ? '⚡ Tia Chớp ứng trước - Gom thu cuối tháng' : 'Khách thanh toán')})
+                  </span>
+                </div>
+              ` : ''}
+              ${isCodHidden ? '' : `
+                <div style="font-size:9pt; color:#334155; margin-top:2px;">
+                  Tổng đơn: <strong>${this.formatNumber(order.total_selling || 0)} đ</strong> • Đã cọc/TT: <strong style="color:#16a34a;">${this.formatNumber(paidTotal)} đ</strong>
+                </div>
+                <div style="font-size:11pt; font-weight:800; color:${remainingToPay > 0 ? '#b91c1c' : '#15803d'}; margin-top:3px;">
+                  CÒN LẠI CẦN THANH TOÁN (COD): ${remainingToPay > 0 ? this.formatNumber(remainingToPay) + ' đ' : '0 đ (Đã thanh toán đủ)'}
+                </div>
+                ${showDeliveryQr ? `<div style="font-size:8.4pt; color:#475569; margin-top:2px;">TK: <strong>${S.bank_name || 'Vietcombank'} ${bankAcc}</strong> • Nội dung CK: <strong style="color:#b91c1c;">${transferContent}</strong></div>` : ''}
+              `}
+            </div>
           </div>
-          <div style="text-align:right; font-size:9.5pt; flex-shrink:0; padding-left:16px;">
-            ${order.shipping_fee > 0 ? `
-              <div style="white-space:nowrap;">Cước phí vận chuyển: <strong>${this.formatNumber(order.shipping_fee)} đ</strong> 
-                <span style="font-size:8.5pt; font-weight:600; color:${order.shipping_payer === 'SHOP' ? '#16a34a' : (order.shipping_payer === 'ADVANCE_COLLECT' ? '#d97706' : '#0284c7')};">
-                  (${order.shipping_payer === 'SHOP'
-            ? 'Tia Chớp hỗ trợ / Freeship'
-            : (order.shipping_payer === 'ADVANCE_COLLECT' ? '⚡ Tia Chớp ứng trước - Gom thu cuối tháng' : 'Khách thanh toán')})
-                </span>
-              </div>
-            ` : ''}
-            ${isCodHidden ? '' : `
-              <div style="font-size:9pt; color:#334155; margin-top:2px; white-space:nowrap;">
-                Tổng đơn: <strong>${this.formatNumber(order.total_selling || 0)} đ</strong> • Đã cọc/TT: <strong style="color:#16a34a;">${this.formatNumber(Math.max(0, Math.round((Number(order.total_selling) || 0) - (Number(order.remaining_amount) || 0))))} đ</strong>
-              </div>
-              <div style="font-size:11pt; font-weight:800; color:${order.remaining_amount > 0 ? '#b91c1c' : '#15803d'}; margin-top:3px; white-space:nowrap;">
-                CÒN LẠI CẦN THANH TOÁN (COD): ${order.remaining_amount > 0 ? this.formatNumber(order.remaining_amount) + ' đ' : '0 đ (Đã thanh toán đủ)'}
-              </div>
-            `}
-          </div>
+          ${showDeliveryQr ? `
+            <div style="width:136px; flex-shrink:0; text-align:center; border:1px solid #fdba74; border-radius:8px; padding:5px; background:#fff;">
+              <img id="print-delivery-vietqr-img" src="${deliveryQrUrl}" alt="VietQR" style="width:124px; height:auto; display:block; margin:0 auto;">
+              <div style="font-size:7.5pt; font-weight:700; color:${C}; margin-top:2px;">QUÉT QR THANH TOÁN</div>
+              <div style="font-size:7.1pt; color:#475569;">${transferContent}</div>
+            </div>
+          ` : ''}
         </div>
 
         <div class="print-signatures">
@@ -1573,7 +1594,7 @@ Object.assign(App, {
             <strong>ĐIỀU PHỐI XUẤT KHO</strong>
             <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Xác nhận xuất kho)</div>
             ${S.sign_company_image
-              ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+              ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="" onerror="this.style.display='none'" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
               : `<div class="sig-space"></div>`}
             <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || order.created_by || 'Dương Trần'}</div>
           </div>
@@ -1584,6 +1605,16 @@ Object.assign(App, {
           </div>
         </div>
       `;
+
+      // Chờ ảnh VietQR tải xong (tối đa 3 giây) trước khi in để QR luôn hiện sắc nét
+      const qrImg = document.getElementById('print-delivery-vietqr-img');
+      if (qrImg && !qrImg.complete) {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 3000);
+          qrImg.onload = () => { clearTimeout(timer); resolve(); };
+          qrImg.onerror = () => { clearTimeout(timer); resolve(); };
+        });
+      }
 
       window.print();
     } catch (err) {
