@@ -1154,40 +1154,94 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
       ? `${currentUserPhone} (${currentUserName || 'Tư vấn viên'})`
       : hotline;
 
-    let paperText = '';
-    if (input.group === 'DIGITAL') paperText = `Giấy ${input.paper || 'C150'}`;
-    else if (input.group === 'OFFSET') paperText = input.offsetProduct ? input.offsetVariant : `${input.paperType} ${input.gsm}gsm`;
-    else if (input.group === 'DOCUMENT_SPIRAL') paperText = `Bìa trước: ${input.front?.paper || 'Ivory 300gsm'} • Bìa sau: ${input.back?.paper || 'Couche/Ivory'} • Ruột: ${input.ruot?.pages || 67} trang (${input.ruot?.printMode || '1 mặt Trắng Đen'})`;
-    else paperText = input.material || 'Bạt / Decal';
+    const normCmp = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+    const prodName = String(p.productName || 'Ấn phẩm in').trim();
+    const prodNorm = normCmp(prodName);
 
-    let lamText = 'Không cán';
+    // 1. Kích thước: chỉ hiện nếu có số đo hợp lệ và chưa ghi sẵn trong tên sản phẩm (VD: 8 x 16, 80x160...)
+    const wMm = Number(input.width) || 0;
+    const hMm = Number(input.height) || 0;
+    const sizeAlreadyInName = wMm > 0 && hMm > 0 && (
+      prodNorm.includes(`${wMm}x${hMm}`) || prodNorm.includes(`${wMm} x ${hMm}`) ||
+      prodNorm.includes(`${wMm / 10}x${hMm / 10}`) || prodNorm.includes(`${wMm / 10} x ${hMm / 10}`)
+    );
+    const sizeLine = (wMm > 0 && hMm > 0 && !sizeAlreadyInName && input.group !== 'DOCUMENT_SPIRAL')
+      ? `📐 Kích thước: ${wMm} × ${hMm} mm`
+      : '';
+
+    // 2. Chất liệu: bỏ qua mã nội bộ như LAM / NO_LAM / STD và tránh lặp nếu tên sản phẩm đã ghi giấy
+    let paperText = '';
+    if (input.group === 'DIGITAL') {
+      paperText = input.paper ? `Giấy ${input.paper}` : '';
+    } else if (input.group === 'OFFSET') {
+      if (!input.offsetProduct) {
+        paperText = `${input.paperType || 'Couche'} ${input.gsm || 150}gsm`;
+      } else {
+        const rawVar = String(input.offsetVariant || '').trim();
+        // Chỉ dùng nếu không phải mã nội bộ (LAM, NO_LAM, STD, NONE, 1S, 2S...)
+        if (rawVar && !/^(LAM|NO_LAM|NONE|STD|DEFAULT|1S|2S|MATTE|GLOSS)$/i.test(rawVar)) {
+          paperText = rawVar;
+        }
+      }
+    } else if (input.group === 'DOCUMENT_SPIRAL') {
+      paperText = `Bìa trước: ${input.front?.paper || 'Ivory 300gsm'} • Bìa sau: ${input.back?.paper || 'Couche/Ivory'} • Ruột: ${input.ruot?.pages || 67} trang (${input.ruot?.printMode || '1 mặt Trắng Đen'})`;
+    } else {
+      paperText = input.material || '';
+    }
+    if (paperText && prodNorm.includes(normCmp(paperText.replace(/^giấy\s+/i, '')))) {
+      paperText = '';
+    }
+
+    // 3. Quy cách sạch: loại bỏ các đoạn trùng lặp với tên sản phẩm hoặc chất liệu
+    const rawCleanSpecs = this.cleanSpecsForCustomer(p.specs) || '';
+    const specParts = rawCleanSpecs
+      .split(/[,•|]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+      .filter(part => {
+        const pn = normCmp(part);
+        if (!pn) return false;
+        if (prodNorm.includes(pn)) return false;
+        if (paperText && normCmp(paperText).includes(pn)) return false;
+        return true;
+      });
+    // Chuẩn hóa nhãn "Offset" -> "In Offset"
+    const dedupSpecs = [...new Set(specParts.map(s => /^offset$/i.test(s) ? 'In Offset' : s))].join(', ');
+
+    // 4. Cán màng & gia công: chỉ hiện nếu có chọn và chưa xuất hiện trong tên sản phẩm / quy cách
+    const combinedNorm = normCmp(`${prodName} ${dedupSpecs}`);
+    let lamText = '';
     if (input.lamination && input.lamination !== 'NONE') {
       const type = input.lamination.startsWith('MATTE') ? 'màng mờ' : 'màng bóng';
       const side = input.lamination.endsWith('_1S') ? '1 mặt' : '2 mặt';
-      lamText = `Cán ${type} ${side}`;
+      const cand = `Cán ${type} ${side}`;
+      if (!combinedNorm.includes('can mang')) lamText = cand;
     }
+    const extraFinishes = (input.finishing || []).filter(f => !combinedNorm.includes(normCmp(f)));
+    const finishParts = [lamText, ...extraFinishes].filter(Boolean);
 
-    let finishText = '';
-    if (input.finishing && input.finishing.length) {
-      finishText = `\n• Gia công: ${input.finishing.join(', ')}`;
-    }
+    const detailLines = [
+      `📦 Sản phẩm: ${prodName}`,
+      sizeLine,
+      `🔢 Số lượng: ${this.formatNumber(p.quantity)} ${p.baseUnit}`,
+      paperText ? `📄 Chất liệu: ${paperText}` : '',
+      dedupSpecs ? `✨ Quy cách: ${dedupSpecs}` : '',
+      finishParts.length ? `🛡️ Gia công: ${finishParts.join(', ')}` : ''
+    ].filter(Boolean).join('\n');
 
-    // Loại bỏ thông tin kỹ thuật xưởng "in 4/4, Khổ ..." khi gửi cho khách
-    const cleanSpecs = this.cleanSpecsForCustomer(p.specs);
+    const leadTimeText = (p.group === 'OFFSET' || input.group === 'OFFSET')
+      ? '5 - 6 ngày làm việc'
+      : '1 - 2 ngày làm việc';
 
     const quoteText =
       `⚡ BÁO GIÁ IN ẤN - ${companyName.toUpperCase()}
 ━━━━━━━━━━━━━━━━━━━━━━
-📦 Sản phẩm: ${p.productName}
-📐 Kích thước: ${input.width} × ${input.height} mm
-🔢 Số lượng: ${this.formatNumber(p.quantity)} ${p.baseUnit}
-📄 Chất liệu: ${paperText}
-${cleanSpecs ? `✨ Quy cách: ${cleanSpecs}\n` : ''}🛡️ Màng: ${lamText}${finishText}
+${detailLines}
 ━━━━━━━━━━━━━━━━━━━━━━
 💰 Đơn giá: ${this.formatCurrency(p.unitPrice)} / ${p.baseUnit}
 💵 TỔNG TIỀN: ${this.formatCurrency(p.suggestedSellingPrice)} (chưa gồm VAT)
 ━━━━━━━━━━━━━━━━━━━━━━
-⏱️ Thời gian sản xuất: 1 - 2 ngày làm việc
+⏱️ Thời gian sản xuất: ${leadTimeText}
 📞 Hotline / Zalo hỗ trợ: ${supportContactText}
 Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
