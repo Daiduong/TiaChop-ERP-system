@@ -82,6 +82,8 @@ window.FanpageAI = {
 
       this.renderDemandAnalysis(data.last_analysis);
       this.renderPosts(this.postsCache);
+      this.renderMemoryRules(data.memory_rules || []);
+      this.renderWorkflowRuns(data.workflow_runs || []);
       this.renderLogs(data.logs || []);
 
       // Nếu có bài đang tạo video nền -> tự kiểm tra lại mỗi 10 giây
@@ -162,6 +164,7 @@ window.FanpageAI = {
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
             <div>
               <span class="badge" style="background:${st.bg}; color:${st.color}; font-size:11px; padding:3px 9px;">${st.label}</span>
+              ${p.guardrail_score > 0 ? `<span class="badge" style="background:${p.guardrail_score >= 85 ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)'}; color:${p.guardrail_score >= 85 ? '#4ade80' : '#fbbf24'}; font-size:11px; padding:3px 8px; margin-left:4px;" title="${this.esc(p.guardrail_issues || 'Đạt chuẩn kiểm duyệt AI Guardrail')}">🛡️ QA ${p.guardrail_score}/100${p.revision_count > 0 ? ` • Tự sửa ${p.revision_count}x` : ''}</span>` : ''}
               ${p.video_status === 'GENERATING' ? '<span class="badge" style="background:rgba(168,85,247,0.2); color:#c084fc; font-size:11px; margin-left:4px;">🎬 Đang render video AI...</span>' : ''}
               <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">
                 Tạo bởi: ${this.esc(p.created_by || 'AI')} • Lịch đăng: <strong>${this.esc((p.scheduled_at || '').replace('T', ' '))}</strong>
@@ -201,6 +204,100 @@ window.FanpageAI = {
           ` : ''}
         </div>`;
     }).join('');
+  },
+
+  renderMemoryRules(rules) {
+    const el = document.getElementById('fp-memory-box');
+    if (!el) return;
+    if (!rules.length) {
+      el.innerHTML = '<div style="color:var(--text-muted);">Chưa có quy tắc nào. Khi bạn sửa bài &amp; bấm Duyệt, AI sẽ tự rút ra quy tắc ghi nhớ tại đây!</div>';
+      return;
+    }
+    el.innerHTML = rules.map(r => `
+      <div style="display:flex; align-items:flex-start; gap:6px; padding:5px 0; border-bottom:1px dashed var(--border-subtle); opacity:${r.is_active ? '1' : '0.45'};">
+        <input type="checkbox" style="margin-top:3px;" ${r.is_active ? 'checked' : ''} onchange="FanpageAI.toggleMemoryRule('${r.id}', this.checked)">
+        <div style="flex:1; min-width:0;">
+          <div style="color:var(--text-main);">${this.esc(r.rule_text)}</div>
+          <div style="font-size:10px; color:var(--text-dim);">
+            ${r.source === 'AUTO_LEARNED' ? '🧠 AI tự học' : '✍️ Bạn dạy'} • Đã áp dụng ${r.hit_count || 0} lần
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" style="padding:1px 5px; font-size:10px; color:var(--accent-rose);" onclick="FanpageAI.deleteMemoryRule('${r.id}')">✕</button>
+      </div>`).join('');
+  },
+
+  renderWorkflowRuns(runs) {
+    const el = document.getElementById('fp-workflows-box');
+    if (!el) return;
+    if (!runs.length) {
+      el.innerHTML = '<div style="color:var(--text-muted);">Chưa có phiên Durable Workflow nào.</div>';
+      return;
+    }
+    const stColor = { RUNNING: '#38bdf8', WAITING_APPROVAL: '#fbbf24', COMPLETED: '#4ade80', FAILED: '#fb7185' };
+    el.innerHTML = runs.map(w => {
+      const pills = (w.steps || []).map(s => {
+        const ico = s.status === 'DONE' ? '✓' : (s.status === 'WARN' ? '⚠' : '✕');
+        return `<span style="font-size:10px; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.14); margin-right:3px;">${ico} ${this.esc(s.step)}</span>`;
+      }).join('');
+      const canReplay = w.status === 'FAILED' || w.status === 'RUNNING';
+      return `
+        <div style="padding:6px 0; border-bottom:1px dashed var(--border-subtle);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <strong style="color:${stColor[w.status] || '#94a3b8'}; font-size:11.5px;">${this.esc(w.status)} • ${this.esc(w.current_step)}</strong>
+            ${canReplay ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="FanpageAI.replayWorkflow('${w.id}')">↻ Chạy tiếp</button>` : ''}
+          </div>
+          <div style="margin-top:3px; line-height:1.7;">${pills || '<span style="color:var(--text-dim);">Đang khởi tạo...</span>'}</div>
+          ${w.error_message ? `<div style="font-size:10.5px; color:#fb7185; margin-top:2px;">${this.esc(w.error_message)}</div>` : ''}
+        </div>`;
+    }).join('');
+  },
+
+  async addMemoryRule() {
+    const inp = document.getElementById('fp-mem-input');
+    const text = inp?.value?.trim();
+    if (!text) return;
+    try {
+      const res = await fetch('/api/fanpage-ai/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rule_text: text, scope: 'FANPAGE' })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thêm quy tắc');
+      if (inp) inp.value = '';
+      this.setBanner('🧠 Đã dạy AI quy tắc mới thành công — sẽ tự động áp dụng từ bài tiếp theo!', 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+    }
+  },
+
+  async toggleMemoryRule(id, isActive) {
+    await fetch(`/api/fanpage-ai/memory/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_active: isActive })
+    });
+    await this.loadOverview(true);
+  },
+
+  async deleteMemoryRule(id) {
+    await fetch(`/api/fanpage-ai/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await this.loadOverview(true);
+  },
+
+  async replayWorkflow(runId) {
+    this.setBanner('🔁 Đang khôi phục & chạy tiếp Durable Workflow từ checkpoint gần nhất...', 'info');
+    try {
+      const res = await fetch(`/api/fanpage-ai/workflows/${encodeURIComponent(runId)}/replay`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Replay thất bại');
+      this.setBanner('✅ Đã chạy tiếp workflow thành công!', 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+      await this.loadOverview(true);
+    }
   },
 
   renderLogs(logs) {

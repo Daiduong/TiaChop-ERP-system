@@ -322,3 +322,62 @@ test('AI Fanpage Team: bảng dữ liệu, cấu hình và gom nhu cầu thực 
   const cfg = fanpageAI.getFanpageSettings();
   assert.ok(cfg.fanpage_ai_daily_hour);
 });
+
+// ==========================================
+// 7. KIỂM THỬ AI HARNESS (#1 DURABLE WORKFLOW + #2 GUARDRAIL + #4 MEMORY)
+// ==========================================
+const aiHarness = require('../server/ai_harness');
+
+test('AI Harness #1 Durable Workflow: tạo run, lưu checkpoint từng bước và khôi phục state', () => {
+  const runId = aiHarness.createWorkflowRun({ workflowType: 'FANPAGE_POST', initialState: { customTopic: 'Test Lì Xì' }, createdBy: 'TestRunner' });
+  try {
+    aiHarness.checkpointWorkflowStep(runId, {
+      step: 'ANALYZE', stepStatus: 'DONE', note: 'OK',
+      statePatch: { chosenTopic: 'In Bao Lì Xì Tết' }, nextStep: 'COPYWRITE'
+    });
+    aiHarness.checkpointWorkflowStep(runId, {
+      step: 'GUARDRAIL', stepStatus: 'DONE', note: '95/100',
+      runStatus: 'WAITING_APPROVAL'
+    });
+    const loaded = aiHarness.getWorkflowRun(runId);
+    assert.equal(loaded.status, 'WAITING_APPROVAL');
+    assert.equal(loaded.state.chosenTopic, 'In Bao Lì Xì Tết');
+    assert.equal(loaded.steps.length, 2);
+  } finally {
+    db.prepare('DELETE FROM ai_workflow_runs WHERE id = ?').run(runId);
+  }
+});
+
+test('AI Harness #2 Guardrail: chặn rò rỉ giá vốn nội bộ & từ khóa vi phạm chính sách FB', () => {
+  const bad = aiHarness.runDeterministicGuardrails({
+    title: 'IN TỜ RƠI RẺ NHẤT THẾ GIỚI',
+    content: 'Chỉ 100đ, total_cost chỉ 50đ, cam kết 100% siêu rẻ.',
+    hashtags: '',
+    contactFooter: '0917 667 937'
+  });
+  assert.equal(bad.passed, false);
+  assert.ok(bad.score < 60, `Kỳ vọng bài lỗi bị chấm < 60, nhận ${bad.score}`);
+  assert.ok(bad.issues.length >= 3);
+
+  const good = aiHarness.runDeterministicGuardrails({
+    title: 'In Bao Lì Xì Tết 2027 Độc Quyền Cho Doanh Nghiệp',
+    content: 'Mùa Tết đang đến gần, một chiếc bao lì xì in logo sắc nét trên giấy Couche 150gsm cán màng mờ chính là món quà tinh tế giúp khách hàng nhớ mãi thương hiệu của bạn. Tại In Tia Chớp, chúng tôi nhận in nhanh và in Offset số lượng lớn với quy trình kiểm tra file thiết kế miễn phí trước khi chạy bài, đảm bảo màu sắc chuẩn đẹp, bế dán sắc sảo và giao hàng đúng hẹn tận nơi tại TP.HCM. Nhắn tin ngay hôm nay để nhận báo giá tận xưởng ưu đãi cho đơn đặt sớm!\n\nHotline: 0917 667 937',
+    hashtags: '#InTiaChop #InBaoLiXi #InAnTPHCM',
+    contactFooter: 'Hotline: 0917 667 937'
+  });
+  assert.equal(good.passed, true);
+  assert.equal(good.score, 100);
+});
+
+test('AI Harness #4 Self-Learning Memory: thêm, nạp vào prompt, bật/tắt và xóa quy tắc', () => {
+  const created = aiHarness.addMemoryRule({ rule_text: 'Test rule: luôn gọi khách là Anh/Chị', scope: 'FANPAGE', source: 'MANUAL' });
+  try {
+    const promptBlock = aiHarness.formatMemoryPromptBlock('FANPAGE');
+    assert.ok(promptBlock.includes('luôn gọi khách là Anh/Chị'));
+    aiHarness.toggleMemoryRule(created.id, false);
+    const activeAfterOff = aiHarness.getActiveMemoryRules('FANPAGE', 50);
+    assert.ok(!activeAfterOff.some(r => r.id === created.id));
+  } finally {
+    aiHarness.deleteMemoryRule(created.id);
+  }
+});

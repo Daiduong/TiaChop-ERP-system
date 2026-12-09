@@ -10,6 +10,7 @@ const path = require('path');
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { getAIConfig } = require('./ai_assistant');
+const harness = require('./ai_harness');
 
 const router = express.Router();
 const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
@@ -54,6 +55,15 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_fp_posts_status_sched ON fanpage_ai_posts(status, scheduled_at);
   CREATE INDEX IF NOT EXISTS idx_fp_logs_created ON fanpage_ai_logs(created_at DESC);
 `);
+
+// Migration cột cho Guardrail, Self-Learning & Durable Workflow
+[
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN guardrail_score INTEGER DEFAULT 0',
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN guardrail_issues TEXT DEFAULT ''",
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN revision_count INTEGER DEFAULT 0',
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN ai_original_content TEXT DEFAULT ''",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN workflow_run_id TEXT DEFAULT ''"
+].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -224,20 +234,21 @@ const POST_DRAFT_SCHEMA = {
   required: ['title', 'content', 'hashtags', 'image_prompt', 'video_prompt']
 };
 
-async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', demandInsight = '' } = {}) {
+async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', demandInsight = '', revisionHint = '' } = {}) {
   const { ai, model } = getGeminiClient();
   const cfg = getFanpageSettings();
   const hotline = cfg.company_hotline || '0917 667 937';
   const company = cfg.company_name || 'In Tia Chớp';
+  const memoryBlock = harness.formatMemoryPromptBlock('FANPAGE');
 
   const prompt = `Bạn là Nhân viên AI Copywriter cao cấp phụ trách Fanpage Facebook của ${company}.
 Phong cách thương hiệu: ${cfg.fanpage_ai_brand_voice || ''}
-Hotline / Zalo đặt in: ${hotline}.
+Hotline / Zalo đặt in: ${hotline}.${memoryBlock}
 
 Chủ đề bài viết: ${topic || 'Dịch vụ in ấn nhanh & Offset giá tận xưởng cho doanh nghiệp'}
 Góc tiếp cận / Nỗi đau khách hàng: ${angle || 'Cần in đẹp, đúng màu, giao nhanh đúng hẹn, kiểm tra file miễn phí'}
 Định dạng dự kiến: ${mediaType}
-
+${revisionHint ? `\n⚠️ YÊU CẦU CHỈNH SỬA TỪ AI GUARDRAIL (BẮT BUỘC KHẮC PHỤC):\n${revisionHint}\n` : ''}
 Yêu cầu:
 1. Viết bài đăng Facebook tiếng Việt cực kỳ tự nhiên, thực chiến, không sáo rỗng, độ dài vừa đẹp (150–230 từ), mở đầu gây chú ý ngay trong 2 dòng đầu, có lời kêu gọi nhắn tin / nhận báo giá. KHÔNG cần tự viết khối địa chỉ/hotline cuối bài (vì hệ thống sẽ tự gắn khối thông tin liên hệ cố định ở cuối).
 2. Viết image_prompt bằng tiếng Anh thật sắc nét (phong cách ảnh studio sản phẩm in ấn chuyên nghiệp, tránh yêu cầu chữ nhỏ li ti gây lỗi font).
@@ -456,72 +467,201 @@ async function publishPostToFacebook(postId) {
 }
 
 // ==========================================
-// 7. QUY TRÌNH TỰ VẬN HÀNH TRỌN GÓI (ANALYST -> COPYWRITER -> DESIGNER -> CHỜ DUYỆT)
+// 7. QUY TRÌNH DURABLE WORKFLOW TRỌN GÓI:
+//    ANALYZE -> COPYWRITE -> GUARDRAIL (tự sửa nếu <80đ) -> DESIGN -> WAITING_APPROVAL
 // ==========================================
-async function runFullAutopilotPipeline({ customTopic = '', generateImage = true, mediaType = 'IMAGE', createdBy = 'AI Autopilot' } = {}) {
-  let chosenTopic = String(customTopic || '').trim();
-  let chosenAngle = '';
-  let demandInsight = '';
-  let bestSlot = getFanpageSettings().fanpage_ai_publish_hour || '10:30';
+async function runFullAutopilotPipeline({ customTopic = '', generateImage = true, mediaType = 'IMAGE', createdBy = 'AI Autopilot', resumeRunId = null } = {}) {
+  const cfg = getFanpageSettings();
+  let runId = resumeRunId;
+  let state = {};
 
-  if (!chosenTopic) {
-    const analysis = await runDemandAnalysis();
-    demandInsight = analysis.market_summary || '';
-    const first = (analysis.topics || [])[0];
-    if (first) {
-      chosenTopic = first.title;
-      chosenAngle = first.angle || '';
-      if (first.best_time_slot && /^\d{2}:\d{2}$/.test(first.best_time_slot)) bestSlot = first.best_time_slot;
+  if (runId) {
+    const existingRun = harness.getWorkflowRun(runId);
+    if (existingRun) {
+      state = existingRun.state || {};
+      customTopic = customTopic || state.customTopic || '';
+      if (state.generateImage !== undefined) generateImage = state.generateImage;
+      mediaType = state.mediaType || mediaType;
+      createdBy = existingRun.created_by || createdBy;
+    } else {
+      runId = null;
     }
   }
-
-  const draft = await runCopywriter({ topic: chosenTopic, angle: chosenAngle, mediaType, demandInsight });
-  const postId = `fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const vnToday = getVnNow().toISOString().slice(0, 10);
-  const scheduledAt = `${vnToday}T${bestSlot}`;
-
-  let mediaUrl = '';
-  let imageError = '';
-  if (generateImage && draft.image_prompt) {
-    try {
-      mediaUrl = await runImageDesigner(draft.image_prompt, postId);
-    } catch (imgErr) {
-      imageError = imgErr.message;
-      logAgent('DESIGNER', 'Tạo ảnh AI không thành công (vẫn giữ bài viết)', imgErr.message, 'ERROR');
-    }
+  if (!runId) {
+    runId = harness.createWorkflowRun({
+      workflowType: 'FANPAGE_POST',
+      initialState: { customTopic, generateImage, mediaType },
+      createdBy
+    });
   }
 
-  db.prepare(`
-    INSERT INTO fanpage_ai_posts (
-      id, title, topic, content, hashtags, media_type, image_prompt, video_prompt,
-      media_url, status, scheduled_at, ai_demand_insight, created_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?)
-  `).run(
-    postId,
-    draft.title || chosenTopic || 'Bài viết Fanpage AI',
-    chosenTopic,
-    draft.content || '',
-    draft.hashtags || '',
-    mediaUrl ? 'IMAGE' : (mediaType === 'VIDEO' ? 'VIDEO' : 'NONE'),
-    draft.image_prompt || '',
-    draft.video_prompt || '',
-    mediaUrl,
-    scheduledAt,
-    demandInsight,
-    createdBy
-  );
+  try {
+    // BƯỚC 1: ANALYZE (bỏ qua nếu đã có checkpoint từ lần chạy trước)
+    let chosenTopic = state.chosenTopic || String(customTopic || '').trim();
+    let chosenAngle = state.chosenAngle || '';
+    let demandInsight = state.demandInsight || '';
+    let bestSlot = state.bestSlot || cfg.fanpage_ai_publish_hour || '10:30';
 
-  const created = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
-  logAgent('AUTOPILOT', 'Hoàn tất soạn bài chờ duyệt', created.title);
-  notifyFanpageTelegram(
-    `📣 <b>NHÂN VIÊN AI ĐÃ SOẠN XONG BÀI FANPAGE CHỜ DUYỆT!</b>\n` +
-    `📝 Tiêu đề: <b>${created.title}</b>\n` +
-    `🎨 Ảnh AI: ${mediaUrl ? '✅ Đã tạo xong' : '⚪ Chưa có ảnh'}\n` +
-    `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n` +
-    `👉 Mở ERP → tab <b>📣 AI Fanpage</b> để xem &amp; bấm <b>Duyệt</b> trong 1 click!`
-  ).catch(() => {});
+    if (!chosenTopic) {
+      const analysis = await runDemandAnalysis();
+      demandInsight = analysis.market_summary || '';
+      const first = (analysis.topics || [])[0];
+      if (first) {
+        chosenTopic = first.title;
+        chosenAngle = first.angle || '';
+        if (first.best_time_slot && /^\d{2}:\d{2}$/.test(first.best_time_slot)) bestSlot = first.best_time_slot;
+      }
+      harness.checkpointWorkflowStep(runId, {
+        step: 'ANALYZE',
+        stepStatus: 'DONE',
+        note: chosenTopic,
+        statePatch: { chosenTopic, chosenAngle, demandInsight, bestSlot },
+        nextStep: 'COPYWRITE'
+      });
+    } else if (!state.chosenTopic) {
+      harness.checkpointWorkflowStep(runId, {
+        step: 'ANALYZE',
+        stepStatus: 'DONE',
+        note: `Chủ đề chỉ định: ${chosenTopic}`,
+        statePatch: { chosenTopic, chosenAngle, demandInsight, bestSlot },
+        nextStep: 'COPYWRITE'
+      });
+    }
 
-  return { post: created, image_error: imageError };
+    // BƯỚC 2: COPYWRITE
+    let draft = state.draft || null;
+    if (!draft) {
+      draft = await runCopywriter({ topic: chosenTopic, angle: chosenAngle, mediaType, demandInsight });
+      harness.checkpointWorkflowStep(runId, {
+        step: 'COPYWRITE',
+        stepStatus: 'DONE',
+        note: draft.title || chosenTopic,
+        statePatch: { draft },
+        nextStep: 'GUARDRAIL'
+      });
+    }
+
+    // BƯỚC 3: #2 AI GUARDRAIL & TỰ SỬA NẾU ĐIỂM < 80
+    let guardrail = state.guardrail || null;
+    let revisionCount = Number(state.revisionCount) || 0;
+    if (!guardrail) {
+      guardrail = await harness.evaluatePostGuardrail({
+        title: draft.title,
+        content: draft.content,
+        hashtags: draft.hashtags,
+        contactFooter: cfg.fanpage_ai_contact_footer || '',
+        useAiReviewer: true
+      });
+      if (guardrail.verdict === 'REVISE' && guardrail.score < 80) {
+        logAgent('AUTOPILOT', `AI Guardrail yêu cầu tự sửa (${guardrail.score}/100)`, guardrail.revision_hint || '');
+        draft = await runCopywriter({
+          topic: chosenTopic,
+          angle: chosenAngle,
+          mediaType,
+          demandInsight,
+          revisionHint: guardrail.revision_hint
+        });
+        revisionCount++;
+        guardrail = await harness.evaluatePostGuardrail({
+          title: draft.title,
+          content: draft.content,
+          hashtags: draft.hashtags,
+          contactFooter: cfg.fanpage_ai_contact_footer || '',
+          useAiReviewer: true
+        });
+      }
+      logAgent('AUTOPILOT', `AI Guardrail chấm ${guardrail.score}/100`, revisionCount ? `Đã tự sửa ${revisionCount} vòng` : 'Đạt chuẩn ngay lần đầu');
+      harness.checkpointWorkflowStep(runId, {
+        step: 'GUARDRAIL',
+        stepStatus: 'DONE',
+        note: `${guardrail.score}/100${revisionCount ? ` (tự sửa ${revisionCount} vòng)` : ''}`,
+        statePatch: { draft, guardrail, revisionCount },
+        nextStep: 'DESIGN'
+      });
+    }
+
+    // BƯỚC 4: DESIGN (tạo ảnh AI nếu bật)
+    const postId = state.postId || `fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let mediaUrl = state.mediaUrl || '';
+    let imageError = '';
+    if (generateImage && draft.image_prompt && !mediaUrl) {
+      try {
+        mediaUrl = await runImageDesigner(draft.image_prompt, postId);
+      } catch (imgErr) {
+        imageError = imgErr.message;
+        logAgent('DESIGNER', 'Tạo ảnh AI không thành công (vẫn giữ bài viết)', imgErr.message, 'ERROR');
+      }
+    }
+    harness.checkpointWorkflowStep(runId, {
+      step: 'DESIGN',
+      stepStatus: imageError ? 'WARN' : 'DONE',
+      note: mediaUrl ? 'Đã tạo ảnh' : (imageError ? 'Bỏ qua ảnh (Free Tier)' : 'Không tạo ảnh'),
+      statePatch: { postId, mediaUrl },
+      nextStep: 'WAITING_APPROVAL'
+    });
+
+    // BƯỚC 5: LƯU HÀNG CHỜ DUYỆT (HUMAN-IN-THE-LOOP)
+    const vnToday = getVnNow().toISOString().slice(0, 10);
+    const scheduledAt = `${vnToday}T${bestSlot}`;
+    const existingPost = db.prepare('SELECT id FROM fanpage_ai_posts WHERE id = ?').get(postId);
+    if (!existingPost) {
+      db.prepare(`
+        INSERT INTO fanpage_ai_posts (
+          id, title, topic, content, hashtags, media_type, image_prompt, video_prompt,
+          media_url, status, scheduled_at, ai_demand_insight, created_by,
+          guardrail_score, guardrail_issues, revision_count, ai_original_content, workflow_run_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        postId,
+        draft.title || chosenTopic || 'Bài viết Fanpage AI',
+        chosenTopic,
+        draft.content || '',
+        draft.hashtags || '',
+        mediaUrl ? 'IMAGE' : (mediaType === 'VIDEO' ? 'VIDEO' : 'NONE'),
+        draft.image_prompt || '',
+        draft.video_prompt || '',
+        mediaUrl,
+        scheduledAt,
+        demandInsight,
+        createdBy,
+        guardrail.score || 0,
+        (guardrail.issues || []).join(' | '),
+        revisionCount,
+        draft.content || '',
+        runId
+      );
+    }
+
+    harness.checkpointWorkflowStep(runId, {
+      step: 'WAITING_APPROVAL',
+      stepStatus: 'DONE',
+      note: `Bài ${postId} đã sẵn sàng chờ duyệt`,
+      runStatus: 'WAITING_APPROVAL',
+      postId
+    });
+
+    const created = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+    logAgent('AUTOPILOT', 'Hoàn tất soạn bài chờ duyệt', `${created.title} (Guardrail ${guardrail.score}/100)`);
+    notifyFanpageTelegram(
+      `📣 <b>NHÂN VIÊN AI ĐÃ SOẠN XONG BÀI FANPAGE CHỜ DUYỆT!</b>\n` +
+      `📝 Tiêu đề: <b>${created.title}</b>\n` +
+      `🛡️ AI Guardrail: <b>${guardrail.score}/100</b>${revisionCount ? ` (đã tự sửa ${revisionCount} vòng)` : ''}\n` +
+      `🎨 Ảnh AI: ${mediaUrl ? '✅ Đã tạo xong' : '⚪ Chưa có ảnh'}\n` +
+      `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n` +
+      `👉 Mở ERP → tab <b>📣 AI Fanpage</b> để xem &amp; bấm <b>Duyệt</b> trong 1 click!`
+    ).catch(() => {});
+
+    return { post: created, image_error: imageError, guardrail, workflow_run_id: runId };
+  } catch (err) {
+    harness.checkpointWorkflowStep(runId, {
+      step: 'ERROR',
+      stepStatus: 'FAILED',
+      note: err.message,
+      runStatus: 'FAILED',
+      errorMessage: err.message
+    });
+    throw err;
+  }
 }
 
 // ==========================================
@@ -575,6 +715,22 @@ function startFanpageAIScheduler() {
 
   setTimeout(tick, 20000);
   setInterval(tick, 5 * 60 * 1000);
+
+  // Tự phục hồi Durable Workflow & Video đang chạy dở nếu server vừa restart
+  setTimeout(async () => {
+    try {
+      const stuckRuns = db.prepare("SELECT id FROM ai_workflow_runs WHERE status = 'RUNNING' AND retry_count < 2 LIMIT 2").all();
+      for (const r of stuckRuns) {
+        db.prepare('UPDATE ai_workflow_runs SET retry_count = retry_count + 1 WHERE id = ?').run(r.id);
+        logAgent('AUTOPILOT', 'Tự phục hồi Durable Workflow sau restart', r.id);
+        await runFullAutopilotPipeline({ resumeRunId: r.id }).catch(() => {});
+      }
+      const stuckVids = db.prepare("SELECT id, video_interaction_id FROM fanpage_ai_posts WHERE video_status = 'GENERATING' AND video_interaction_id != '' LIMIT 3").all();
+      for (const v of stuckVids) {
+        pollVideoInteraction(v.id, v.video_interaction_id).catch(() => {});
+      }
+    } catch (_) {}
+  }, 12000);
 }
 
 // ==========================================
@@ -620,7 +776,9 @@ router.get('/overview', (req, res) => {
       },
       last_analysis: lastAnalysis,
       posts,
-      logs
+      logs,
+      memory_rules: db.prepare("SELECT * FROM ai_memory_rules WHERE scope IN ('FANPAGE', 'GLOBAL') ORDER BY is_active DESC, created_at DESC LIMIT 30").all(),
+      workflow_runs: harness.listRecentWorkflowRuns(10)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -770,11 +928,87 @@ router.post('/posts/:id/approve', async (req, res) => {
       .run(sched, actor, post.id);
     logAgent('PUBLISHER', publishNow ? 'Duyệt & đăng ngay' : 'Duyệt & lên lịch tự đăng', `${post.title} (${actor})`);
 
+    // #4 Self-Learning: nếu người vận hành có chỉnh sửa bài viết so với bản AI gốc -> tự học quy tắc mới!
+    if (post.ai_original_content && post.content && post.ai_original_content.trim() !== post.content.trim()) {
+      harness.learnFromHumanEdit({
+        originalContent: post.ai_original_content,
+        editedContent: post.content,
+        scope: 'FANPAGE'
+      }).then(learned => {
+        if (learned && !learned.duplicate) {
+          logAgent('AUTOPILOT', '🧠 AI tự học quy tắc mới từ chỉnh sửa của bạn', learned.rule_text);
+        }
+      }).catch(() => {});
+    }
+
+    if (post.workflow_run_id) {
+      harness.checkpointWorkflowStep(post.workflow_run_id, {
+        step: 'APPROVAL',
+        stepStatus: 'DONE',
+        note: `Đã duyệt bởi ${actor}`,
+        nextStep: publishNow ? 'PUBLISH' : 'SCHEDULED'
+      });
+    }
+
     if (publishNow) {
       const pub = await publishPostToFacebook(post.id);
+      if (post.workflow_run_id) {
+        harness.checkpointWorkflowStep(post.workflow_run_id, {
+          step: 'PUBLISH',
+          stepStatus: 'DONE',
+          note: `FB Post ID: ${pub.fb_post_id || ''}`,
+          runStatus: 'COMPLETED'
+        });
+      }
       return res.json({ success: true, published: true, ...pub });
     }
     res.json({ success: true, published: false, scheduled_at: sched });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// #4 API Quản lý Bộ Nhớ Quy Tắc AI (Self-Learning Memory)
+router.post('/memory', (req, res) => {
+  try {
+    const out = harness.addMemoryRule({
+      rule_text: req.body?.rule_text,
+      scope: req.body?.scope || 'FANPAGE',
+      source: 'MANUAL'
+    });
+    logAgent('AUTOPILOT', 'Thêm quy tắc vào Bộ nhớ AI', out.rule_text || '');
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/memory/:id', (req, res) => {
+  try {
+    harness.toggleMemoryRule(req.params.id, !!req.body?.is_active);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/memory/:id', (req, res) => {
+  try {
+    harness.deleteMemoryRule(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// #1 API Replay / Chạy tiếp Durable Workflow từ checkpoint gần nhất
+router.post('/workflows/:runId/replay', async (req, res) => {
+  try {
+    const run = harness.getWorkflowRun(req.params.runId);
+    if (!run) return res.status(404).json({ error: 'Không tìm thấy phiên workflow' });
+    db.prepare("UPDATE ai_workflow_runs SET status = 'RUNNING', retry_count = retry_count + 1, error_message = '' WHERE id = ?").run(run.id);
+    const result = await runFullAutopilotPipeline({ resumeRunId: run.id });
+    res.json({ success: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

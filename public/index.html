@@ -1324,8 +1324,25 @@
               </div>
 
               <div class="card-panel" style="margin-bottom:0;">
+                <h3 style="font-size:13.5px; font-weight:800; color:#c084fc; margin-bottom:6px;">🧠 Bộ Nhớ Quy Tắc AI (Self-Learning)</h3>
+                <p style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">
+                  AI tự học gu viết bài mỗi khi bạn sửa &amp; duyệt, hoặc bạn có thể dạy thêm quy tắc cố định:
+                </p>
+                <div style="display:flex; gap:5px; margin-bottom:8px;">
+                  <input type="text" id="fp-mem-input" class="form-control form-control-sm" style="flex:1; font-size:11.5px;" placeholder="VD: Không dùng từ 'giá siêu rẻ', luôn gọi Anh/Chị..." onkeydown="if(event.key==='Enter'){ event.preventDefault(); FanpageAI.addMemoryRule(); }">
+                  <button type="button" class="btn btn-primary btn-sm" style="padding:3px 9px; font-size:11.5px;" onclick="FanpageAI.addMemoryRule()">+ Dạy AI</button>
+                </div>
+                <div id="fp-memory-box" style="max-height:200px; overflow-y:auto; font-size:11.5px; line-height:1.45;"></div>
+              </div>
+
+              <div class="card-panel" style="margin-bottom:0;">
+                <h3 style="font-size:13.5px; font-weight:800; color:#fbbf24; margin-bottom:8px;">🔁 Tiến Trình Durable Workflow</h3>
+                <div id="fp-workflows-box" style="max-height:210px; overflow-y:auto; font-size:11.5px; line-height:1.45;"></div>
+              </div>
+
+              <div class="card-panel" style="margin-bottom:0;">
                 <h3 style="font-size:13.5px; font-weight:800; color:#4ade80; margin-bottom:8px;">🛰️ Nhật Ký Hoạt Động Đội Ngũ AI</h3>
-                <div id="fp-logs-box" style="max-height:360px; overflow-y:auto; font-size:11.5px; line-height:1.5;"></div>
+                <div id="fp-logs-box" style="max-height:240px; overflow-y:auto; font-size:11.5px; line-height:1.5;"></div>
               </div>
             </div>
           </div>
@@ -4123,7 +4140,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261209_8';
+      var v = '20261209_9';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',
