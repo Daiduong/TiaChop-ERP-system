@@ -6,6 +6,15 @@ const { initDatabase } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+app.disable('x-powered-by');
+
+// Security headers nhẹ (không cần dependency ngoài)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 
 // Middleware (hỗ trợ giới hạn CORS_ORIGINS qua biến môi trường khi chạy production)
 const allowedOrigins = String(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -14,9 +23,10 @@ app.use(allowedOrigins.length ? cors({ origin: allowedOrigins, credentials: true
 app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static frontend
-app.use(express.static(path.join(__dirname, '..', 'public')));
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+// Serve static frontend (cache tài nguyên ảnh/assets 7 ngày để tăng tốc tải trang)
+app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: '7d', etag: true }));
+app.use(express.static(path.join(__dirname, '..', 'public'), { etag: true }));
+app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads'), { maxAge: '7d', etag: true }));
 
 // Mount API routes
 const adminRoutes = require('./admin'); // tạo bảng users trước
@@ -29,6 +39,7 @@ const aiAssistant = require('./ai_assistant');
 const tiers = require('./tiers');
 const portal = require('./portal');
 const autopilot = require('./autopilot');
+const fanpageAI = require('./fanpage_ai');
 
 // Cổng Web-to-Print cho khách hàng (sử dụng cookie phiên riêng tc_portal_session)
 app.use('/api/portal', portal.router);
@@ -41,6 +52,7 @@ app.use('/api/webhooks', autopilot.webhookRouter);
 
 // API Zero-Touch AI Print Autopilot (chỉ nội bộ đã đăng nhập)
 app.use('/api/autopilot', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR', 'ACCOUNTANT'), autopilot.apiRouter);
+app.use('/api/fanpage-ai', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR'), fanpageAI.router);
 
 // Chỉ webhook của Meta là công khai (có xác thực verify token + chữ ký). Mọi API CSKH khác bắt buộc đăng nhập.
 app.use('/api/cskh/webhook', cskhRoutes.webhook);
@@ -71,8 +83,19 @@ app.use((req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
+// Global error handler: đảm bảo mọi lỗi bất ngờ trên /api/* đều trả JSON gọn, không lộ stack trace
+app.use((err, req, res, next) => {
+  console.error('❌ [Express Error]:', err.message);
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  if (req.originalUrl && req.originalUrl.startsWith('/api')) {
+    return res.status(status).json({ error: err.message || 'Lỗi xử lý máy chủ' });
+  }
+  res.status(status).send('Đã xảy ra lỗi máy chủ.');
+});
+
 // Start server
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`====================================================`);
   console.log(`⚡ HỆ THỐNG ERP IN TIA CHỚP (ERP_TC) ĐÃ KHỞI CHẠY!`);
   console.log(`🌐 Truy cập ứng dụng: http://localhost:${PORT}`);
@@ -81,4 +104,19 @@ app.listen(PORT, () => {
   if (typeof backupRoutes.startDailyBackupScheduler === 'function') {
     backupRoutes.startDailyBackupScheduler();
   }
+  if (typeof fanpageAI.startFanpageAIScheduler === 'function') {
+    fanpageAI.startFanpageAIScheduler();
+  }
 });
+
+// Đóng kết nối SQLite an toàn khi tắt server (checkpoint WAL sạch sẽ)
+function gracefulShutdown(signal) {
+  console.log(`\n🛑 Nhận tín hiệu ${signal}, đang đóng máy chủ an toàn...`);
+  server.close(() => {
+    try { require('./db').db.close(); } catch (_) {}
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

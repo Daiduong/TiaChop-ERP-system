@@ -517,6 +517,39 @@ initDatabase();
   for (const sql of migrations) {
     try { db.exec(sql); } catch (e) { /* cột đã tồn tại */ }
   }
+
+  // Tối ưu hiệu năng SQLite (16MB page cache, temp tables trong RAM, và index cho các bảng giao dịch chính)
+  try {
+    db.pragma('cache_size = -16000');
+    db.pragma('temp_store = MEMORY');
+    db.pragma('busy_timeout = 5000');
+  } catch (_) {}
+
+  const indexes = [
+    'CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_status_type ON orders(type, status)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_payment_status ON orders(payment_status, remaining_amount)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_code ON orders(code)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_vat_invoice ON orders(vat_invoice_id)',
+    'CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id)',
+    'CREATE INDEX IF NOT EXISTS idx_order_items_supplier_id ON order_items(supplier_id)',
+    'CREATE INDEX IF NOT EXISTS idx_order_items_status ON order_items(status)',
+    'CREATE INDEX IF NOT EXISTS idx_transactions_order_id ON transactions(order_id)',
+    'CREATE INDEX IF NOT EXISTS idx_transactions_supplier_id ON transactions(supplier_id)',
+    'CREATE INDEX IF NOT EXISTS idx_transactions_type_date ON transactions(type, transaction_date)',
+    'CREATE INDEX IF NOT EXISTS idx_transactions_ref_code ON transactions(ref_code)',
+    'CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone)',
+    'CREATE INDEX IF NOT EXISTS idx_customers_code ON customers(code)',
+    'CREATE INDEX IF NOT EXISTS idx_statements_customer ON statements(customer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_statement_orders_order ON statement_orders(order_id)',
+    'CREATE INDEX IF NOT EXISTS idx_supplier_statements_sup ON supplier_statements(supplier_id)',
+    'CREATE INDEX IF NOT EXISTS idx_supplier_statement_items_oi ON supplier_statement_items(order_item_id)',
+    'CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)'
+  ];
+  for (const sql of indexes) {
+    try { db.exec(sql); } catch (_) { /* bảng có thể được tạo bởi module khác sau đó */ }
+  }
 })();
 
 module.exports = {

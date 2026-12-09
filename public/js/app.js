@@ -34,10 +34,10 @@ const App = {
 
   // Menu (tab) được phép truy cập theo vai trò
   ROLE_TABS: {
-    ADMIN: ['dashboard', 'pricing', 'orders', 'suppliers', 'customers', 'cskh', 'finance', 'management', 'admin'],
-    SALES: ['dashboard', 'pricing', 'orders', 'customers', 'cskh'],
+    ADMIN: ['dashboard', 'pricing', 'orders', 'suppliers', 'customers', 'cskh', 'fanpage', 'finance', 'management', 'admin'],
+    SALES: ['dashboard', 'pricing', 'orders', 'customers', 'cskh', 'fanpage'],
     ACCOUNTANT: ['dashboard', 'orders', 'customers', 'finance', 'management'],
-    COORDINATOR: ['dashboard', 'orders', 'suppliers']
+    COORDINATOR: ['dashboard', 'orders', 'suppliers', 'fanpage']
   },
 
   ROLE_LABELS: {
@@ -233,6 +233,7 @@ const App = {
       suppliers: 'Xưởng In Gia Công & SRM',
       customers: 'Quản Lý Khách Hàng (CRM)',
       cskh: 'Chăm Sóc Khách Hàng Đa Kênh & Trợ Lý AI',
+      fanpage: 'AI Tự Vận Hành & Chăm Sóc Fanpage',
       finance: 'Dòng Tiền, Sổ Công Nợ & Thuế',
       management: 'Báo Cáo Quản Trị & Chỉ Số Điều Hành (BI Analytics)',
       admin: 'Quản Trị Hệ Thống'
@@ -268,6 +269,7 @@ const App = {
     if (tabId === 'suppliers') this.loadSuppliers();
     if (tabId === 'customers') this.loadCustomers();
     if (tabId === 'cskh') this.loadCSKHConversations();
+    if (tabId === 'fanpage' && window.FanpageAI) window.FanpageAI.loadOverview();
     if (tabId === 'finance') { this.loadFinance(); if (window.Reports) Reports.init(); }
     if (tabId === 'management' && window.Management) Management.init();
     if (tabId === 'admin' && window.Admin) Admin.load();

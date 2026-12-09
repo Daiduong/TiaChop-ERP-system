@@ -310,3 +310,15 @@ test('Daily Payment & VAT Invoice Alert: tổng hợp đơn nhận tiền trong 
   assert.equal(typeof summary.total_received_today, 'number');
   assert.equal(typeof summary.pending_vat_count, 'number');
 });
+
+test('AI Fanpage Team: bảng dữ liệu, cấu hình và gom nhu cầu thực tế từ ERP hoạt động chuẩn', () => {
+  const fanpageAI = require('../server/fanpage_ai');
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
+  assert.ok(tables.includes('fanpage_ai_posts'), 'Thiếu bảng fanpage_ai_posts');
+  assert.ok(tables.includes('fanpage_ai_logs'), 'Thiếu bảng fanpage_ai_logs');
+  const demand = fanpageAI.gatherRealBusinessDemandData();
+  assert.ok(Array.isArray(demand.topProducts));
+  assert.ok(Array.isArray(demand.recentCustomerChats));
+  const cfg = fanpageAI.getFanpageSettings();
+  assert.ok(cfg.fanpage_ai_daily_hour);
+});

@@ -76,6 +76,11 @@
           <span>CSKH Đa Kênh &amp; AI</span>
           <span class="badge-count" id="badge-cskh-count" style="display:none; background:var(--accent-rose);">0</span>
         </a>
+        <a class="nav-item" data-tab="fanpage" id="nav-fanpage">
+          <span class="icon">📣</span>
+          <span>AI Chăm Sóc Fanpage</span>
+          <span class="badge-count" id="badge-fanpage-pending" style="display:none; background:var(--accent-amber); color:#0f172a;">0</span>
+        </a>
         <a class="nav-item" data-tab="finance" id="nav-finance">
           <span class="icon">💰</span>
           <span>Tài Chính & Công Nợ</span>
@@ -1102,14 +1107,16 @@
               </div>
 
               <!-- Bộ lọc và tìm kiếm -->
-              <div style="display:flex; flex-direction:column; gap:8px; margin-bottom: 12px;">
+              <div style="display:flex; flex-direction:column; gap:8px; margin-bottom: 10px;">
                 <input type="text" id="cskh-search-input" class="form-control form-control-sm" placeholder="🔍 Tìm theo tên, SĐT, tin nhắn..." oninput="App.filterCSKHConversations()">
-                <div style="display:flex; gap:6px;">
-                  <button class="btn btn-sm btn-secondary active cskh-filter-btn" data-filter="ALL" onclick="App.setCSKHFilter('ALL', this)" style="flex:1; padding:4px;">Tất cả</button>
-                  <button class="btn btn-sm btn-secondary cskh-filter-btn" data-filter="FACEBOOK" onclick="App.setCSKHFilter('FACEBOOK', this)" style="flex:1; padding:4px;">🔵 Facebook</button>
-                  <button class="btn btn-sm btn-secondary cskh-filter-btn" data-filter="ZALO" onclick="App.setCSKHFilter('ZALO', this)" style="flex:1; padding:4px;">💬 Zalo</button>
+                <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                  <button class="btn btn-sm btn-secondary active cskh-filter-btn" data-filter="ALL" onclick="App.setCSKHFilter('ALL', this)" style="flex:1; padding:4px 5px; font-size:11.5px;">Tất cả</button>
+                  <button class="btn btn-sm btn-secondary cskh-filter-btn" data-filter="UNREAD" onclick="App.setCSKHFilter('UNREAD', this)" style="flex:1; padding:4px 5px; font-size:11.5px;">🔴 Chưa đọc</button>
+                  <button class="btn btn-sm btn-secondary cskh-filter-btn" data-filter="FACEBOOK" onclick="App.setCSKHFilter('FACEBOOK', this)" style="flex:1; padding:4px 5px; font-size:11.5px;">🔵 FB</button>
+                  <button class="btn btn-sm btn-secondary cskh-filter-btn" data-filter="ZALO" onclick="App.setCSKHFilter('ZALO', this)" style="flex:1; padding:4px 5px; font-size:11.5px;">💬 Zalo</button>
                 </div>
               </div>
+              <div id="cskh-toast" style="display:none; font-size:11.5px; padding:6px 8px; border-radius:6px; margin-bottom:8px;"></div>
 
               <!-- Danh sách item hội thoại -->
               <div id="cskh-conv-list" style="flex: 1; overflow-y: auto; display:flex; flex-direction:column; gap:6px; padding-right:2px;">
@@ -1141,11 +1148,17 @@
                 </div>
               </div>
 
-              <!-- Vùng nhập tin nhắn phản hồi -->
-              <div id="cskh-reply-box" style="padding: 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-card-secondary); display:none;">
-                <form onsubmit="event.preventDefault(); App.sendCSKHReply();" style="display:flex; gap:8px;">
-                  <input type="text" id="cskh-reply-input" class="form-control" placeholder="Nhập câu trả lời cho khách hàng (Enter để gửi)..." autocomplete="off">
-                  <button type="submit" class="btn btn-primary" style="padding: 0 16px;">Gửi 📨</button>
+              <!-- Vùng nhập tin nhắn phản hồi + Câu trả lời nhanh 1-click -->
+              <div id="cskh-reply-box" style="padding: 10px 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-card-secondary); display:none;">
+                <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px;">
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; border-radius:999px;" onclick="App.insertCSKHQuickReply('quote_info')">👋 Xin thông số báo giá</button>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; border-radius:999px;" onclick="App.insertCSKHQuickReply('ask_file')">📎 Xin file thiết kế</button>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; border-radius:999px;" onclick="App.insertCSKHQuickReply('lead_time')">⏱ Báo tiến độ in</button>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; border-radius:999px;" onclick="App.insertCSKHQuickReply('portal_link')">🌐 Gửi link Đặt In Online</button>
+                </div>
+                <form onsubmit="event.preventDefault(); App.sendCSKHReply();" style="display:flex; gap:8px; align-items:flex-end;">
+                  <textarea id="cskh-reply-input" class="form-control" rows="2" style="resize:none; min-height:42px; max-height:110px; font-size:13px; line-height:1.4;" placeholder="Nhập câu trả lời (Enter gửi • Shift+Enter xuống dòng)..." onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); App.sendCSKHReply(); }"></textarea>
+                  <button type="submit" id="btn-cskh-send-reply" class="btn btn-primary" style="padding: 10px 16px; white-space:nowrap;">Gửi 📨</button>
                 </form>
               </div>
             </div>
@@ -1173,9 +1186,12 @@
                 <div id="cskh-ai-draft-box" style="display:none; margin-top:10px; padding-top:10px; border-top:1px dashed var(--border-subtle);">
                   <label class="form-label" style="font-size:11.5px; margin-bottom:4px;">💬 Tin nhắn báo giá / tư vấn AI soạn sẵn (có thể sửa trước khi gửi):</label>
                   <textarea id="cskh-ai-draft-text" class="form-control" rows="5" style="font-size:12px; line-height:1.45;"></textarea>
-                  <button type="button" id="btn-send-ai-draft" class="btn btn-primary btn-sm" onclick="App.sendAIDraftToCustomer()" style="width:100%; margin-top:8px;">
-                    📨 Gửi Báo Giá Này Cho Khách (Messenger)
-                  </button>
+                  <div style="display:flex; gap:6px; margin-top:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="App.copyAIDraftToReply()" style="flex:1; font-size:11.5px;">📋 Đưa vào ô chat</button>
+                    <button type="button" id="btn-send-ai-draft" class="btn btn-primary btn-sm" onclick="App.sendAIDraftToCustomer()" style="flex:1.4; font-size:11.5px;">
+                      📨 Gửi Cho Khách
+                    </button>
+                  </div>
                 </div>
 
                 <button id="btn-quick-create-order" class="btn btn-accent btn-sm" onclick="App.createOrderFromCSKH()" style="width:100%; margin-top:8px; display:none;">
@@ -1192,6 +1208,126 @@
               </div>
             </div>
 
+          </div>
+        </section>
+
+        <!-- ==================== TAB 5B: AI CHĂM SÓC & TỰ VẬN HÀNH FANPAGE ==================== -->
+        <section class="tab-view" id="tab-fanpage">
+          <!-- Header & Đội Ngũ 4 Nhân Viên AI -->
+          <div class="card-panel" style="margin-bottom:14px;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div>
+                <h2 class="panel-title">📣 Đội Ngũ Nhân Viên AI Tự Vận Hành &amp; Chăm Sóc Fanpage</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:3px;">
+                  4 nhân viên AI tự phân tích nhu cầu thật từ ERP/CSKH → viết bài → tạo ảnh/video → tự đăng đúng giờ. <strong>Người vận hành chỉ cần xem &amp; bấm Duyệt!</strong>
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span id="fp-fb-status" class="badge" style="font-size:11.5px; padding:5px 10px;">⏳ Kiểm tra Fanpage...</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-analyze" onclick="FanpageAI.analyzeDemand()">🔍 AI Phân Tích Nhu Cầu</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-fp-run-all" onclick="FanpageAI.generateNewPost()">⚡ AI Soạn Bài + Tạo Ảnh Ngay</button>
+              </div>
+            </div>
+
+            <!-- 4 thẻ nhân viên AI -->
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:10px; margin-bottom:12px;">
+              <div style="background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.28); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:12.5px; font-weight:800; color:#38bdf8;">📊 AI Analyst</div>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Quét đơn hàng bán chạy &amp; chat khách để chọn chủ đề ra đơn</div>
+              </div>
+              <div style="background:rgba(168,85,247,0.08); border:1px solid rgba(192,132,252,0.28); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:12.5px; font-weight:800; color:#c084fc;">✍️ AI Copywriter</div>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Viết bài bán hàng ngành in + CTA + hashtag + kịch bản media</div>
+              </div>
+              <div style="background:rgba(245,158,11,0.08); border:1px solid rgba(251,191,36,0.28); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:12.5px; font-weight:800; color:#fbbf24;">🎨 AI Designer &amp; 🎬 Video</div>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Sinh ảnh studio (Nano Banana) &amp; video quảng cáo (Omni Flash)</div>
+              </div>
+              <div style="background:rgba(34,197,94,0.08); border:1px solid rgba(74,222,128,0.28); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:12.5px; font-weight:800; color:#4ade80;">🚀 AI Publisher</div>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">Tự động đăng bài đã duyệt đúng giờ vàng &amp; báo Telegram</div>
+              </div>
+            </div>
+
+            <!-- Thanh giao việc nhanh theo chủ đề tùy chọn + công tắc Autopilot -->
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:10px 12px; background:rgba(15,23,42,0.35); border:1px solid var(--border-subtle); border-radius:10px;">
+              <input type="text" id="fp-custom-topic" class="form-control form-control-sm" style="flex:1; min-width:220px;" placeholder="Nhập chủ đề muốn AI viết (để trống để AI tự phân tích nhu cầu thật)...">
+              <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;">
+                <input type="checkbox" id="fp-gen-img-chk" checked> 🎨 Kèm tạo ảnh AI
+              </label>
+              <button type="button" class="btn btn-accent btn-sm" onclick="FanpageAI.generateNewPost()">✨ Giao Việc Cho AI</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="FanpageAI.toggleConfigPanel()">⚙️ Lịch &amp; Liên Hệ Cố Định</button>
+            </div>
+
+            <!-- Panel cấu hình Autopilot hàng ngày & Thông tin liên hệ cố định -->
+            <div id="fp-config-panel" style="display:none; margin-top:10px; padding:12px; background:rgba(14,165,233,0.06); border:1px solid rgba(56,189,248,0.3); border-radius:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:700; cursor:pointer;">
+                  <input type="checkbox" id="fp-cfg-enabled" style="width:18px; height:18px;">
+                  <span>🤖 Bật Chế Độ AI Tự Vận Hành Hàng Ngày (tự soạn bài + tạo ảnh → nhắc Telegram vào duyệt)</span>
+                </label>
+                <button type="button" class="btn btn-primary btn-sm" onclick="FanpageAI.saveConfig()">💾 Lưu Cấu Hình &amp; Liên Hệ</button>
+              </div>
+              <div class="form-row" style="margin-bottom:8px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Giờ AI tự soạn bài hằng ngày</label>
+                  <input type="time" id="fp-cfg-daily-hour" class="form-control form-control-sm" value="08:00">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Giờ vàng tự đăng bài đã duyệt</label>
+                  <input type="time" id="fp-cfg-publish-hour" class="form-control form-control-sm" value="10:30">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Số bài AI tự soạn / ngày</label>
+                  <select id="fp-cfg-posts-per-day" class="form-control form-control-sm">
+                    <option value="1">1 bài / ngày</option>
+                    <option value="2">2 bài / ngày</option>
+                    <option value="3">3 bài / ngày</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom:8px;">
+                <label class="form-label">Giọng văn &amp; Định vị thương hiệu Fanpage</label>
+                <input type="text" id="fp-cfg-brand-voice" class="form-control form-control-sm" placeholder="VD: Chuyên nghiệp, thực chiến ngành in, nhấn mạnh giá tận xưởng & giao nhanh...">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">📌 Thông Tin Liên Hệ Cố Định (tự động gắn cuối mỗi bài viết AI tạo ra)</label>
+                <textarea id="fp-cfg-contact-footer" class="form-control" rows="4" style="font-size:12.5px; line-height:1.45;" placeholder="VD:&#10;────────────────────&#10;⚡ CÔNG TY TNHH TM DV IN TIA CHỚP&#10;📞 Hotline / Zalo: 0917 667 937&#10;🌐 Website: https://tiachop.com"></textarea>
+              </div>
+            </div>
+            <div id="fp-status-banner" style="margin-top:8px; font-size:12.5px;"></div>
+          </div>
+
+          <!-- Bố cục 2 cột: Trái = Hàng chờ bài viết (Duyệt 1-click) | Phải = Phân tích nhu cầu & Nhật ký đội ngũ AI -->
+          <div style="display:grid; grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr); gap:14px; align-items:start;">
+            <!-- Cột trái: Danh sách bài viết -->
+            <div class="card-panel" style="margin-bottom:0;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="btn btn-sm btn-primary fp-filter-btn active" data-st="PENDING_APPROVAL" onclick="FanpageAI.setFilter('PENDING_APPROVAL', this)">⏳ Chờ Duyệt (<span id="fp-cnt-pending">0</span>)</button>
+                  <button class="btn btn-sm btn-secondary fp-filter-btn" data-st="APPROVED" onclick="FanpageAI.setFilter('APPROVED', this)">📅 Đã Duyệt / Chờ Đăng (<span id="fp-cnt-approved">0</span>)</button>
+                  <button class="btn btn-sm btn-secondary fp-filter-btn" data-st="PUBLISHED" onclick="FanpageAI.setFilter('PUBLISHED', this)">✅ Đã Đăng (<span id="fp-cnt-published">0</span>)</button>
+                  <button class="btn btn-sm btn-secondary fp-filter-btn" data-st="ALL" onclick="FanpageAI.setFilter('ALL', this)">📋 Tất cả</button>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="FanpageAI.loadOverview()">🔄 Làm mới</button>
+              </div>
+              <div id="fp-posts-list" style="display:flex; flex-direction:column; gap:14px;"></div>
+            </div>
+
+            <!-- Cột phải: Phân tích nhu cầu thị trường + Nhật ký AI -->
+            <div style="display:flex; flex-direction:column; gap:14px;">
+              <div class="card-panel" style="margin-bottom:0;">
+                <h3 style="font-size:13.5px; font-weight:800; color:#38bdf8; margin-bottom:8px;">📊 Báo Cáo Nhu Cầu Khách Hàng (AI Analyst)</h3>
+                <div id="fp-demand-box" style="font-size:12px; color:var(--text-muted); line-height:1.55;">
+                  Bấm <strong>🔍 AI Phân Tích Nhu Cầu</strong> để AI đọc đơn hàng bán chạy &amp; tin nhắn CSKH rồi đề xuất chủ đề ra đơn cao nhất.
+                </div>
+              </div>
+
+              <div class="card-panel" style="margin-bottom:0;">
+                <h3 style="font-size:13.5px; font-weight:800; color:#4ade80; margin-bottom:8px;">🛰️ Nhật Ký Hoạt Động Đội Ngũ AI</h3>
+                <div id="fp-logs-box" style="max-height:360px; overflow-y:auto; font-size:11.5px; line-height:1.5;"></div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -2268,6 +2404,14 @@
                     <div class="form-group"><label class="form-label">Mã số thuế</label><input class="form-control" name="company_tax_code"></div>
                   </div>
                   <div class="form-group"><label class="form-label">Địa chỉ</label><input class="form-control" name="company_address"></div>
+
+                  <div class="form-group" style="background:rgba(14,165,233,0.06); border:1px dashed rgba(56,189,248,0.4); border-radius:8px; padding:10px 12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                      <label class="form-label" style="margin:0; font-weight:700; color:var(--primary-light);">📌 Thông Tin Liên Hệ Cố Định (tự gắn cuối mỗi bài Fanpage AI)</label>
+                      <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px;" onclick="Admin.fillFanpageFooterFromCompany()">🔄 Tự điền từ thông tin công ty ở trên</button>
+                    </div>
+                    <textarea class="form-control" rows="4" name="fanpage_ai_contact_footer" id="admin-fp-contact-footer" style="font-size:12.5px; line-height:1.45;" placeholder="Nhập tên công ty, Hotline/Zalo, Website, Địa chỉ..."></textarea>
+                  </div>
 
                   <h4 class="admin-h4">Tài khoản nhận thanh toán</h4>
                   <div class="form-row">
@@ -3977,9 +4121,9 @@
   </div>
 
   <script>
-    // Cache-buster: tải lại JS với version mới khi có thay đổi
+    // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = Date.now();
+      var v = '20261209_7';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',
@@ -3988,6 +4132,7 @@
         '/js/customers.js',
         '/js/finance.js',
         '/js/cskh.js',
+        '/js/fanpage_ai.js',
         '/js/admin.js',
         '/js/reports.js',
         '/js/supplier_debt.js',

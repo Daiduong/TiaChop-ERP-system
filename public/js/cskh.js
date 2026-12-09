@@ -1,14 +1,39 @@
-// public/js/cskh.js - Giao diện CSKH đa kênh & trợ lý AI (mở rộng đối tượng App)
+// public/js/cskh.js - Giao diện CSKH đa kênh & Trợ lý AI (tối ưu tốc độ, thân thiện & dễ dùng)
 (function () {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  // SQLite CURRENT_TIMESTAMP là UTC không có hậu tố → thêm 'Z' để hiển thị đúng giờ địa phương
   const toDate = s => (s ? new Date(String(s).includes('T') ? s : String(s).replace(' ', 'T') + 'Z') : null);
   const hhmm = s => { const d = toDate(s); return d ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''; };
+  const dayKey = s => {
+    const d = toDate(s);
+    if (!d) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const dayLabel = key => {
+    if (!key) return '';
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const yestDate = new Date(now.getTime() - 86400000);
+    const yesterday = `${yestDate.getFullYear()}-${String(yestDate.getMonth() + 1).padStart(2, '0')}-${String(yestDate.getDate()).padStart(2, '0')}`;
+    if (key === today) return 'Hôm nay';
+    if (key === yesterday) return 'Hôm qua';
+    return key.split('-').reverse().join('/');
+  };
+  const linkifyEscaped = text => esc(text).replace(
+    /(https?:\/\/[^\s<>"']+)/gi,
+    '<a href="$1" target="_blank" rel="noopener" style="color:inherit; text-decoration:underline; font-weight:600;">$1</a>'
+  );
+
+  const ORDER_ST_VN = {
+    PENDING_REVIEW: 'Chờ duyệt', ORDER_CONFIRMED: 'Đã xác nhận', IN_PRODUCTION: 'Đang in',
+    PRODUCED: 'Đã có hàng', DELIVERING: 'Đang giao', DELIVERED: 'Đã giao', COMPLETED: 'Hoàn tất'
+  };
 
   Object.assign(App, {
     stateCSKH: {
       conversations: [], currentConvId: null, currentConv: null, currentMessages: [],
-      filterPlatform: 'ALL', searchQuery: '', latestAiExtracted: null, pollingTimer: null, searchTimer: null
+      filterPlatform: 'ALL', searchQuery: '', latestAiExtracted: null,
+      aiCache: {}, // { [convId]: { lastMsgId, resp } } - tránh gọi AI lặp lại khi chuyển qua lại giữa các chat
+      pollingTimer: null, searchTimer: null, toastTimer: null, lastChannelCheckAt: 0
     },
 
     async cskhFetch(url, opts) {
@@ -18,6 +43,21 @@
       return data;
     },
 
+    showCSKHToast(msg, type = 'info') {
+      const el = document.getElementById('cskh-toast');
+      if (!el) return;
+      const styles = {
+        ok: 'background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.4); color:#4ade80;',
+        warn: 'background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); color:#fbbf24;',
+        err: 'background:rgba(244,63,94,0.14); border:1px solid rgba(244,63,94,0.4); color:#fb7185;',
+        info: 'background:rgba(14,165,233,0.14); border:1px solid rgba(56,189,248,0.4); color:#38bdf8;'
+      };
+      el.setAttribute('style', `display:block; font-size:11.5px; padding:6px 8px; border-radius:6px; margin-bottom:8px; ${styles[type] || styles.info}`);
+      el.textContent = msg;
+      clearTimeout(this.stateCSKH.toastTimer);
+      this.stateCSKH.toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4200);
+    },
+
     async loadCSKHConversations(isBackground = false) {
       const S = this.stateCSKH;
       try {
@@ -25,26 +65,32 @@
           S.initialSynced = true;
           this.syncFacebookMessages(false);
         }
-        let url = `/api/cskh/conversations?platform=${encodeURIComponent(S.filterPlatform)}`;
+        const platformParam = S.filterPlatform === 'UNREAD' ? 'ALL' : S.filterPlatform;
+        let url = `/api/cskh/conversations?platform=${encodeURIComponent(platformParam)}`;
+        if (S.filterPlatform === 'UNREAD') url += '&unread_only=1';
         if (S.searchQuery) url += `&q=${encodeURIComponent(S.searchQuery)}`;
         S.conversations = await this.cskhFetch(url);
         if (S.currentConvId) S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
         this.renderCSKHConversations();
         this.updateCSKHBadge();
-        this.refreshCSKHChannelBadge();
+
+        // Chỉ kiểm tra trạng thái kênh FB + Zalo lúc mới mở hoặc sau mỗi 60 giây (không spam mỗi 4 giây)
+        if (!isBackground || Date.now() - S.lastChannelCheckAt > 60000) {
+          this.refreshCSKHChannelBadge();
+        }
 
         if (!S.currentConvId && S.conversations.length && !isBackground) {
           this.selectCSKHConversation(S.conversations[0].id);
         }
         this.startCSKHPolling();
       } catch (err) {
-        console.error('Lỗi tải hội thoại CSKH:', err.message);
+        if (!isBackground) console.error('Lỗi tải hội thoại CSKH:', err.message);
       }
     },
 
     async syncFacebookMessages(manual = true) {
       const btn = document.getElementById('btn-cskh-sync-fb');
-      if (manual && btn) { btn.disabled = true; btn.textContent = '⏳...'; }
+      if (manual && btn) { btn.disabled = true; btn.textContent = '⏳ Đang đồng bộ...'; }
       try {
         const r = await this.cskhFetch('/api/cskh/sync/facebook', {
           method: 'POST',
@@ -56,12 +102,12 @@
           if (this.stateCSKH.currentConvId) await this.refreshCurrentCSKHMessages();
         }
         if (manual) {
-          alert(`✅ Đã đồng bộ từ Fanpage Facebook!\n• Hội thoại quét: ${r.synced_conversations || 0}\n• Tin nhắn mới tải về: ${r.new_messages || 0}`);
+          this.showCSKHToast(`✅ Đã đồng bộ FB: ${r.synced_conversations || 0} hội thoại • ${r.new_messages || 0} tin mới`, 'ok');
         }
       } catch (err) {
-        if (manual) alert('❌ Lỗi đồng bộ Facebook: ' + err.message);
+        if (manual) this.showCSKHToast('❌ Đồng bộ FB: ' + err.message, 'err');
       } finally {
-        if (manual && btn) { btn.disabled = false; btn.textContent = '🔄 Đồng bộ'; }
+        if (manual && btn) { btn.disabled = false; btn.textContent = '🔄 Đồng bộ tin mới'; }
       }
     },
 
@@ -72,11 +118,10 @@
       S.pollingTimer = setInterval(() => {
         if (document.hidden || this.state.activeTab !== 'cskh') return;
         S.pollTick++;
-        // Mỗi 12 giây tự đồng bộ trực tiếp từ Facebook Graph API (hoạt động kể cả khi chạy local)
         if (S.pollTick % 3 === 0) this.syncFacebookMessages(false);
         this.loadCSKHConversations(true);
         this.refreshCurrentCSKHMessages();
-      }, 4000);
+      }, 5000);
     },
 
     updateCSKHBadge() {
@@ -90,13 +135,20 @@
     async refreshCSKHChannelBadge() {
       const el = document.getElementById('cskh-channel-status-badge');
       if (!el) return;
+      this.stateCSKH.lastChannelCheckAt = Date.now();
       try {
-        const ch = (await this.cskhFetch('/api/cskh/channels')).find(c => c.platform === 'FACEBOOK');
-        const ok = ch && ch.connected;
-        el.textContent = ok ? '🟢 Đã cấu hình Fanpage' : '🔴 Chưa kết nối Fanpage';
-        el.style.background = ok ? '#dcfce7' : '#fee2e2';
-        el.style.color = ok ? '#166534' : '#991b1b';
-      } catch (e) { /* bỏ qua */ }
+        const [channels, zalo] = await Promise.all([
+          this.cskhFetch('/api/cskh/channels').catch(() => []),
+          this.cskhFetch('/api/cskh/zalo/status').catch(() => ({ connected: false }))
+        ]);
+        const fbOk = !!channels.find(c => c.platform === 'FACEBOOK' && c.connected);
+        const zaloOk = !!zalo?.connected;
+        el.textContent = `${fbOk ? '🟢' : '⚪'} FB • ${zaloOk ? '🟢' : '⚪'} Zalo`;
+        const anyOk = fbOk || zaloOk;
+        el.style.background = anyOk ? 'rgba(34,197,94,0.16)' : 'rgba(244,63,94,0.16)';
+        el.style.color = anyOk ? '#4ade80' : '#fb7185';
+        el.title = `Facebook: ${fbOk ? 'Đã kết nối' : 'Chưa kết nối'} | Zalo Cá Nhân: ${zaloOk ? 'Đã kết nối' : 'Chưa kết nối'}`;
+      } catch (_) {}
     },
 
     async refreshCurrentCSKHMessages() {
@@ -108,9 +160,8 @@
         if (msgs.length !== S.currentMessages.length || last(msgs) !== last(S.currentMessages)) {
           S.currentMessages = msgs;
           this.renderCSKHMessages();
-          this.aiAnalyzeCurrentChat(false);
         }
-      } catch (e) { /* bỏ qua lỗi ngầm */ }
+      } catch (_) {}
     },
 
     renderCSKHConversations() {
@@ -121,31 +172,39 @@
       if (countEl) countEl.textContent = S.conversations.length;
 
       if (!S.conversations.length) {
-        listEl.innerHTML = `<div style="text-align:center; padding:30px 10px; color:var(--text-muted); font-size:12px;">
-          Chưa có cuộc hội thoại nào.<br>Khi khách nhắn vào Fanpage, hội thoại sẽ hiện ở đây.</div>`;
+        const emptyMsg = S.filterPlatform === 'UNREAD'
+          ? '🎉 Tuyệt vời! Không còn hội thoại nào chưa đọc.'
+          : 'Chưa có cuộc hội thoại nào khớp bộ lọc.';
+        listEl.innerHTML = `<div style="text-align:center; padding:30px 10px; color:var(--text-muted); font-size:12px;">${emptyMsg}</div>`;
         return;
       }
 
       listEl.innerHTML = S.conversations.map(c => {
         const sel = c.id === S.currentConvId;
+        const unread = (c.unread_count || 0) > 0;
         const isGroup = String(c.sender_id || '').startsWith('grp_') || c.tags === 'GROUP';
         const icon = c.platform === 'FACEBOOK' ? '🔵' : (c.platform === 'ZALO' ? (isGroup ? '👥' : '💬') : '🌐');
+        const avatarBg = c.platform === 'ZALO' ? '#0284c7' : '#2563eb';
         return `
           <div data-conv="${esc(c.id)}" class="cskh-conv-item"
-            style="padding:10px; border-radius:8px; cursor:pointer; display:flex; gap:10px; align-items:center;
-                   background:${sel ? 'rgba(2,132,199,0.12)' : 'var(--bg-card-secondary)'};
-                   border:1px solid ${sel ? 'var(--primary)' : 'transparent'};">
-            <div style="width:36px; height:36px; border-radius:50%; background:#0284c7; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; flex-shrink:0;">
+            style="padding:9px 10px; border-radius:8px; cursor:pointer; display:flex; gap:9px; align-items:center;
+                   background:${sel ? 'rgba(2,132,199,0.16)' : (unread ? 'rgba(244,63,94,0.06)' : 'var(--bg-card-secondary)')};
+                   border:1px solid ${sel ? 'var(--primary)' : (unread ? 'rgba(244,63,94,0.3)' : 'transparent')}; transition:background 0.15s;">
+            <div style="width:36px; height:36px; border-radius:50%; background:${avatarBg}; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; flex-shrink:0;">
               ${esc((c.sender_name || 'K').charAt(0).toUpperCase())}
             </div>
             <div style="flex:1; min-width:0;">
-              <div style="display:flex; justify-content:space-between; gap:6px;">
-                <span style="font-weight:700; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${icon} ${esc(c.sender_name || 'Khách vãng lai')}</span>
-                <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">${hhmm(c.last_message_at)}</span>
+              <div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">
+                <span style="font-weight:${unread ? '800' : '600'}; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                  ${icon} ${esc(c.sender_name || 'Khách vãng lai')}
+                </span>
+                <span style="font-size:10.5px; color:var(--text-muted); flex-shrink:0;">${hhmm(c.last_message_at)}</span>
               </div>
-              <div style="font-size:12px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">${esc(c.last_message || '')}</div>
+              <div style="font-size:11.8px; color:${unread ? 'var(--text-main)' : 'var(--text-muted)'}; font-weight:${unread ? '600' : '400'}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
+                ${c.customer_id ? '<span style="color:#4ade80;">✓ </span>' : ''}${esc(c.last_message || '')}
+              </div>
             </div>
-            ${c.unread_count > 0 ? `<span style="background:var(--accent-rose); color:#fff; font-size:10px; font-weight:700; border-radius:10px; padding:2px 6px;">${c.unread_count}</span>` : ''}
+            ${unread ? `<span style="background:var(--accent-rose); color:#fff; font-size:10px; font-weight:800; border-radius:10px; padding:2px 6px; flex-shrink:0;">${c.unread_count}</span>` : ''}
           </div>`;
       }).join('');
 
@@ -161,32 +220,136 @@
       this.renderCSKHConversations();
 
       const conv = S.currentConv;
+      const sendDraftBtn = document.getElementById('btn-send-ai-draft');
+      const chName = conv?.platform === 'ZALO' ? 'Zalo' : 'Messenger';
+      if (sendDraftBtn) sendDraftBtn.textContent = `📨 Gửi Qua ${chName}`;
+
       if (conv) {
         document.getElementById('cskh-current-name').textContent = conv.sender_name || 'Khách hàng';
         document.getElementById('cskh-current-avatar').textContent = (conv.sender_name || 'K').charAt(0).toUpperCase();
-        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}`;
+        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}${conv.customer_name ? ' • KH ERP: ' + conv.customer_name : ''}`;
         document.getElementById('cskh-chat-actions').style.display = 'flex';
         document.getElementById('cskh-reply-box').style.display = 'block';
+        this.renderCSKHCustomerProfile(conv);
+      }
 
-        const profile = document.getElementById('cskh-customer-profile');
-        if (conv.customer_id) {
-          profile.innerHTML = `<strong>${esc(conv.customer_name || 'Đã liên kết')}</strong> (Mã: ${esc(conv.customer_code || '')})<br>SĐT: ${esc(conv.sender_phone || 'Chưa lưu')}`;
-        } else {
-          profile.innerHTML = `Khách vãng lai từ ${esc(conv.platform)}.<br>
-            ${conv.sender_phone ? `SĐT: <strong>${esc(conv.sender_phone)}</strong><br>` : ''}
-            <button class="btn btn-secondary btn-sm" style="margin-top:6px;" id="btn-cskh-save-customer">+ Lưu vào Danh Bạ Khách Hàng</button>`;
-          document.getElementById('btn-cskh-save-customer').addEventListener('click', () => this.saveCSKHAsCustomer());
-        }
+      // Khôi phục kết quả AI đã cache (nếu có) hoặc reset gọn gàng — KHÔNG spam gọi Gemini tự động mỗi lần click!
+      const cached = S.aiCache[convId];
+      if (cached) {
+        this.applyAIResultToUI(cached.resp);
+      } else {
+        const box = document.getElementById('cskh-ai-analysis-text');
+        const badge = document.getElementById('cskh-ai-source-badge');
+        const draftBox = document.getElementById('cskh-ai-draft-box');
+        const orderBtn = document.getElementById('btn-quick-create-order');
+        if (badge) badge.textContent = '';
+        if (box) box.innerHTML = 'Bấm nút <strong>"🤖 AI Đọc Chat &amp; Soạn Báo Giá Ngay"</strong> ở trên khi khách hỏi giá hoặc đặt in.';
+        if (draftBox) draftBox.style.display = 'none';
+        if (orderBtn) orderBtn.style.display = 'none';
       }
 
       try {
         if (window.innerWidth <= 900) this.switchCSKHMobilePane('chat');
         S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${convId}/messages`);
-        this.renderCSKHMessages();
-        this.aiAnalyzeCurrentChat(false);
-        this.loadCSKHConversations(true); // cập nhật số chưa đọc
+        this.renderCSKHMessages(true);
+        this.loadCSKHConversations(true);
       } catch (err) {
-        console.error('Lỗi tải tin nhắn:', err.message);
+        this.showCSKHToast('Lỗi tải tin nhắn: ' + err.message, 'err');
+      }
+    },
+
+    async renderCSKHCustomerProfile(conv) {
+      const profile = document.getElementById('cskh-customer-profile');
+      if (!profile || !conv) return;
+
+      if (conv.customer_id) {
+        profile.innerHTML = `<div style="color:var(--text-muted);">⏳ Đang tải lịch sử đơn hàng...</div>`;
+        try {
+          const sum = await this.cskhFetch(`/api/cskh/conversations/${conv.id}/customer-summary`);
+          if (!sum.linked) {
+            this.renderCSKHUnlinkedProfile(conv);
+            return;
+          }
+          const ordersHtml = (sum.recent_orders || []).map(o => `
+            <div style="display:flex; justify-content:space-between; gap:6px; padding:5px 7px; border-radius:6px; background:rgba(15,23,42,0.35); margin-top:4px; font-size:11.5px;">
+              <div>
+                <strong style="color:var(--primary-light);">${esc(o.code)}</strong>
+                <div style="font-size:10.5px; color:var(--text-muted);">${esc(ORDER_ST_VN[o.status] || o.status)}</div>
+              </div>
+              <div style="text-align:right;">
+                <strong>${this.formatCurrency(o.total_selling)}</strong>
+                <div style="font-size:10.5px; color:${o.remaining_amount > 0 ? '#fbbf24' : '#4ade80'};">
+                  ${o.remaining_amount > 0 ? 'Nợ: ' + this.formatCurrency(o.remaining_amount) : 'Đã TT đủ'}
+                </div>
+              </div>
+            </div>`).join('');
+
+          profile.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+              <div>
+                <strong style="color:var(--text-main); font-size:13px;">${esc(sum.customer.name)}</strong>
+                <div style="font-size:11px; color:var(--text-muted);">Mã: ${esc(sum.customer.code || '')} • SĐT: ${esc(sum.customer.phone || 'Chưa có')}</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 6px; font-size:10.5px;" onclick="App.linkCSKHCustomer('')" title="Gỡ liên kết khách hàng">✕</button>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:8px;">
+              <div style="background:rgba(14,165,233,0.1); border-radius:6px; padding:6px 8px;">
+                <div style="font-size:10.5px; color:var(--text-muted);">Tổng đơn</div>
+                <strong style="font-size:13px; color:var(--primary-light);">${sum.orders_count} đơn</strong>
+              </div>
+              <div style="background:${sum.total_debt > 0 ? 'rgba(244,63,94,0.12)' : 'rgba(34,197,94,0.12)'}; border-radius:6px; padding:6px 8px;">
+                <div style="font-size:10.5px; color:var(--text-muted);">Công nợ hiện tại</div>
+                <strong style="font-size:13px; color:${sum.total_debt > 0 ? '#fb7185' : '#4ade80'};">${this.formatCurrency(sum.total_debt)}</strong>
+              </div>
+            </div>
+            ${ordersHtml ? `<div style="margin-top:8px;"><div style="font-size:11px; font-weight:700; color:var(--text-muted);">📦 3 đơn gần nhất:</div>${ordersHtml}</div>` : ''}
+          `;
+        } catch (_) {
+          profile.innerHTML = `<strong>${esc(conv.customer_name || 'Đã liên kết')}</strong> (${esc(conv.customer_code || '')})`;
+        }
+      } else {
+        this.renderCSKHUnlinkedProfile(conv);
+      }
+    },
+
+    renderCSKHUnlinkedProfile(conv) {
+      const profile = document.getElementById('cskh-customer-profile');
+      if (!profile) return;
+      const customers = this.state.customers || [];
+      const opts = customers.slice(0, 200).map(c =>
+        `<option value="${esc(c.id)}">${esc(c.name)}${c.phone ? ' (' + esc(c.phone) + ')' : ''}</option>`
+      ).join('');
+      profile.innerHTML = `
+        <div style="margin-bottom:6px;">
+          Khách vãng lai từ <strong>${esc(conv.platform)}</strong>.${conv.sender_phone ? `<br>SĐT: <strong>${esc(conv.sender_phone)}</strong>` : ''}
+        </div>
+        ${customers.length ? `
+          <div style="display:flex; gap:5px; margin-bottom:6px;">
+            <select id="cskh-link-cust-select" class="form-control form-control-sm" style="flex:1; font-size:11.5px;">
+              <option value="">-- Chọn khách cũ để liên kết --</option>
+              ${opts}
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" style="padding:3px 8px; font-size:11.5px;" onclick="App.linkCSKHCustomer(document.getElementById('cskh-link-cust-select').value)">🔗 Gắn</button>
+          </div>` : ''}
+        <button class="btn btn-secondary btn-sm" style="width:100%;" onclick="App.saveCSKHAsCustomer()">+ Tạo Mới Khách Hàng ERP</button>
+      `;
+    },
+
+    async linkCSKHCustomer(customerId) {
+      const S = this.stateCSKH;
+      if (!S.currentConvId) return;
+      try {
+        await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/link-customer`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customer_id: customerId || null })
+        });
+        await this.loadCSKHConversations(true);
+        S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
+        if (S.currentConv) this.renderCSKHCustomerProfile(S.currentConv);
+        this.showCSKHToast(customerId ? '✅ Đã liên kết khách hàng ERP!' : 'ℹ️ Đã gỡ liên kết khách hàng.', 'ok');
+      } catch (err) {
+        this.showCSKHToast('❌ ' + err.message, 'err');
       }
     },
 
@@ -211,7 +374,31 @@
       this.openNewCustomerModal({ name: c.sender_name || '', phone: c.sender_phone || this.stateCSKH.latestAiExtracted?.customer_phone || '' });
     },
 
-    renderCSKHMessages() {
+    insertCSKHQuickReply(type) {
+      const input = document.getElementById('cskh-reply-input');
+      if (!input) return;
+      const portalUrl = `${window.location.origin}/portal`;
+      const templates = {
+        quote_info: 'Dạ em chào anh/chị ạ! Anh/chị cho em xin kích thước, số lượng, chất liệu giấy (và in 1 mặt hay 2 mặt) để em tính giá tốt nhất gửi mình ngay nhé.',
+        ask_file: 'Dạ anh/chị gửi giúp em file thiết kế (PDF / AI / PNG nét) qua đây hoặc dán link Google Drive/Canva để bên em kiểm tra file miễn phí trước khi in ạ.',
+        lead_time: 'Dạ bên em đã ghi nhận thông tin ạ. Thời gian in tiêu chuẩn khoảng 2 - 3 ngày làm việc (nếu cần lấy gấp trong ngày bên em hỗ trợ in nhanh KTS ạ).',
+        portal_link: `Dạ anh/chị có thể xem giá tự động & đặt in trực tiếp (tự kiểm tra file in 24/7) tại cổng đặt in của In Tia Chớp:\n${portalUrl}`
+      };
+      input.value = templates[type] || '';
+      input.focus();
+    },
+
+    copyAIDraftToReply() {
+      const draft = document.getElementById('cskh-ai-draft-text')?.value?.trim();
+      const input = document.getElementById('cskh-reply-input');
+      if (!draft || !input) return;
+      input.value = draft;
+      if (window.innerWidth <= 900) this.switchCSKHMobilePane('chat');
+      input.focus();
+      this.showCSKHToast('📋 Đã chép nội dung AI vào ô trả lời — bạn có thể sửa rồi bấm Gửi!', 'info');
+    },
+
+    renderCSKHMessages(forceScrollBottom = false) {
       const box = document.getElementById('cskh-messages-box');
       if (!box) return;
       const msgs = this.stateCSKH.currentMessages;
@@ -219,21 +406,28 @@
         box.innerHTML = '<div style="text-align:center; color:var(--text-muted); padding-top:30px; font-size:12px;">Chưa có tin nhắn.</div>';
         return;
       }
-      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      const nearBottom = forceScrollBottom || (box.scrollHeight - box.scrollTop - box.clientHeight < 100);
+      let lastDay = '';
 
       box.innerHTML = msgs.map(m => {
         const agent = m.sender_type === 'AGENT';
         const failed = m.status === 'FAILED';
-        return `
+        const dk = dayKey(m.created_at);
+        let divider = '';
+        if (dk && dk !== lastDay) {
+          lastDay = dk;
+          divider = `<div style="text-align:center; margin:6px 0;"><span style="font-size:10.5px; padding:2px 10px; border-radius:999px; background:rgba(148,163,184,0.16); color:var(--text-muted); font-weight:600;">${dayLabel(dk)}</span></div>`;
+        }
+        return `${divider}
           <div style="display:flex; justify-content:${agent ? 'flex-end' : 'flex-start'}; align-items:flex-end; gap:8px;">
-            <div style="max-width:70%;">
-              <div style="font-size:11px; color:var(--text-muted); margin-bottom:2px; ${agent ? 'text-align:right;' : ''}">
+            <div style="max-width:74%;">
+              <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:2px; ${agent ? 'text-align:right;' : ''}">
                 ${esc(m.sender_name || (agent ? 'Nhân viên' : 'Khách'))} • ${hhmm(m.created_at)}
               </div>
-              <div style="padding:10px 14px; border-radius:${agent ? '14px 14px 2px 14px' : '14px 14px 14px 2px'}; font-size:13px; line-height:1.45; word-break:break-word; white-space:pre-wrap;
+              <div style="padding:9px 13px; border-radius:${agent ? '14px 14px 3px 14px' : '14px 14px 14px 3px'}; font-size:13px; line-height:1.48; word-break:break-word; white-space:pre-wrap;
                           background:${agent ? 'var(--primary)' : 'var(--bg-card-secondary)'}; color:${agent ? '#fff' : 'var(--text-primary)'};
-                          border:1px solid ${agent ? 'transparent' : 'var(--border-subtle)'};">${esc(m.message_text)}</div>
-              ${failed ? '<div style="font-size:11px; color:#dc2626; text-align:right; margin-top:2px;">⚠ Chưa gửi được tới khách</div>' : ''}
+                          border:1px solid ${agent ? 'transparent' : 'var(--border-subtle)'};">${linkifyEscaped(m.message_text)}</div>
+              ${failed ? '<div style="font-size:11px; color:#fb7185; text-align:right; margin-top:2px;">⚠ Chưa gửi được tới khách</div>' : ''}
             </div>
           </div>`;
       }).join('');
@@ -243,69 +437,64 @@
     async sendCSKHReply() {
       const S = this.stateCSKH;
       const input = document.getElementById('cskh-reply-input');
+      const btn = document.getElementById('btn-cskh-send-reply');
       if (!input || !S.currentConvId) return;
       const text = input.value.trim();
       if (!text) return;
       input.disabled = true;
+      if (btn) { btn.disabled = true; btn.textContent = '⏳...'; }
       try {
         const data = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/reply`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_text: text })
         });
         input.value = '';
-        if (data.warning) alert('⚠ Tin đã lưu nhưng CHƯA gửi được tới khách:\n' + data.warning);
+        if (data.warning) this.showCSKHToast('⚠ Đã lưu nhưng chưa gửi được: ' + data.warning, 'warn');
         S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/messages`);
-        this.renderCSKHMessages();
+        this.renderCSKHMessages(true);
         this.loadCSKHConversations(true);
       } catch (err) {
-        alert('Lỗi gửi tin: ' + err.message);
+        this.showCSKHToast('❌ Lỗi gửi tin: ' + err.message, 'err');
       } finally {
         input.disabled = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Gửi 📨'; }
         input.focus();
       }
     },
 
-    async aiAnalyzeCurrentChat(showAlert = true) {
+    applyAIResultToUI(resp) {
       const S = this.stateCSKH;
-      if (!S.currentConvId) return;
-      const convId = S.currentConvId;
       const box = document.getElementById('cskh-ai-analysis-text');
       const badge = document.getElementById('cskh-ai-source-badge');
       const draftBox = document.getElementById('cskh-ai-draft-box');
       const draftText = document.getElementById('cskh-ai-draft-text');
       const btn = document.getElementById('btn-quick-create-order');
+      const data = resp?.data;
+      S.latestAiExtracted = data || null;
 
-      if (showAlert && window.innerWidth <= 900) this.switchCSKHMobilePane('ai');
-      if (showAlert && box) box.textContent = '⏳ Trợ lý AI đang đọc đoạn chat, tính giá ERP và soạn tin báo giá...';
+      if (badge) {
+        badge.textContent = resp?.source === 'GEMINI'
+          ? `✨ ${resp.model || 'Gemini AI'}`
+          : (resp?.ai_configured ? '⚙️ Fallback' : '⚙️ Rule cơ bản');
+      }
 
-      try {
-        const resp = await this.cskhFetch(`/api/cskh/conversations/${convId}/ai-analyze`, { method: 'POST' });
-        if (convId !== S.currentConvId) return; // người dùng đã chuyển hội thoại
-        const data = resp.data;
-        S.latestAiExtracted = data;
+      if (data && data.detected) {
+        const sizeStr = (data.width_mm > 0 && data.height_mm > 0) ? `${data.width_mm} × ${data.height_mm} mm` : '';
+        const missing = Array.isArray(data.missing_info) && data.missing_info.length
+          ? `<div style="margin-top:4px; color:#fbbf24;"><strong>Cần hỏi thêm:</strong> ${esc(data.missing_info.join(', '))}</div>`
+          : '';
+        const methodTag = data.calc_group === 'OFFSET'
+          ? '🏭 In Offset'
+          : (data.calc_group === 'DIGITAL' ? '⚡ In Nhanh KTS' : '🖨️ ERP');
+        const priceHtml = data.estimated_total > 0
+          ? `<div style="margin-top:6px; padding:7px 9px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
+              <div style="font-size:11px; color:#86efac; margin-bottom:2px;">${methodTag}${data.price_list_name ? ` • ${esc(data.price_list_name)}` : ''}</div>
+              💰 Giá ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
+              <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span><br>
+              <span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>
+            </div>`
+          : '';
 
-        if (badge) {
-          badge.textContent = resp.source === 'GEMINI'
-            ? `✨ ${resp.model || 'Gemini AI'}`
-            : (resp.ai_configured ? '⚙️ Fallback (Lỗi AI)' : '⚙️ Rule cơ bản');
-        }
-
-        if (data && data.detected) {
-          const sizeStr = (data.width_mm > 0 && data.height_mm > 0) ? `${data.width_mm} × ${data.height_mm} mm` : '';
-          const missing = Array.isArray(data.missing_info) && data.missing_info.length
-            ? `<div style="margin-top:4px; color:#b45309;"><strong>Cần hỏi thêm:</strong> ${esc(data.missing_info.join(', '))}</div>`
-            : '';
-          const methodTag = data.calc_group === 'OFFSET'
-            ? '🏭 In Offset'
-            : (data.calc_group === 'DIGITAL' ? '⚡ In Nhanh KTS' : '🖨️ ERP');
-          const priceHtml = data.estimated_total > 0
-            ? `<div style="margin-top:6px; padding:7px 9px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
-                <div style="font-size:11px; color:#86efac; margin-bottom:2px;">${methodTag}${data.price_list_name ? ` • ${esc(data.price_list_name)}` : ''}</div>
-                💰 Giá hệ thống ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
-                <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span><br>
-                <span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>
-              </div>`
-            : '';
-
+        if (box) {
           box.innerHTML = `
             <strong>Sản phẩm:</strong> ${esc(data.product_name)}<br>
             ${sizeStr ? `<strong>Kích thước:</strong> ${esc(sizeStr)}<br>` : ''}
@@ -315,25 +504,44 @@
             ${data.customer_address ? `<strong>Địa chỉ:</strong> ${esc(data.customer_address)}<br>` : ''}
             ${priceHtml}
             ${missing}`;
-
-          if (draftBox && draftText && data.reply_draft) {
-            draftText.value = data.reply_draft;
-            draftBox.style.display = 'block';
-          } else if (draftBox) {
-            draftBox.style.display = 'none';
-          }
-          btn.style.display = 'block';
-        } else {
-          if (draftBox && draftText && data?.reply_draft) {
-            draftText.value = data.reply_draft;
-            draftBox.style.display = 'block';
-          } else if (draftBox) {
-            draftBox.style.display = 'none';
-          }
-          box.textContent = 'Chưa nhận diện được yêu cầu báo giá / đặt in cụ thể trong đoạn chat này.';
-          btn.style.display = 'none';
-          if (showAlert && !data?.reply_draft) alert('Chưa nhận diện được yêu cầu in ấn cụ thể trong hội thoại này.');
         }
+        if (draftBox && draftText && data.reply_draft) {
+          draftText.value = data.reply_draft;
+          draftBox.style.display = 'block';
+        } else if (draftBox) {
+          draftBox.style.display = 'none';
+        }
+        if (btn) btn.style.display = 'block';
+      } else {
+        if (draftBox && draftText && data?.reply_draft) {
+          draftText.value = data.reply_draft;
+          draftBox.style.display = 'block';
+        } else if (draftBox) {
+          draftBox.style.display = 'none';
+        }
+        if (box) box.textContent = 'Chưa nhận diện được yêu cầu báo giá / đặt in cụ thể trong đoạn chat này.';
+        if (btn) btn.style.display = 'none';
+      }
+    },
+
+    async aiAnalyzeCurrentChat(showAlert = true) {
+      const S = this.stateCSKH;
+      if (!S.currentConvId) {
+        if (showAlert) this.showCSKHToast('Vui lòng chọn 1 cuộc hội thoại trước!', 'warn');
+        return;
+      }
+      const convId = S.currentConvId;
+      const box = document.getElementById('cskh-ai-analysis-text');
+
+      if (showAlert && window.innerWidth <= 900) this.switchCSKHMobilePane('ai');
+      if (box) box.textContent = '⏳ Trợ lý AI đang đọc đoạn chat, tính giá ERP và soạn tin báo giá...';
+
+      try {
+        const resp = await this.cskhFetch(`/api/cskh/conversations/${convId}/ai-analyze`, { method: 'POST' });
+        if (convId !== S.currentConvId) return;
+        const lastMsgId = S.currentMessages.length ? S.currentMessages[S.currentMessages.length - 1].id : null;
+        S.aiCache[convId] = { lastMsgId, resp };
+        this.applyAIResultToUI(resp);
       } catch (err) {
         if (box) box.textContent = 'Lỗi phân tích AI: ' + err.message;
       }
@@ -357,17 +565,17 @@
           body: JSON.stringify({ message_text: text })
         });
         if (data.warning) {
-          alert('⚠ Tin đã lưu nhưng CHƯA gửi được tới khách:\n' + data.warning);
+          this.showCSKHToast('⚠ Đã lưu nhưng chưa gửi được: ' + data.warning, 'warn');
         } else {
-          alert(`✅ Đã gửi tin nhắn báo giá tới khách hàng trên ${chName}!`);
+          this.showCSKHToast(`✅ Đã gửi báo giá tới khách trên ${chName}!`, 'ok');
         }
         S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/messages`);
-        this.renderCSKHMessages();
+        this.renderCSKHMessages(true);
         this.loadCSKHConversations(true);
       } catch (err) {
-        alert('❌ Lỗi gửi báo giá: ' + err.message);
+        this.showCSKHToast('❌ Lỗi gửi báo giá: ' + err.message, 'err');
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '📨 Gửi Báo Giá Này Cho Khách (Messenger)'; }
+        if (btn) { btn.disabled = false; btn.textContent = `📨 Gửi Qua ${chName}`; }
       }
     },
 
@@ -415,7 +623,7 @@
       S.searchTimer = setTimeout(() => {
         S.searchQuery = document.getElementById('cskh-search-input')?.value.trim() || '';
         this.loadCSKHConversations();
-      }, 300);
+      }, 280);
     },
 
     async simulateTestChat() {
@@ -431,10 +639,10 @@
         });
         await this.loadCSKHConversations(true);
         this.selectCSKHConversation(data.conversation_id);
+        this.showCSKHToast('✅ Đã tạo hội thoại mẫu!', 'ok');
       } catch (err) {
-        alert('Chỉ Admin được tạo hội thoại thử: ' + err.message);
+        this.showCSKHToast('❌ Chỉ Admin được tạo hội thoại thử: ' + err.message, 'err');
       }
     }
   });
 })();
-

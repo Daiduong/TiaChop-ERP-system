@@ -285,9 +285,9 @@ function analyzeMessageForPrintingOrder(text) {
 // -----------------------------------------------------------------------------
 router.get('/conversations', (req, res) => {
   try {
-    const { status, platform, q } = req.query;
+    const { status, platform, q, unread_only } = req.query;
     let query = `
-      SELECT c.*, cust.name as customer_name, cust.code as customer_code
+      SELECT c.*, cust.name as customer_name, cust.code as customer_code, cust.phone as customer_phone
       FROM chat_conversations c
       LEFT JOIN customers cust ON c.customer_id = cust.id
       WHERE 1=1
@@ -295,12 +295,70 @@ router.get('/conversations', (req, res) => {
     const params = [];
     if (status && status !== 'ALL') { query += ' AND c.status = ?'; params.push(status); }
     if (platform && platform !== 'ALL') { query += ' AND c.platform = ?'; params.push(platform); }
+    if (unread_only === '1') { query += ' AND COALESCE(c.unread_count, 0) > 0'; }
     if (q) {
-      query += ' AND (c.sender_name LIKE ? OR c.sender_phone LIKE ? OR c.last_message LIKE ?)';
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      query += ' AND (c.sender_name LIKE ? OR c.sender_phone LIKE ? OR c.last_message LIKE ? OR cust.name LIKE ?)';
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
     query += ' ORDER BY c.last_message_at DESC LIMIT 100';
     res.json(db.prepare(query).all(...params));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Liên kết / gỡ liên kết hội thoại CSKH với khách hàng ERP
+router.put('/conversations/:id/link-customer', (req, res) => {
+  try {
+    const conv = db.prepare('SELECT id FROM chat_conversations WHERE id = ?').get(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Không tìm thấy hội thoại' });
+    const customerId = req.body?.customer_id ? String(req.body.customer_id).trim() : null;
+    if (customerId) {
+      const cust = db.prepare('SELECT id, phone FROM customers WHERE id = ?').get(customerId);
+      if (!cust) return res.status(404).json({ error: 'Không tìm thấy khách hàng ERP' });
+      db.prepare('UPDATE chat_conversations SET customer_id = ?, sender_phone = COALESCE(NULLIF(sender_phone, ""), ?) WHERE id = ?')
+        .run(cust.id, cust.phone || '', conv.id);
+    } else {
+      db.prepare('UPDATE chat_conversations SET customer_id = NULL WHERE id = ?').run(conv.id);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Tóm tắt nhanh lịch sử đơn & công nợ của khách hàng đang chat
+router.get('/conversations/:id/customer-summary', (req, res) => {
+  try {
+    const conv = db.prepare('SELECT customer_id FROM chat_conversations WHERE id = ?').get(req.params.id);
+    if (!conv || !conv.customer_id) return res.json({ linked: false });
+    const cust = db.prepare('SELECT id, code, name, phone, address FROM customers WHERE id = ?').get(conv.customer_id);
+    if (!cust) return res.json({ linked: false });
+
+    const agg = db.prepare(`
+      SELECT COUNT(id) AS orders_count,
+             COALESCE(SUM(total_selling), 0) AS total_revenue,
+             COALESCE(SUM(CASE WHEN payment_status != 'PAID' THEN remaining_amount ELSE 0 END), 0) AS total_debt
+      FROM orders
+      WHERE customer_id = ? AND type = 'ORDER' AND status != 'CANCELLED'
+    `).get(cust.id) || {};
+
+    const recentOrders = db.prepare(`
+      SELECT id, code, status, payment_status, total_selling, remaining_amount, created_at
+      FROM orders
+      WHERE customer_id = ? AND type = 'ORDER' AND status != 'CANCELLED'
+      ORDER BY created_at DESC
+      LIMIT 3
+    `).all(cust.id);
+
+    res.json({
+      linked: true,
+      customer: cust,
+      orders_count: Number(agg.orders_count) || 0,
+      total_revenue: Math.round(Number(agg.total_revenue) || 0),
+      total_debt: Math.round(Number(agg.total_debt) || 0),
+      recent_orders: recentOrders
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

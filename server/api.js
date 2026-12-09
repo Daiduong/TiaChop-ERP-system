@@ -727,22 +727,26 @@ router.get('/orders', (req, res) => {
 
     const orders = db.prepare(query).all(...params);
 
-    // Lấy items cho từng order
+    // Lấy items cho từng order (chia lô 400 ID để không bao giờ vượt giới hạn biến của SQLite khi >999 đơn)
     const orderIds = orders.map(o => o.id);
     let itemsByOrder = {};
     if (orderIds.length > 0) {
-      const placeholders = orderIds.map(() => '?').join(',');
-      const items = db.prepare(`
-        SELECT oi.*, s.name as supplier_name 
-        FROM order_items oi
-        LEFT JOIN suppliers s ON oi.supplier_id = s.id
-        WHERE oi.order_id IN (${placeholders})
-      `).all(...orderIds);
+      const CHUNK = 400;
+      for (let i = 0; i < orderIds.length; i += CHUNK) {
+        const chunkIds = orderIds.slice(i, i + CHUNK);
+        const placeholders = chunkIds.map(() => '?').join(',');
+        const items = db.prepare(`
+          SELECT oi.*, s.name as supplier_name 
+          FROM order_items oi
+          LEFT JOIN suppliers s ON oi.supplier_id = s.id
+          WHERE oi.order_id IN (${placeholders})
+        `).all(...chunkIds);
 
-      items.forEach(it => {
-        if (!itemsByOrder[it.order_id]) itemsByOrder[it.order_id] = [];
-        itemsByOrder[it.order_id].push(it);
-      });
+        items.forEach(it => {
+          if (!itemsByOrder[it.order_id]) itemsByOrder[it.order_id] = [];
+          itemsByOrder[it.order_id].push(it);
+        });
+      }
     }
 
     const result = orders.map(o => ({
@@ -1241,41 +1245,43 @@ router.post('/orders/:id/transactions', (req, res) => {
   try {
     const orderId = req.params.id;
     const { amount, type = 'INCOME_BALANCE', payment_method = 'BANK_TRANSFER', ref_code = '', notes = '' } = req.body;
-    const numAmount = parseFloat(amount) || 0;
+    const numAmount = Math.round(parseFloat(amount) || 0);
+    if (numAmount <= 0) {
+      return res.status(400).json({ error: 'Số tiền thanh toán phải lớn hơn 0' });
+    }
 
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
     if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn' });
 
     const txId = generateId('tx');
-    db.prepare(`
-      INSERT INTO transactions (id, order_id, type, category, amount, payment_method, ref_code, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(txId, orderId, type, 'BAN_HANG', numAmount, payment_method, ref_code, notes);
-
-    // Tính lại công nợ
-    let newDeposit = order.deposit_amount;
-    if (type === 'INCOME_DEPOSIT') newDeposit += numAmount;
-
-    const totalPaid = db.prepare(`
-      SELECT COALESCE(SUM(amount), 0) as paid FROM transactions 
-      WHERE order_id = ? AND type LIKE 'INCOME%'
-    `).get(orderId).paid;
-
-    const newRemaining = Math.max(0, order.total_selling - totalPaid);
+    let newRemaining = 0;
     let newPayStatus = 'UNPAID';
-    if (newRemaining <= 0) {
-      newPayStatus = 'PAID';
-    } else if (totalPaid > 0) {
-      newPayStatus = 'PARTIAL';
-    }
+    let totalPaid = 0;
 
-    db.prepare(`
-      UPDATE orders 
-      SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(newDeposit, newRemaining, newPayStatus, orderId);
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO transactions (id, order_id, type, category, amount, payment_method, ref_code, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(txId, orderId, type, 'BAN_HANG', numAmount, payment_method, ref_code, notes);
 
-    res.json({ success: true, txId, remaining_amount: newRemaining, payment_status: newPayStatus });
+      totalPaid = Math.round(db.prepare(`
+        SELECT COALESCE(SUM(amount), 0) as paid FROM transactions 
+        WHERE order_id = ? AND type LIKE 'INCOME%'
+      `).get(orderId).paid || 0);
+
+      newRemaining = Math.max(0, Math.round(Number(order.total_selling) || 0) - totalPaid);
+      if (newRemaining <= 0) newPayStatus = 'PAID';
+      else if (totalPaid > 0) newPayStatus = 'PARTIAL';
+
+      // Đồng bộ deposit_amount = tổng đã thanh toán để luôn khớp với remaining_amount trên mọi báo cáo & bảng kê
+      db.prepare(`
+        UPDATE orders 
+        SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(totalPaid, newRemaining, newPayStatus, orderId);
+    })();
+
+    res.json({ success: true, txId, deposit_amount: totalPaid, remaining_amount: newRemaining, payment_status: newPayStatus });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

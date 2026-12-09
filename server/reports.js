@@ -1102,7 +1102,7 @@ router.get('/statements/:id/export', async (req, res) => {
           <td>${esc(o.contact_name || '')}</td>
           <td>${esc(desc)}</td>
           <td style="text-align:right">${money(o.total_selling)}</td>
-          <td style="text-align:right">${money(o.deposit_amount)}</td>
+          <td style="text-align:right">${money(Math.max(0, Math.round((Number(o.total_selling) || 0) - (Number(o.remaining_amount) || 0))))}</td>
           <td style="text-align:right;font-weight:600">${money(o.remaining_amount)}</td>
           <td style="text-align:center">${esc(o.vat_invoice_no || '')}</td>
         </tr>`;

@@ -55,7 +55,8 @@ const DEFAULT_SETTINGS = {
   sign_company_label: 'ĐẠI DIỆN IN TIA CHỚP',
   sign_company_name: 'Dương Trần',
   sign_company_image: '',
-  primary_color: '#0284c7'
+  primary_color: '#0284c7',
+  fanpage_ai_contact_footer: '────────────────────\n⚡ CÔNG TY TNHH TM DV IN TIA CHỚP\n📞 Hotline / Zalo báo giá nhanh: 0917 667 937\n🌐 Website: https://tiachop.com\n📍 Địa chỉ: TP. Hồ Chí Minh'
 };
 
 // Seed mặc định

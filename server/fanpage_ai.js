@@ -1,0 +1,806 @@
+// server/fanpage_ai.js - Đội Ngũ Nhân Viên AI Tự Vận Hành & Chăm Sóc Fanpage Facebook
+// 4 Nhân viên AI:
+// 1. AI Analyst: Phân tích nhu cầu thật từ Đơn hàng ERP & Tin nhắn CSKH (Zalo/FB)
+// 2. AI Copywriter: Viết bài bán hàng chuẩn ngành in + prompt ảnh/video
+// 3. AI Designer & Video Producer: Tạo ảnh (gemini-nano-banana-2.1) & video (gemini-omni-1.2-flash)
+// 4. AI Publisher: Tự động đăng bài đã duyệt đúng giờ vàng lên Facebook Fanpage Graph API
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
+const { GoogleGenAI } = require('@google/genai');
+const { db } = require('./db');
+const { getAIConfig } = require('./ai_assistant');
+
+const router = express.Router();
+const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
+if (!fs.existsSync(MEDIA_DIR)) fs.mkdirSync(MEDIA_DIR, { recursive: true });
+
+// ==========================================
+// 1. KHỞI TẠO BẢNG & CẤU HÌNH MẶC ĐỊNH
+// ==========================================
+db.exec(`
+  CREATE TABLE IF NOT EXISTS fanpage_ai_posts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    topic TEXT DEFAULT '',
+    content TEXT NOT NULL,
+    hashtags TEXT DEFAULT '',
+    media_type TEXT DEFAULT 'IMAGE', -- IMAGE | VIDEO | NONE
+    image_prompt TEXT DEFAULT '',
+    video_prompt TEXT DEFAULT '',
+    media_url TEXT DEFAULT '',
+    video_url TEXT DEFAULT '',
+    video_status TEXT DEFAULT '', -- '' | GENERATING | READY | FAILED
+    video_interaction_id TEXT DEFAULT '',
+    status TEXT DEFAULT 'PENDING_APPROVAL', -- PENDING_APPROVAL | APPROVED | PUBLISHED | REJECTED | FAILED
+    scheduled_at TEXT DEFAULT '',
+    published_at DATETIME,
+    fb_post_id TEXT DEFAULT '',
+    fb_error TEXT DEFAULT '',
+    ai_demand_insight TEXT DEFAULT '',
+    created_by TEXT DEFAULT 'AI Autopilot',
+    approved_by TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS fanpage_ai_logs (
+    id TEXT PRIMARY KEY,
+    agent_role TEXT NOT NULL, -- ANALYST | COPYWRITER | DESIGNER | VIDEO_PRODUCER | PUBLISHER | AUTOPILOT
+    action TEXT NOT NULL,
+    detail TEXT DEFAULT '',
+    status TEXT DEFAULT 'OK', -- OK | ERROR
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_fp_posts_status_sched ON fanpage_ai_posts(status, scheduled_at);
+  CREATE INDEX IF NOT EXISTS idx_fp_logs_created ON fanpage_ai_logs(created_at DESC);
+`);
+
+(function initFanpageSettings() {
+  const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  ins.run('fanpage_ai_autopilot_enabled', '0');
+  ins.run('fanpage_ai_daily_hour', '08:00');
+  ins.run('fanpage_ai_publish_hour', '10:30');
+  ins.run('fanpage_ai_posts_per_day', '1');
+  ins.run('fanpage_ai_auto_image', '1');
+  ins.run('fanpage_ai_brand_voice', 'Chuyên nghiệp, thân thiện, thực chiến ngành in ấn thương mại TP.HCM — nhấn mạnh: giá tận xưởng, in nhanh lấy liền, kiểm tra file in miễn phí, giao hàng tận nơi.');
+  ins.run('fanpage_ai_contact_footer',
+    '────────────────────\n' +
+    '⚡ CÔNG TY TNHH TM DV IN TIA CHỚP\n' +
+    '📞 Hotline / Zalo báo giá nhanh: 0917 667 937\n' +
+    '🌐 Website: https://tiachop.com\n' +
+    '📍 Địa chỉ: TP. Hồ Chí Minh'
+  );
+  ins.run('fanpage_ai_last_run_date', '');
+  ins.run('fanpage_ai_last_analysis_json', '');
+})();
+
+function logAgent(role, action, detail = '', status = 'OK') {
+  try {
+    db.prepare(`
+      INSERT INTO fanpage_ai_logs (id, agent_role, action, detail, status)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(`fpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, role, action, String(detail || '').slice(0, 600), status);
+  } catch (_) {}
+}
+
+function getFanpageSettings() {
+  const rows = db.prepare("SELECT key, value FROM settings WHERE key LIKE 'fanpage_ai_%' OR key IN ('company_name', 'company_hotline', 'company_website', 'telegram_bot_token', 'telegram_chat_id')").all();
+  const cfg = {};
+  rows.forEach(r => { cfg[r.key] = r.value; });
+  return cfg;
+}
+
+function getFacebookChannel() {
+  return db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' ORDER BY updated_at DESC LIMIT 1").get() || null;
+}
+
+function getVnNow() {
+  return new Date(Date.now() + 7 * 3600000);
+}
+
+async function notifyFanpageTelegram(text) {
+  try {
+    const cfg = getFanpageSettings();
+    if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
+    await fetch(`https://api.telegram.org/bot${cfg.telegram_bot_token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: cfg.telegram_chat_id, text, parse_mode: 'HTML' })
+    });
+  } catch (_) {}
+}
+
+function getGeminiClient(apiVersion = null) {
+  const aiCfg = getAIConfig();
+  if (!aiCfg.gemini_api_key) {
+    throw new Error('Chưa cấu hình Google AI Studio API Key trong Quản Trị Hệ Thống → Trợ Lý AI Gemini.');
+  }
+  const opts = { apiKey: aiCfg.gemini_api_key };
+  if (apiVersion) opts.apiVersion = apiVersion;
+  return { ai: new GoogleGenAI(opts), model: aiCfg.gemini_model || 'gemini-4-hydrogen' };
+}
+
+// ==========================================
+// 2. NHÂN VIÊN AI #1: PHÂN TÍCH NHU CẦU THỊ TRƯỜNG TỪ DỮ LIỆU ERP THẬT
+// ==========================================
+function gatherRealBusinessDemandData() {
+  const topProducts = db.prepare(`
+    SELECT oi.item_name, COUNT(oi.id) AS order_count, SUM(oi.quantity) AS total_qty, SUM(oi.total_price) AS revenue
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    WHERE o.type = 'ORDER' AND o.status != 'CANCELLED'
+      AND o.created_at >= datetime('now', '-45 days')
+    GROUP BY LOWER(TRIM(oi.item_name))
+    ORDER BY order_count DESC, revenue DESC
+    LIMIT 10
+  `).all();
+
+  const recentCustomerChats = db.prepare(`
+    SELECT message_text
+    FROM chat_messages
+    WHERE sender_type = 'CUSTOMER' AND LENGTH(TRIM(message_text)) >= 12
+    ORDER BY created_at DESC
+    LIMIT 25
+  `).all().map(r => String(r.message_text || '').slice(0, 140));
+
+  const recentPosts = db.prepare(`
+    SELECT title, topic FROM fanpage_ai_posts ORDER BY created_at DESC LIMIT 8
+  `).all();
+
+  return { topProducts, recentCustomerChats, recentPosts };
+}
+
+const DEMAND_ANALYSIS_SCHEMA = {
+  type: 'object',
+  properties: {
+    market_summary: { type: 'string', description: 'Tóm tắt xu hướng nhu cầu in ấn nổi bật của khách hàng hiện tại (2-3 câu ngắn gọn)' },
+    topics: {
+      type: 'array',
+      description: '3 đến 4 chủ đề bài đăng Fanpage có tỷ lệ ra đơn cao nhất',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tiêu đề ngắn gọn hấp dẫn' },
+          angle: { type: 'string', description: 'Góc tiếp cận / nỗi đau khách hàng' },
+          target_audience: { type: 'string', description: 'Nhóm khách hàng mục tiêu' },
+          recommended_media: { type: 'string', enum: ['IMAGE', 'VIDEO'] },
+          best_time_slot: { type: 'string', description: 'Khung giờ vàng đề xuất (VD: 09:30 hoặc 19:30)' }
+        },
+        required: ['title', 'angle', 'target_audience', 'recommended_media']
+      }
+    }
+  },
+  required: ['market_summary', 'topics']
+};
+
+async function runDemandAnalysis() {
+  const { ai, model } = getGeminiClient();
+  const cfg = getFanpageSettings();
+  const biz = gatherRealBusinessDemandData();
+  const vnNow = getVnNow();
+  const monthStr = `${vnNow.getUTCMonth() + 1}/${vnNow.getUTCFullYear()}`;
+
+  const prompt = `Bạn là Chuyên gia Phân tích Nhu cầu Marketing (AI Demand Analyst) cho ${cfg.company_name || 'Công ty TNHH TM DV In Tia Chớp'} (TP.HCM).
+Tháng hiện tại: ${monthStr}.
+Phong cách thương hiệu: ${cfg.fanpage_ai_brand_voice || ''}
+
+Dữ liệu bán hàng thật 45 ngày qua trên ERP:
+${biz.topProducts.length ? biz.topProducts.map(p => `- ${p.item_name}: ${p.order_count} đơn, SL ${p.total_qty}`).join('\n') : '- (Chưa nhiều dữ liệu — hãy tập trung các dịch vụ chủ lực: In tờ rơi, Namecard, Tem nhãn decal, Menu, Tài liệu, Standee/PP)'}
+
+Tin nhắn hỏi hàng gần đây từ khách hàng (Zalo/Facebook):
+${biz.recentCustomerChats.length ? biz.recentCustomerChats.slice(0, 15).map(m => `- "${m}"`).join('\n') : '- (Chưa có tin nhắn gần đây)'}
+
+Các bài đã viết gần đây (tránh trùng lặp):
+${biz.recentPosts.length ? biz.recentPosts.map(p => `- ${p.title}`).join('\n') : '- (Chưa có bài nào)'}
+
+Hãy phân tích nhu cầu thật và đề xuất 4 chủ đề bài đăng Fanpage Facebook có khả năng ra đơn tốt nhất lúc này.`;
+
+  const interaction = await ai.interactions.create({
+    model,
+    input: prompt,
+    response_format: { type: 'text', mime_type: 'application/json', schema: DEMAND_ANALYSIS_SCHEMA },
+    store: false
+  });
+
+  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  const payload = { analyzed_at: new Date().toISOString(), ...parsed };
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('fanpage_ai_last_analysis_json', JSON.stringify(payload));
+  logAgent('ANALYST', 'Phân tích nhu cầu khách hàng', parsed.market_summary || 'Đã đề xuất chủ đề mới');
+  return payload;
+}
+
+// ==========================================
+// 3. NHÂN VIÊN AI #2: COPYWRITER VIẾT BÀI + PROMPT ẢNH/VIDEO
+// ==========================================
+const POST_DRAFT_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: 'Tiêu đề bài viết ngắn gọn (tối đa 12 từ)' },
+    content: { type: 'string', description: 'Nội dung bài đăng Facebook hoàn chỉnh bằng tiếng Việt, có hook thu hút, bullet dễ đọc, emoji tinh tế, CTA rõ ràng kèm hotline' },
+    hashtags: { type: 'string', description: 'Chuỗi 5-7 hashtag ngành in cách nhau bằng dấu cách' },
+    image_prompt: { type: 'string', description: 'Detailed English commercial studio photography prompt (no garbled text, high-end lighting, clean composition) illustrating this printing product for Facebook ad' },
+    video_prompt: { type: 'string', description: 'Detailed English 8-second cinematic promotional commercial video prompt showing printing craftsmanship, crisp motion, warm studio lighting' }
+  },
+  required: ['title', 'content', 'hashtags', 'image_prompt', 'video_prompt']
+};
+
+async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', demandInsight = '' } = {}) {
+  const { ai, model } = getGeminiClient();
+  const cfg = getFanpageSettings();
+  const hotline = cfg.company_hotline || '0917 667 937';
+  const company = cfg.company_name || 'In Tia Chớp';
+
+  const prompt = `Bạn là Nhân viên AI Copywriter cao cấp phụ trách Fanpage Facebook của ${company}.
+Phong cách thương hiệu: ${cfg.fanpage_ai_brand_voice || ''}
+Hotline / Zalo đặt in: ${hotline}.
+
+Chủ đề bài viết: ${topic || 'Dịch vụ in ấn nhanh & Offset giá tận xưởng cho doanh nghiệp'}
+Góc tiếp cận / Nỗi đau khách hàng: ${angle || 'Cần in đẹp, đúng màu, giao nhanh đúng hẹn, kiểm tra file miễn phí'}
+Định dạng dự kiến: ${mediaType}
+
+Yêu cầu:
+1. Viết bài đăng Facebook tiếng Việt cực kỳ tự nhiên, thực chiến, không sáo rỗng, độ dài vừa đẹp (150–230 từ), mở đầu gây chú ý ngay trong 2 dòng đầu, có lời kêu gọi nhắn tin / nhận báo giá. KHÔNG cần tự viết khối địa chỉ/hotline cuối bài (vì hệ thống sẽ tự gắn khối thông tin liên hệ cố định ở cuối).
+2. Viết image_prompt bằng tiếng Anh thật sắc nét (phong cách ảnh studio sản phẩm in ấn chuyên nghiệp, tránh yêu cầu chữ nhỏ li ti gây lỗi font).
+3. Viết video_prompt bằng tiếng Anh (kịch bản video thương mại 8 giây mượt mà, chuyên nghiệp).`;
+
+  const interaction = await ai.interactions.create({
+    model,
+    input: prompt,
+    response_format: { type: 'text', mime_type: 'application/json', schema: POST_DRAFT_SCHEMA },
+    store: false
+  });
+
+  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  const footer = String(cfg.fanpage_ai_contact_footer || '').trim();
+  let finalContent = String(parsed.content || '').trim();
+  if (footer && !finalContent.includes(footer)) {
+    finalContent = `${finalContent}\n\n${footer}`;
+  }
+  logAgent('COPYWRITER', 'Viết bài Fanpage mới', parsed.title || topic);
+  return { ...parsed, content: finalContent, demandInsight };
+}
+
+// ==========================================
+// 4. NHÂN VIÊN AI #3: DESIGNER TẠO ẢNH (gemini-nano-banana-2.1)
+// ==========================================
+async function runImageDesigner(imagePrompt, postId) {
+  const { ai } = getGeminiClient('v1beta');
+  const imageModels = ['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image'];
+  let lastErr = null;
+  let imgObj = null;
+
+  for (const imgModel of imageModels) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: imgModel,
+        response_modalities: ['image'],
+        input: imagePrompt
+      });
+      imgObj = interaction.output_image || null;
+      if (!imgObj && Array.isArray(interaction.steps)) {
+        for (const step of interaction.steps) {
+          if (step.type === 'model_output' && Array.isArray(step.content)) {
+            const hit = step.content.find(c => c.type === 'image' && c.data);
+            if (hit) { imgObj = hit; break; }
+          }
+        }
+      }
+      if (imgObj && imgObj.data) break;
+    } catch (e) {
+      lastErr = e;
+      // Nếu lỗi 429 Free Tier thì thử model nhẹ hơn
+      if (!String(e.message || '').includes('429')) throw e;
+    }
+  }
+
+  if (!imgObj || !imgObj.data) {
+    const rawMsg = String(lastErr?.message || '');
+    if (rawMsg.includes('Free Tier') || rawMsg.includes('429')) {
+      throw new Error('API Key Google AI Studio đang ở gói Miễn phí (Free Tier) nên Google khóa tạo ảnh tự động (limit = 0). Bạn hãy bật Billing tại https://aistudio.google.com (~700đ/ảnh) HOẶC bấm nút "📁 Tải Ảnh/Video" trên thẻ bài để gắn ảnh thật tại xưởng nhé!');
+    }
+    throw new Error(rawMsg || 'AI Designer không trả về dữ liệu ảnh. Vui lòng thử lại.');
+  }
+
+  const ext = String(imgObj.mime_type || '').includes('jpeg') ? 'jpg' : 'png';
+  const fileName = `img_${postId}_${Date.now()}.${ext}`;
+  fs.writeFileSync(path.join(MEDIA_DIR, fileName), Buffer.from(imgObj.data, 'base64'));
+  const url = `/uploads/fanpage/${fileName}`;
+  logAgent('DESIGNER', 'Tạo ảnh quảng cáo AI', fileName);
+  return url;
+}
+
+// ==========================================
+// 5. NHÂN VIÊN AI #4: VIDEO PRODUCER (gemini-omni-1.2-flash)
+// ==========================================
+async function startVideoGenerationForPost(postId, videoPrompt, aspectRatio = '16:9', durationSeconds = 8) {
+  const { ai } = getGeminiClient('v1beta');
+  db.prepare("UPDATE fanpage_ai_posts SET video_status = 'GENERATING', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(postId);
+
+  try {
+    const initial = await ai.interactions.create({
+      model: 'gemini-omni-1.2-flash',
+      response_modalities: ['video'],
+      generation_config: {
+        video_config: {
+          aspect_ratio: aspectRatio === '9:16' ? '9:16' : '16:9',
+          duration_seconds: Math.min(15, Math.max(3, Number(durationSeconds) || 8)),
+          resolution: '720p'
+        }
+      },
+      input: videoPrompt,
+      background: true
+    });
+
+    db.prepare('UPDATE fanpage_ai_posts SET video_interaction_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(initial.id || '', postId);
+    logAgent('VIDEO_PRODUCER', 'Bắt đầu tạo video AI', `Post ${postId} • Interaction ${initial.id || ''}`);
+
+    // Chạy vòng poll nền để tự tải video khi Gemini hoàn tất
+    pollVideoInteraction(postId, initial.id).catch(err => {
+      db.prepare("UPDATE fanpage_ai_posts SET video_status = 'FAILED', fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run('Lỗi tạo video: ' + err.message, postId);
+      logAgent('VIDEO_PRODUCER', 'Tạo video thất bại', err.message, 'ERROR');
+    });
+
+    return { interaction_id: initial.id, status: 'GENERATING' };
+  } catch (err) {
+    db.prepare("UPDATE fanpage_ai_posts SET video_status = 'FAILED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(postId);
+    logAgent('VIDEO_PRODUCER', 'Không thể khởi tạo video AI', err.message, 'ERROR');
+    throw err;
+  }
+}
+
+async function pollVideoInteraction(postId, interactionId) {
+  if (!interactionId) return;
+  const { ai } = getGeminiClient('v1beta');
+  for (let attempt = 0; attempt < 45; attempt++) {
+    await new Promise(r => setTimeout(r, 8000));
+    const res = await ai.interactions.get(interactionId);
+    if (res.status === 'completed') {
+      let vidObj = res.output_video || null;
+      if (!vidObj && Array.isArray(res.steps)) {
+        for (const step of res.steps) {
+          if (step.type === 'model_output' && Array.isArray(step.content)) {
+            const hit = step.content.find(c => c.type === 'video' && (c.data || c.uri));
+            if (hit) { vidObj = hit; break; }
+          }
+        }
+      }
+      if (!vidObj) throw new Error('Video hoàn tất nhưng không tìm thấy dữ liệu video trả về.');
+      const fileName = `vid_${postId}_${Date.now()}.mp4`;
+      const fullPath = path.join(MEDIA_DIR, fileName);
+      if (vidObj.data) {
+        fs.writeFileSync(fullPath, Buffer.from(vidObj.data, 'base64'));
+      } else if (vidObj.uri) {
+        const aiCfg = getAIConfig();
+        const dl = await fetch(vidObj.uri, { headers: { 'x-goog-api-key': aiCfg.gemini_api_key } });
+        if (!dl.ok) throw new Error(`Tải video thất bại (${dl.status})`);
+        fs.writeFileSync(fullPath, Buffer.from(await dl.arrayBuffer()));
+      }
+      const url = `/uploads/fanpage/${fileName}`;
+      db.prepare("UPDATE fanpage_ai_posts SET video_url = ?, media_type = 'VIDEO', video_status = 'READY', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run(url, postId);
+      logAgent('VIDEO_PRODUCER', 'Hoàn tất tạo video AI', fileName);
+      return;
+    }
+    if (res.status === 'failed' || res.status === 'cancelled') {
+      throw new Error(res.error?.message || `Trạng thái: ${res.status}`);
+    }
+  }
+  throw new Error('Quá thời gian chờ tạo video AI.');
+}
+
+// ==========================================
+// 6. NHÂN VIÊN AI #5: PUBLISHER ĐĂNG BÀI LÊN FACEBOOK FANPAGE
+// ==========================================
+async function publishPostToFacebook(postId) {
+  const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+  if (!post) throw new Error('Không tìm thấy bài viết');
+  const ch = getFacebookChannel();
+  if (!ch || !ch.page_id || !ch.access_token) {
+    throw new Error('Chưa kết nối Fanpage Facebook (thiếu Page ID hoặc Page Access Token trong Quản Trị → Kết Nối CSKH).');
+  }
+
+  const fullCaption = [post.content, post.hashtags].filter(Boolean).join('\n\n').trim();
+  const baseUrl = `https://graph.facebook.com/v20.0/${encodeURIComponent(ch.page_id)}`;
+  let fbResp = null;
+
+  try {
+    if (post.media_type === 'VIDEO' && post.video_url) {
+      const localVid = path.join(__dirname, '..', post.video_url.replace(/^\/+/, ''));
+      if (!fs.existsSync(localVid)) throw new Error('Không tìm thấy file video trên máy chủ');
+      const form = new FormData();
+      form.append('access_token', ch.access_token);
+      form.append('description', fullCaption);
+      form.append('title', post.title || 'In Tia Chớp');
+      form.append('source', new Blob([fs.readFileSync(localVid)], { type: 'video/mp4' }), path.basename(localVid));
+      const r = await fetch(`${baseUrl}/videos`, { method: 'POST', body: form });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    } else if (post.media_type === 'IMAGE' && post.media_url) {
+      const localImg = path.join(__dirname, '..', post.media_url.replace(/^\/+/, ''));
+      if (!fs.existsSync(localImg)) throw new Error('Không tìm thấy file ảnh trên máy chủ');
+      const mime = localImg.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+      const form = new FormData();
+      form.append('access_token', ch.access_token);
+      form.append('caption', fullCaption);
+      form.append('source', new Blob([fs.readFileSync(localImg)], { type: mime }), path.basename(localImg));
+      const r = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    } else {
+      const r = await fetch(`${baseUrl}/feed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: fullCaption, access_token: ch.access_token })
+      });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    }
+
+    const fbPostId = fbResp.post_id || fbResp.id || '';
+    db.prepare(`
+      UPDATE fanpage_ai_posts
+      SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP, fb_post_id = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(fbPostId, post.id);
+    logAgent('PUBLISHER', 'Đăng bài thành công lên Fanpage', `${post.title} (FB ID: ${fbPostId})`);
+    notifyFanpageTelegram(`🚀 <b>AI FANPAGE ĐÃ TỰ ĐĂNG BÀI THÀNH CÔNG!</b>\n📝 <b>${post.title}</b>\n🔗 FB Post ID: <code>${fbPostId}</code>`).catch(() => {});
+    return { success: true, fb_post_id: fbPostId };
+  } catch (err) {
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'FAILED', fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(err.message, post.id);
+    logAgent('PUBLISHER', 'Đăng bài lên Fanpage thất bại', `${post.title}: ${err.message}`, 'ERROR');
+    throw err;
+  }
+}
+
+// ==========================================
+// 7. QUY TRÌNH TỰ VẬN HÀNH TRỌN GÓI (ANALYST -> COPYWRITER -> DESIGNER -> CHỜ DUYỆT)
+// ==========================================
+async function runFullAutopilotPipeline({ customTopic = '', generateImage = true, mediaType = 'IMAGE', createdBy = 'AI Autopilot' } = {}) {
+  let chosenTopic = String(customTopic || '').trim();
+  let chosenAngle = '';
+  let demandInsight = '';
+  let bestSlot = getFanpageSettings().fanpage_ai_publish_hour || '10:30';
+
+  if (!chosenTopic) {
+    const analysis = await runDemandAnalysis();
+    demandInsight = analysis.market_summary || '';
+    const first = (analysis.topics || [])[0];
+    if (first) {
+      chosenTopic = first.title;
+      chosenAngle = first.angle || '';
+      if (first.best_time_slot && /^\d{2}:\d{2}$/.test(first.best_time_slot)) bestSlot = first.best_time_slot;
+    }
+  }
+
+  const draft = await runCopywriter({ topic: chosenTopic, angle: chosenAngle, mediaType, demandInsight });
+  const postId = `fp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const vnToday = getVnNow().toISOString().slice(0, 10);
+  const scheduledAt = `${vnToday}T${bestSlot}`;
+
+  let mediaUrl = '';
+  let imageError = '';
+  if (generateImage && draft.image_prompt) {
+    try {
+      mediaUrl = await runImageDesigner(draft.image_prompt, postId);
+    } catch (imgErr) {
+      imageError = imgErr.message;
+      logAgent('DESIGNER', 'Tạo ảnh AI không thành công (vẫn giữ bài viết)', imgErr.message, 'ERROR');
+    }
+  }
+
+  db.prepare(`
+    INSERT INTO fanpage_ai_posts (
+      id, title, topic, content, hashtags, media_type, image_prompt, video_prompt,
+      media_url, status, scheduled_at, ai_demand_insight, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?)
+  `).run(
+    postId,
+    draft.title || chosenTopic || 'Bài viết Fanpage AI',
+    chosenTopic,
+    draft.content || '',
+    draft.hashtags || '',
+    mediaUrl ? 'IMAGE' : (mediaType === 'VIDEO' ? 'VIDEO' : 'NONE'),
+    draft.image_prompt || '',
+    draft.video_prompt || '',
+    mediaUrl,
+    scheduledAt,
+    demandInsight,
+    createdBy
+  );
+
+  const created = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+  logAgent('AUTOPILOT', 'Hoàn tất soạn bài chờ duyệt', created.title);
+  notifyFanpageTelegram(
+    `📣 <b>NHÂN VIÊN AI ĐÃ SOẠN XONG BÀI FANPAGE CHỜ DUYỆT!</b>\n` +
+    `📝 Tiêu đề: <b>${created.title}</b>\n` +
+    `🎨 Ảnh AI: ${mediaUrl ? '✅ Đã tạo xong' : '⚪ Chưa có ảnh'}\n` +
+    `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n` +
+    `👉 Mở ERP → tab <b>📣 AI Fanpage</b> để xem &amp; bấm <b>Duyệt</b> trong 1 click!`
+  ).catch(() => {});
+
+  return { post: created, image_error: imageError };
+}
+
+// ==========================================
+// 8. SCHEDULER TỰ VẬN HÀNH HÀNG NGÀY & TỰ ĐĂNG BÀI ĐÃ DUYỆT
+// ==========================================
+let fanpageSchedulerStarted = false;
+function startFanpageAIScheduler() {
+  if (fanpageSchedulerStarted) return;
+  fanpageSchedulerStarted = true;
+
+  const tick = async () => {
+    try {
+      const cfg = getFanpageSettings();
+      const vnNow = getVnNow();
+      const todayStr = vnNow.toISOString().slice(0, 10);
+      const nowHM = vnNow.toISOString().slice(11, 16);
+      const nowLocalIso = `${todayStr}T${nowHM}`;
+
+      // 1. Tự động chạy đội ngũ AI soạn bài hàng ngày nếu đã bật Autopilot
+      if (cfg.fanpage_ai_autopilot_enabled === '1') {
+        const targetHM = /^\d{2}:\d{2}$/.test(cfg.fanpage_ai_daily_hour) ? cfg.fanpage_ai_daily_hour : '08:00';
+        if (nowHM >= targetHM && cfg.fanpage_ai_last_run_date !== todayStr) {
+          db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('fanpage_ai_last_run_date', todayStr);
+          const count = Math.min(3, Math.max(1, parseInt(cfg.fanpage_ai_posts_per_day, 10) || 1));
+          for (let i = 0; i < count; i++) {
+            await runFullAutopilotPipeline({
+              generateImage: cfg.fanpage_ai_auto_image === '1',
+              createdBy: 'AI Autopilot Hàng Ngày'
+            }).catch(e => logAgent('AUTOPILOT', 'Lỗi tự chạy hàng ngày', e.message, 'ERROR'));
+          }
+        }
+      }
+
+      // 2. Tự động đăng các bài ĐÃ DUYỆT (APPROVED) khi đến giờ hẹn
+      const duePosts = db.prepare(`
+        SELECT id FROM fanpage_ai_posts
+        WHERE status = 'APPROVED'
+          AND scheduled_at IS NOT NULL AND TRIM(scheduled_at) != ''
+          AND scheduled_at <= ?
+        ORDER BY scheduled_at ASC
+        LIMIT 3
+      `).all(nowLocalIso);
+
+      for (const p of duePosts) {
+        await publishPostToFacebook(p.id).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('⚠️ [Fanpage AI Scheduler]:', err.message);
+    }
+  };
+
+  setTimeout(tick, 20000);
+  setInterval(tick, 5 * 60 * 1000);
+}
+
+// ==========================================
+// 9. API ROUTES (mounted at /api/fanpage-ai)
+// ==========================================
+router.get('/overview', (req, res) => {
+  try {
+    const cfg = getFanpageSettings();
+    const fb = getFacebookChannel();
+    const statusFilter = req.query.status || 'ALL';
+    const posts = statusFilter && statusFilter !== 'ALL'
+      ? db.prepare('SELECT * FROM fanpage_ai_posts WHERE status = ? ORDER BY created_at DESC LIMIT 60').all(statusFilter)
+      : db.prepare('SELECT * FROM fanpage_ai_posts ORDER BY created_at DESC LIMIT 60').all();
+    const counts = db.prepare(`
+      SELECT
+        SUM(CASE WHEN status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END) AS approved,
+        SUM(CASE WHEN status = 'PUBLISHED' THEN 1 ELSE 0 END) AS published,
+        SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected
+      FROM fanpage_ai_posts
+    `).get() || {};
+    const logs = db.prepare('SELECT * FROM fanpage_ai_logs ORDER BY created_at DESC LIMIT 25').all();
+    let lastAnalysis = null;
+    try { if (cfg.fanpage_ai_last_analysis_json) lastAnalysis = JSON.parse(cfg.fanpage_ai_last_analysis_json); } catch (_) {}
+
+    res.json({
+      fb_connected: !!(fb && fb.page_id && fb.access_token),
+      fb_page_name: fb?.name || '',
+      config: {
+        autopilot_enabled: cfg.fanpage_ai_autopilot_enabled === '1',
+        daily_hour: cfg.fanpage_ai_daily_hour || '08:00',
+        publish_hour: cfg.fanpage_ai_publish_hour || '10:30',
+        posts_per_day: parseInt(cfg.fanpage_ai_posts_per_day, 10) || 1,
+        auto_image: cfg.fanpage_ai_auto_image !== '0',
+        brand_voice: cfg.fanpage_ai_brand_voice || '',
+        contact_footer: cfg.fanpage_ai_contact_footer || ''
+      },
+      counts: {
+        pending: Number(counts.pending) || 0,
+        approved: Number(counts.approved) || 0,
+        published: Number(counts.published) || 0,
+        rejected: Number(counts.rejected) || 0
+      },
+      last_analysis: lastAnalysis,
+      posts,
+      logs
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/config', (req, res) => {
+  try {
+    const b = req.body || {};
+    const up = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    db.transaction(() => {
+      if (b.autopilot_enabled !== undefined) up.run('fanpage_ai_autopilot_enabled', b.autopilot_enabled ? '1' : '0');
+      if (b.daily_hour && /^\d{2}:\d{2}$/.test(b.daily_hour)) up.run('fanpage_ai_daily_hour', b.daily_hour);
+      if (b.publish_hour && /^\d{2}:\d{2}$/.test(b.publish_hour)) up.run('fanpage_ai_publish_hour', b.publish_hour);
+      if (b.posts_per_day !== undefined) up.run('fanpage_ai_posts_per_day', String(Math.min(3, Math.max(1, parseInt(b.posts_per_day, 10) || 1))));
+      if (b.auto_image !== undefined) up.run('fanpage_ai_auto_image', b.auto_image ? '1' : '0');
+      if (b.brand_voice !== undefined) up.run('fanpage_ai_brand_voice', String(b.brand_voice || '').trim());
+      if (b.contact_footer !== undefined) up.run('fanpage_ai_contact_footer', String(b.contact_footer || '').trim());
+    })();
+    logAgent('AUTOPILOT', 'Cập nhật cấu hình vận hành AI', `Tự chạy: ${b.autopilot_enabled ? 'BẬT' : 'TẮT'}`);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/analyze-demand', async (req, res) => {
+  try {
+    const analysis = await runDemandAnalysis();
+    res.json({ success: true, analysis });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/generate-post', async (req, res) => {
+  try {
+    const { topic, generate_image = true, media_type = 'IMAGE' } = req.body || {};
+    const actor = req.user?.full_name || req.user?.username || 'Admin';
+    const result = await runFullAutopilotPipeline({
+      customTopic: topic || '',
+      generateImage: !!generate_image,
+      mediaType: media_type,
+      createdBy: `AI Team (yêu cầu bởi ${actor})`
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/posts/:id', (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const { title, content, hashtags, image_prompt, video_prompt, scheduled_at } = req.body || {};
+    db.prepare(`
+      UPDATE fanpage_ai_posts
+      SET title = ?, content = ?, hashtags = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(
+      title !== undefined ? String(title).trim() : post.title,
+      content !== undefined ? String(content) : post.content,
+      hashtags !== undefined ? String(hashtags) : post.hashtags,
+      image_prompt !== undefined ? String(image_prompt) : post.image_prompt,
+      video_prompt !== undefined ? String(video_prompt) : post.video_prompt,
+      scheduled_at !== undefined ? String(scheduled_at) : post.scheduled_at,
+      post.id
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/posts/:id/regenerate-image', async (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const prompt = String(req.body?.image_prompt || post.image_prompt || post.title).trim();
+    const url = await runImageDesigner(prompt, post.id);
+    db.prepare("UPDATE fanpage_ai_posts SET media_url = ?, media_type = 'IMAGE', image_prompt = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(url, prompt, post.id);
+    res.json({ success: true, media_url: url });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/posts/:id/generate-video', async (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const prompt = String(req.body?.video_prompt || post.video_prompt || post.title).trim();
+    const aspect = req.body?.aspect_ratio || '16:9';
+    const dur = Number(req.body?.duration_seconds) || 8;
+    db.prepare('UPDATE fanpage_ai_posts SET video_prompt = ? WHERE id = ?').run(prompt, post.id);
+    const result = await startVideoGenerationForPost(post.id, prompt, aspect, dur);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Tải ảnh / video thật từ máy tính gắn vào bài viết (dùng khi chưa bật Billing tạo ảnh AI hoặc muốn dùng ảnh thật tại xưởng)
+router.post('/posts/:id/upload-media', express.raw({ type: '*/*', limit: '50mb' }), (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const buf = req.body;
+    if (!buf || !Buffer.isBuffer(buf) || buf.length < 100) {
+      return res.status(400).json({ error: 'File tải lên không hợp lệ' });
+    }
+    const rawName = decodeURIComponent(req.headers['x-file-name'] || 'media.png');
+    const ext = path.extname(rawName).toLowerCase();
+    const isVideo = ['.mp4', '.mov', '.webm'].includes(ext);
+    const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+    if (!isImage && !isVideo) {
+      return res.status(400).json({ error: 'Chỉ hỗ trợ ảnh (PNG/JPG/WEBP) hoặc video (MP4/MOV)' });
+    }
+    const fileName = `${isVideo ? 'vid' : 'img'}_${post.id}_${Date.now()}${ext}`;
+    fs.writeFileSync(path.join(MEDIA_DIR, fileName), buf);
+    const url = `/uploads/fanpage/${fileName}`;
+    if (isVideo) {
+      db.prepare("UPDATE fanpage_ai_posts SET video_url = ?, media_type = 'VIDEO', video_status = 'READY', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run(url, post.id);
+    } else {
+      db.prepare("UPDATE fanpage_ai_posts SET media_url = ?, media_type = 'IMAGE', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run(url, post.id);
+    }
+    logAgent('DESIGNER', `Đính kèm ${isVideo ? 'video' : 'ảnh'} thật từ máy`, rawName);
+    res.json({ success: true, url, media_type: isVideo ? 'VIDEO' : 'IMAGE' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/posts/:id/approve', async (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const actor = req.user?.full_name || req.user?.username || 'Admin';
+    const publishNow = !!req.body?.publish_now;
+    const sched = req.body?.scheduled_at || post.scheduled_at || getVnNow().toISOString().slice(0, 16);
+
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(sched, actor, post.id);
+    logAgent('PUBLISHER', publishNow ? 'Duyệt & đăng ngay' : 'Duyệt & lên lịch tự đăng', `${post.title} (${actor})`);
+
+    if (publishNow) {
+      const pub = await publishPostToFacebook(post.id);
+      return res.json({ success: true, published: true, ...pub });
+    }
+    res.json({ success: true, published: false, scheduled_at: sched });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/posts/:id/reject', (req, res) => {
+  try {
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'REJECTED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/posts/:id', (req, res) => {
+  try {
+    db.prepare('DELETE FROM fanpage_ai_posts WHERE id = ?').run(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+module.exports = {
+  router,
+  startFanpageAIScheduler,
+  gatherRealBusinessDemandData,
+  getFanpageSettings
+};

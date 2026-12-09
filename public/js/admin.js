@@ -2569,6 +2569,27 @@ window.Admin = {
     });
   },
 
+  fillFanpageFooterFromCompany() {
+    const form = document.getElementById('form-admin-settings');
+    if (!form) return;
+    const get = n => (form.querySelector(`[name="${n}"]`)?.value || '').trim();
+    const name = get('company_name') || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const hotline = get('company_hotline');
+    const email = get('company_email');
+    const website = get('company_website');
+    const address = get('company_address');
+    const lines = [
+      '────────────────────',
+      `⚡ ${name}`,
+      hotline ? `📞 Hotline / Zalo báo giá nhanh: ${hotline}` : '',
+      email ? `📧 Email: ${email}` : '',
+      website ? `🌐 Website: ${website}` : '',
+      address ? `📍 Địa chỉ: ${address}` : ''
+    ].filter(Boolean);
+    const ta = document.getElementById('admin-fp-contact-footer');
+    if (ta) ta.value = lines.join('\n');
+  },
+
   async loadAutopilotConfig() {
     try {
       const res = await fetch('/api/autopilot/config');
