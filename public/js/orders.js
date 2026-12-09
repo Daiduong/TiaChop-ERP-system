@@ -1198,14 +1198,14 @@ Object.assign(App, {
         ? 'Theo thời gian hẹn giao cụ thể của từng hạng mục ở bảng trên (tính từ lúc chốt đơn & duyệt file).'
         : '5 - 7 ngày làm việc kể từ ngày chốt đơn & duyệt file.');
 
-    // Tính số tiền còn phải thu & tạo VietQR nếu phiếu báo giá / đơn hàng chưa thanh toán đủ
+    // Tính số tiền đã thanh toán (gồm cả cọc ban đầu + các lần thu tiền sau) & số tiền còn lại
     const totalSelling = Math.round(Number(order.total_selling) || 0);
-    const depositAmt = Math.round(Number(order.deposit_amount) || 0);
     const remainingToPay = Math.max(0, Math.round(
       (order.remaining_amount !== undefined && order.remaining_amount !== null)
         ? Number(order.remaining_amount)
-        : (totalSelling - depositAmt)
+        : (totalSelling - Math.round(Number(order.deposit_amount) || 0))
     ));
+    const paidTotal = Math.max(0, totalSelling - remainingToPay);
     const bankAcc = String(S.bank_account || '0721000556346').replace(/\s+/g, '');
     const bankCode = this.resolveVietQrBankCode(S.bank_name || 'Vietcombank');
     const bankHolder = S.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
@@ -1297,16 +1297,18 @@ Object.assign(App, {
           ` : ''}
           <tr class="print-total-row">
             <td colspan="5" style="text-align:right; font-weight:800; font-size:10.5pt; color:#0f172a; text-transform:uppercase;">TỔNG CỘNG THANH TOÁN:</td>
-            <td style="text-align:right; font-weight:800; font-size:11pt; color:${C};" class="price-cell">${this.formatNumber(order.total_selling)} đ</td>
+            <td style="text-align:right; font-weight:800; font-size:11pt; color:${C};" class="price-cell">${this.formatNumber(totalSelling)} đ</td>
           </tr>
-          ${order.deposit_amount > 0 ? `
+          ${(!isQuoteMode || paidTotal > 0) ? `
             <tr class="print-summary-row">
-              <td colspan="5" style="text-align:right;">Đã thanh toán / Tạm ứng:</td>
-              <td style="text-align:right; color:#16a34a; font-weight:600;" class="price-cell">${this.formatNumber(order.deposit_amount)} đ</td>
+              <td colspan="5" style="text-align:right; font-weight:600;">Đã đặt cọc / Đã thanh toán:</td>
+              <td style="text-align:right; color:${paidTotal > 0 ? '#16a34a' : '#64748b'}; font-weight:700;" class="price-cell">${this.formatNumber(paidTotal)} đ</td>
             </tr>
-            <tr class="print-summary-row" style="background:#fff1f2 !important;">
-              <td colspan="5" style="text-align:right; font-weight:700; color:#be123c;">CÒN LẠI PHẢI THU:</td>
-              <td style="text-align:right; font-weight:800; color:#be123c;" class="price-cell">${this.formatNumber(order.remaining_amount)} đ</td>
+            <tr class="print-summary-row" style="background:${remainingToPay > 0 ? '#fff1f2' : '#f0fdf4'} !important;">
+              <td colspan="5" style="text-align:right; font-weight:800; color:${remainingToPay > 0 ? '#be123c' : '#15803d'};">CÒN LẠI CẦN THANH TOÁN:</td>
+              <td style="text-align:right; font-weight:800; font-size:10.5pt; color:${remainingToPay > 0 ? '#be123c' : '#15803d'};" class="price-cell">
+                ${remainingToPay > 0 ? `${this.formatNumber(remainingToPay)} đ` : '0 đ (Đã thanh toán đủ)'}
+              </td>
             </tr>
           ` : ''}
         </tbody>
@@ -1339,7 +1341,7 @@ Object.assign(App, {
           <strong>${S.sign_company_label || 'ĐẠI DIỆN IN TIA CHỚP'}</strong>
           <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Đóng dấu)</div>
           ${S.sign_company_image
-            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="" onerror="this.style.display='none'" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
             : `<div class="sig-space"></div>`}
           <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || 'Dương Trần'}</div>
         </div>
@@ -1430,7 +1432,7 @@ Object.assign(App, {
           <strong>ĐIỀU PHỐI SẢN XUẤT</strong>
           <div style="font-size:8.5pt; color:#64748b; margin-top:2px;">(Ký &amp; Giao file)</div>
           ${S.sign_company_image
-            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="Chữ ký" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
+            ? `<div style="height:68px; display:flex; align-items:center; justify-content:center; margin:4px 0;"><img src="${S.sign_company_image}" alt="" onerror="this.style.display='none'" style="max-height:64px; max-width:170px; object-fit:contain;"></div>`
             : `<div class="sig-space"></div>`}
           <div style="font-weight:700; color:#0f172a;">${S.sign_company_name || order.created_by || 'Dương Trần'}</div>
         </div>
@@ -1551,8 +1553,11 @@ Object.assign(App, {
               </div>
             ` : ''}
             ${isCodHidden ? '' : `
-              <div style="font-size:11pt; font-weight:800; color:#b91c1c; margin-top:3px; white-space:nowrap;">
-                TIỀN THU HỘ (COD): ${order.remaining_amount > 0 ? this.formatNumber(order.remaining_amount) + ' đ' : '0 đ (Đã thanh toán đủ)'}
+              <div style="font-size:9pt; color:#334155; margin-top:2px; white-space:nowrap;">
+                Tổng đơn: <strong>${this.formatNumber(order.total_selling || 0)} đ</strong> • Đã cọc/TT: <strong style="color:#16a34a;">${this.formatNumber(Math.max(0, Math.round((Number(order.total_selling) || 0) - (Number(order.remaining_amount) || 0))))} đ</strong>
+              </div>
+              <div style="font-size:11pt; font-weight:800; color:${order.remaining_amount > 0 ? '#b91c1c' : '#15803d'}; margin-top:3px; white-space:nowrap;">
+                CÒN LẠI CẦN THANH TOÁN (COD): ${order.remaining_amount > 0 ? this.formatNumber(order.remaining_amount) + ' đ' : '0 đ (Đã thanh toán đủ)'}
               </div>
             `}
           </div>

@@ -441,7 +441,7 @@ function getDailyPaidAndInvoiceSummary(dateIso = null) {
     FROM transactions t
     JOIN orders o ON o.id = t.order_id
     LEFT JOIN customers c ON c.id = o.customer_id
-    WHERE t.type = 'INCOME'
+    WHERE t.type LIKE 'INCOME%'
       AND t.order_id IS NOT NULL
       AND o.status != 'CANCELLED'
       AND date(COALESCE(t.transaction_date, t.created_at), '+7 hours') = ?
@@ -454,7 +454,7 @@ function getDailyPaidAndInvoiceSummary(dateIso = null) {
       ...r,
       received_today: Math.round(Number(r.received_today) || 0),
       total_selling: Math.round(Number(r.total_selling) || 0),
-      deposit_amount: Math.round(Number(r.deposit_amount) || 0),
+      deposit_amount: Math.max(0, Math.round((Number(r.total_selling) || 0) - (Number(r.remaining_amount) || 0))),
       remaining_amount: Math.round(Number(r.remaining_amount) || 0),
       has_vat: hasVat,
       is_invoiced: isInvoiced,
@@ -472,7 +472,7 @@ function getDailyPaidAndInvoiceSummary(dateIso = null) {
     LEFT JOIN customers c ON c.id = o.customer_id
     WHERE o.type = 'ORDER'
       AND o.status != 'CANCELLED'
-      AND COALESCE(o.deposit_amount, 0) > 0
+      AND (COALESCE(o.total_selling, 0) - COALESCE(o.remaining_amount, 0)) > 0
       AND (COALESCE(o.vat_rate, 0) > 0 OR COALESCE(o.vat_amount, 0) > 0)
       AND (o.vat_invoice_no IS NULL OR TRIM(o.vat_invoice_no) = '')
       AND o.vat_invoiced_at IS NULL
@@ -481,7 +481,7 @@ function getDailyPaidAndInvoiceSummary(dateIso = null) {
   `).all().map(r => ({
     ...r,
     total_selling: Math.round(Number(r.total_selling) || 0),
-    deposit_amount: Math.round(Number(r.deposit_amount) || 0),
+    deposit_amount: Math.max(0, Math.round((Number(r.total_selling) || 0) - (Number(r.remaining_amount) || 0))),
     vat_amount: Math.round(Number(r.vat_amount) || 0)
   }));
 
