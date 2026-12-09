@@ -13,6 +13,91 @@ const Database = require('better-sqlite3');
 const { db } = require('./db');
 
 const DB_PATH = path.join(__dirname, '..', 'data', 'tiachop_erp.db');
+const AUTO_BACKUP_DIR = path.join(__dirname, '..', 'data', 'auto_backups');
+const AUTO_BACKUP_KEEP_DAYS = 14;
+
+async function notifyBackupTelegram(text) {
+  try {
+    const rows = db.prepare("SELECT key, value FROM settings WHERE key IN ('telegram_bot_token', 'telegram_chat_id')").all();
+    const cfg = {};
+    rows.forEach(r => { cfg[r.key] = r.value; });
+    if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
+    await fetch(`https://api.telegram.org/bot${cfg.telegram_bot_token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: cfg.telegram_chat_id, text, parse_mode: 'HTML' })
+    });
+  } catch (e) {
+    console.warn('⚠️ [AutoBackup] Không gửi được thông báo Telegram:', e.message);
+  }
+}
+
+async function runDailyAutoBackup({ force = false, notify = true } = {}) {
+  if (!fs.existsSync(AUTO_BACKUP_DIR)) {
+    fs.mkdirSync(AUTO_BACKUP_DIR, { recursive: true });
+  }
+  const vnNow = new Date(Date.now() + 7 * 3600000);
+  const dateStr = vnNow.toISOString().slice(0, 10);
+  const fileName = `tiachop_erp_auto_${dateStr}.db`;
+  const destPath = path.join(AUTO_BACKUP_DIR, fileName);
+
+  if (!force && fs.existsSync(destPath)) {
+    return { skipped: true, file: fileName };
+  }
+
+  await db.backup(destPath);
+  const stats = fs.statSync(destPath);
+  const sizeMb = (stats.size / (1024 * 1024)).toFixed(2);
+
+  // Dọn bản backup cũ, giữ tối đa AUTO_BACKUP_KEEP_DAYS bản gần nhất
+  const files = fs.readdirSync(AUTO_BACKUP_DIR)
+    .filter(f => f.startsWith('tiachop_erp_auto_') && f.endsWith('.db'))
+    .sort()
+    .reverse();
+  const pruned = [];
+  for (const oldFile of files.slice(AUTO_BACKUP_KEEP_DAYS)) {
+    try {
+      fs.unlinkSync(path.join(AUTO_BACKUP_DIR, oldFile));
+      pruned.push(oldFile);
+    } catch (_) {}
+  }
+
+  if (notify) {
+    const ordersCount = db.prepare('SELECT count(*) AS c FROM orders').get().c;
+    const customersCount = db.prepare('SELECT count(*) AS c FROM customers').get().c;
+    await notifyBackupTelegram(
+      `💾 <b>Sao lưu dữ liệu tự động thành công</b>\n` +
+      `📁 File: <code>${fileName}</code> (${sizeMb} MB)\n` +
+      `📊 Dữ liệu: <b>${ordersCount}</b> đơn hàng • <b>${customersCount}</b> khách hàng\n` +
+      `🗂️ Đang lưu giữ: ${Math.min(files.length, AUTO_BACKUP_KEEP_DAYS)} bản gần nhất`
+    );
+  }
+
+  console.log(`💾 [AutoBackup] Đã sao lưu ${fileName} (${sizeMb} MB)`);
+  return { skipped: false, file: fileName, size_mb: sizeMb, kept: Math.min(files.length, AUTO_BACKUP_KEEP_DAYS), pruned };
+}
+
+let autoBackupTimer = null;
+function startDailyBackupScheduler() {
+  if (autoBackupTimer) return;
+  const tick = async () => {
+    try {
+      const vnNow = new Date(Date.now() + 7 * 3600000);
+      const hour = vnNow.getUTCHours();
+      // Chạy lúc 23h VN hàng ngày (hoặc chạy bù nếu ngày hôm nay chưa có bản sao lưu)
+      if (hour >= 23) {
+        await runDailyAutoBackup({ force: false, notify: true });
+      }
+    } catch (e) {
+      console.error('❌ [AutoBackup] Lỗi sao lưu tự động:', e.message);
+    }
+  };
+  autoBackupTimer = setInterval(tick, 15 * 60 * 1000);
+  // Tạo ngay bản backup đầu tiên trong ngày nếu chưa có (im lặng, không spam Telegram khi restart)
+  setTimeout(() => {
+    runDailyAutoBackup({ force: false, notify: false }).catch(e => console.warn('⚠️ [AutoBackup]:', e.message));
+  }, 5000);
+}
 
 // Tải file backup SQLite database
 router.get('/download', async (req, res) => {
@@ -125,5 +210,35 @@ router.get('/info', (req, res) => {
   }
 });
 
+// Danh sách các bản backup tự động hàng ngày
+router.get('/auto-list', (req, res) => {
+  try {
+    if (!fs.existsSync(AUTO_BACKUP_DIR)) return res.json([]);
+    const list = fs.readdirSync(AUTO_BACKUP_DIR)
+      .filter(f => f.startsWith('tiachop_erp_auto_') && f.endsWith('.db'))
+      .sort()
+      .reverse()
+      .map(f => {
+        const st = fs.statSync(path.join(AUTO_BACKUP_DIR, f));
+        return { file: f, size_mb: (st.size / (1024 * 1024)).toFixed(2), created_at: st.mtime };
+      });
+    res.json(list);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Chạy backup tự động ngay lập tức + gửi báo cáo Telegram
+router.post('/auto-run', async (req, res) => {
+  try {
+    const result = await runDailyAutoBackup({ force: true, notify: true });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.runDailyAutoBackup = runDailyAutoBackup;
+router.startDailyBackupScheduler = startDailyBackupScheduler;
 module.exports = router;
 

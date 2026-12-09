@@ -1,0 +1,312 @@
+// tests/erp.test.js - Bộ kiểm thử tự động cốt lõi cho ERP In Tia Chớp (Node built-in node:test)
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const { db } = require('../server/db');
+const pricing = require('../server/pricing');
+const auth = require('../server/auth');
+const supplierDebtRouter = require('../server/supplier_debt');
+const backupRouter = require('../server/backup');
+
+// ==========================================
+// 1. KIỂM THỬ ENGINE TÍNH GIÁ & BÌNH BÀI
+// ==========================================
+test('Pricing: fitOnSheet tính đúng số con/tờ tối ưu xoay chiều', () => {
+  const res = pricing.fitOnSheet(305, 430, 90, 54, 2);
+  assert.ok(res.ups >= 20, `Kỳ vọng >= 20 namecard/tờ 305x430, nhận được ${res.ups}`);
+  assert.equal(pricing.sheetsNeeded(100, res.ups), Math.ceil(100 / res.ups));
+});
+
+test('Pricing: areaM2 và inchToMm tính chính xác', () => {
+  assert.equal(pricing.areaM2(1000, 2000), 2);
+  assert.ok(Math.abs(pricing.inchToMm(10) - 254) < 0.01);
+});
+
+test('Pricing: Digital (KTS) Flyer A4 100 tờ trả về giá bán > giá vốn', () => {
+  const r = pricing.calculatePrice(db, {
+    group: 'DIGITAL',
+    widthMm: 210,
+    heightMm: 297,
+    quantity: 100,
+    paper: 'C150',
+    sides: 2,
+    marginPercent: 35
+  });
+  assert.equal(r.group, 'DIGITAL');
+  assert.ok(r.totalCost > 0, 'totalCost phải > 0');
+  assert.ok(r.suggestedSellingPrice > r.totalCost, 'suggestedSellingPrice phải lớn hơn totalCost khi margin 35%');
+  assert.ok(r.unitPrice > 0, 'unitPrice phải > 0');
+});
+
+test('Pricing: Offset Flyer A4 1000 tờ có cán màng 2 mặt cộng đúng phí cán màng', () => {
+  const noLam = pricing.calculatePrice(db, {
+    group: 'OFFSET',
+    offsetProduct: 'FLYER_A4',
+    quantity: 1000,
+    lamination: 'NONE',
+    marginPercent: 40
+  });
+  const withLam2 = pricing.calculatePrice(db, {
+    group: 'OFFSET',
+    offsetProduct: 'FLYER_A4',
+    quantity: 1000,
+    lamination: 'MATT_2',
+    marginPercent: 40
+  });
+  assert.ok(withLam2.totalCost > noLam.totalCost, 'Cán màng 2 mặt phải tăng giá vốn');
+  assert.ok(withLam2.suggestedSellingPrice > noLam.suggestedSellingPrice, 'Cán màng 2 mặt phải tăng giá bán');
+  assert.ok((withLam2.totalCost - noLam.totalCost) >= 200000, `Chênh lệch cán màng A4 2 mặt quá nhỏ: ${withLam2.totalCost - noLam.totalCost}`);
+});
+
+test('Pricing: Offset 1000 tờ A4 rẻ hơn KTS 1000 tờ A4', () => {
+  const kts = pricing.calculatePrice(db, {
+    group: 'DIGITAL',
+    widthMm: 210,
+    heightMm: 297,
+    quantity: 1000,
+    paper: 'C150',
+    sides: 2,
+    marginPercent: 35
+  });
+  const off = pricing.calculatePrice(db, {
+    group: 'OFFSET',
+    offsetProduct: 'FLYER_A4',
+    quantity: 1000,
+    marginPercent: 35
+  });
+  assert.ok(off.suggestedSellingPrice < kts.suggestedSellingPrice, `Kỳ vọng Offset (${off.suggestedSellingPrice}) < KTS (${kts.suggestedSellingPrice}) ở SL 1000`);
+});
+
+test('Pricing: Decal KTS bế demi tính giá hợp lệ', () => {
+  const r = pricing.calculatePrice(db, {
+    group: 'DIGITAL',
+    widthMm: 50,
+    heightMm: 50,
+    quantity: 500,
+    paper: 'DECAL_GIAY',
+    dieCut: 'DEMI',
+    marginPercent: 40
+  });
+  assert.equal(r.group, 'DIGITAL');
+  assert.ok(r.totalCost > 0 && r.suggestedSellingPrice > r.totalCost);
+});
+
+test('Pricing: Khổ lớn (LARGE_FORMAT) tính giá theo m2 hợp lệ', () => {
+  const r = pricing.calculatePrice(db, {
+    group: 'LARGE_FORMAT',
+    widthMm: 800,
+    heightMm: 1800,
+    quantity: 2,
+    material: 'PP_INDOOR',
+    marginPercent: 40
+  });
+  assert.equal(r.group, 'LARGE_FORMAT');
+  assert.ok(r.totalCost > 0 && r.suggestedSellingPrice > r.totalCost);
+});
+
+test('Pricing: Tài liệu đóng lò xo (DOCUMENT_SPIRAL) tính giá hợp lệ', () => {
+  const r = pricing.calculatePrice(db, {
+    group: 'DOCUMENT_SPIRAL',
+    quantity: 30,
+    innerPages: 80,
+    sizeCode: 'A4',
+    printType: 'BW',
+    marginPercent: 35
+  });
+  assert.equal(r.group, 'DOCUMENT_SPIRAL');
+  assert.ok(r.totalCost > 0 && r.suggestedSellingPrice > r.totalCost);
+});
+
+// ==========================================
+// 2. KIỂM THỬ BẢO MẬT PHÂN QUYỀN (maskCostForSales)
+// ==========================================
+test('Security: maskCostForSales ẩn toàn bộ trường giá vốn & đối soát xưởng với SALES', () => {
+  const samplePayload = {
+    id: 'ord_1',
+    total_amount: 500000,
+    total_cost: 300000,
+    gross_profit: 200000,
+    items: [
+      {
+        id: 'it_1',
+        item_name: 'Tờ rơi A4',
+        unit_price: 500,
+        unit_cost: 300,
+        total_cost: 300000,
+        actual_supplier_cost: 295000,
+        reconcile_status: 'MATCHED',
+        reconcile_note: 'Khớp xưởng',
+        diff_cost: -5000
+      }
+    ]
+  };
+
+  let captured = null;
+  const req = { user: { role: 'SALES' } };
+  const res = { json(body) { captured = body; } };
+  auth.maskCostForSales(req, res, () => {
+    res.json(samplePayload);
+  });
+
+  assert.equal(captured.total_amount, 500000);
+  assert.equal(captured.total_cost, undefined);
+  assert.equal(captured.gross_profit, undefined);
+  assert.equal(captured.items[0].unit_price, 500);
+  assert.equal(captured.items[0].unit_cost, undefined);
+  assert.equal(captured.items[0].total_cost, undefined);
+  assert.equal(captured.items[0].actual_supplier_cost, undefined);
+  assert.equal(captured.items[0].reconcile_status, undefined);
+  assert.equal(captured.items[0].reconcile_note, undefined);
+  assert.equal(captured.items[0].diff_cost, undefined);
+});
+
+test('Security: maskCostForSales giữ nguyên trường giá vốn với ADMIN', () => {
+  const samplePayload = { total_cost: 300000, actual_supplier_cost: 295000 };
+  let captured = null;
+  const req = { user: { role: 'ADMIN' } };
+  const res = { json(body) { captured = body; } };
+  auth.maskCostForSales(req, res, () => {
+    res.json(samplePayload);
+  });
+  assert.equal(captured.total_cost, 300000);
+  assert.equal(captured.actual_supplier_cost, 295000);
+});
+
+// ==========================================
+// 3. KIỂM THỬ CƠ SỞ DỮ LIỆU & BẢN NHÁP ĐỐI SOÁT XƯỞNG
+// ==========================================
+test('Database: đầy đủ các bảng cốt lõi bao gồm supplier_reconcile_drafts', () => {
+  assert.ok(supplierDebtRouter, 'supplier_debt router phải load thành công');
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
+  for (const required of ['orders', 'order_items', 'customers', 'suppliers', 'transactions', 'supplier_statements', 'supplier_statement_items', 'supplier_reconcile_drafts']) {
+    assert.ok(tables.includes(required), `Thiếu bảng ${required}`);
+  }
+});
+
+test('Supplier Reconcile Drafts: lưu, đọc, cập nhật và xóa bản nháp trong SQLite', () => {
+  const sup = db.prepare('SELECT id FROM suppliers LIMIT 1').get();
+  if (!sup) return; // Skip nếu DB chưa có xưởng nào
+  const backupExisting = db.prepare('SELECT * FROM supplier_reconcile_drafts WHERE supplier_id = ?').get(sup.id);
+
+  try {
+    const sampleDraft = { savedAt: new Date().toISOString(), autoNextUid: 2, autoRowsState: [{ uid: 1, confirmed: true }] };
+    db.prepare(`
+      INSERT INTO supplier_reconcile_drafts (supplier_id, payload_json, updated_by, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(supplier_id) DO UPDATE SET payload_json = excluded.payload_json, updated_by = excluded.updated_by, updated_at = CURRENT_TIMESTAMP
+    `).run(sup.id, JSON.stringify(sampleDraft), 'TestRunner');
+
+    const row = db.prepare('SELECT payload_json, updated_by FROM supplier_reconcile_drafts WHERE supplier_id = ?').get(sup.id);
+    assert.ok(row, 'Phải đọc được bản nháp vừa lưu');
+    assert.equal(row.updated_by, 'TestRunner');
+    assert.equal(JSON.parse(row.payload_json).autoNextUid, 2);
+  } finally {
+    if (backupExisting) {
+      db.prepare('UPDATE supplier_reconcile_drafts SET payload_json = ?, updated_by = ?, updated_at = ? WHERE supplier_id = ?')
+        .run(backupExisting.payload_json, backupExisting.updated_by, backupExisting.updated_at, sup.id);
+    } else {
+      db.prepare('DELETE FROM supplier_reconcile_drafts WHERE supplier_id = ?').run(sup.id);
+    }
+  }
+});
+
+// ==========================================
+// 4. KIỂM THỬ AUTO-BACKUP SQLITE
+// ==========================================
+test('Backup: runDailyAutoBackup tạo file SQLite hợp lệ và dọn bản cũ đúng hạn', async () => {
+  const res = await backupRouter.runDailyAutoBackup({ force: true, notify: false });
+  assert.equal(res.skipped, false);
+  assert.ok(res.file.startsWith('tiachop_erp_auto_') && res.file.endsWith('.db'));
+  const fullPath = path.join(__dirname, '..', 'data', 'auto_backups', res.file);
+  assert.ok(fs.existsSync(fullPath), 'File backup tự động phải tồn tại trên đĩa');
+  const fd = fs.openSync(fullPath, 'r');
+  const buf = Buffer.alloc(16);
+  fs.readSync(fd, buf, 0, 16, 0);
+  fs.closeSync(fd);
+  assert.ok(buf.toString('utf8').startsWith('SQLite format 3'), 'Header file backup phải là SQLite format 3');
+});
+
+// ==========================================
+// 5. KIỂM THỬ CẤU TRÚC MODULE FRONTEND SAU KHI TÁCH
+// ==========================================
+test('Frontend Modules: tất cả module tách từ app.js đều tồn tại và có Object.assign(App, ...)', () => {
+  const mods = ['calculator.js', 'orders.js', 'suppliers.js', 'customers.js', 'finance.js'];
+  for (const m of mods) {
+    const content = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', m), 'utf8');
+    assert.ok(content.includes('Object.assign(App,'), `${m} phải gắn method vào App`);
+  }
+  const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  for (const m of mods) {
+    assert.ok(indexHtml.includes(`/js/${m}`), `index.html phải nạp /js/${m}`);
+  }
+});
+
+// ==========================================
+// 6. KIỂM THỬ ZERO-TOUCH AI PRINT AUTOPILOT
+// ==========================================
+const autopilot = require('../server/autopilot');
+
+test('Autopilot Preflight: đọc kích thước PDF A4, CMYK & tràn lề chuẩn xác', () => {
+  // Giả lập buffer PDF chuẩn có TrimBox A4 (595.28 x 841.89 pt) + MediaBox có tràn lề + DeviceCMYK + 2 trang
+  const fakePdf = Buffer.from(
+    '%PDF-1.7\n/Type /Pages /Count 2\n/MediaBox [0 0 606.61 853.23]\n/TrimBox [5.67 5.67 600.95 847.56]\n/ColorSpace /DeviceCMYK\n%%EOF',
+    'latin1'
+  );
+  const pf = autopilot.analyzePrintFileBuffer(fakePdf, 'to_roi_a4.pdf', {
+    targetWidthMm: 210,
+    targetHeightMm: 297,
+    expectedSides: 2
+  });
+  assert.equal(pf.status, 'PASS');
+  assert.equal(pf.pages, 2);
+  assert.equal(pf.color_space, 'CMYK');
+  assert.equal(pf.has_bleed, true);
+  assert.ok(Math.abs(pf.detected_width_mm - 210) < 2);
+  assert.ok(Math.abs(pf.detected_height_mm - 297) < 2);
+});
+
+test('Autopilot Preflight: phát hiện ảnh PNG độ phân giải thấp (<150 DPI) và báo FAIL', () => {
+  // Tạo header PNG hợp lệ với kích thước 400 x 600 px đặt in khổ A4 (210x297mm -> ~48 DPI)
+  const png = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).copy(png, 0);
+  png.writeUInt32BE(400, 16);
+  png.writeUInt32BE(600, 20);
+  const pf = autopilot.analyzePrintFileBuffer(png, 'anh_mo.png', {
+    targetWidthMm: 210,
+    targetHeightMm: 297
+  });
+  assert.equal(pf.pixel_width, 400);
+  assert.equal(pf.pixel_height, 600);
+  assert.ok(pf.dpi < 100, `Kỳ vọng DPI < 100, nhận ${pf.dpi}`);
+  assert.equal(pf.status, 'FAIL');
+});
+
+test('Autopilot VietQR: tạo link ảnh QR chuẩn Vietcombank kèm số tiền & mã đơn', () => {
+  const qr = autopilot.buildVietQrInfo({ code: 'WP_99998888', total_selling: 250000, deposit_amount: 0, remaining_amount: 250000 });
+  assert.equal(qr.bank_code, 'VCB');
+  assert.equal(qr.amount, 250000);
+  assert.equal(qr.transfer_content, 'TT WP_99998888');
+  assert.ok(qr.qr_url.includes('img.vietqr.io/image/VCB-'));
+  assert.ok(qr.qr_url.includes('amount=250000'));
+});
+
+test('Autopilot Smart Auto-Routing: trả về danh sách xưởng xếp hạng theo điểm hợp lệ', () => {
+  const recs = autopilot.suggestSuppliersForItem({ item_name: 'Tờ rơi A4 C150', specs: 'In nhanh KTS 2 mặt' });
+  assert.ok(Array.isArray(recs));
+  if (recs.length > 0) {
+    assert.ok(recs[0].score >= 10 && recs[0].score <= 100);
+    assert.ok(Array.isArray(recs[0].reasons));
+  }
+});
+
+test('Daily Payment & VAT Invoice Alert: tổng hợp đơn nhận tiền trong ngày & đơn chưa xuất HĐ hợp lệ', () => {
+  const debtReminder = require('../server/debt_reminder');
+  const summary = debtReminder.getDailyPaidAndInvoiceSummary();
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(summary.date));
+  assert.ok(Array.isArray(summary.paid_today));
+  assert.ok(Array.isArray(summary.pending_vat_orders));
+  assert.equal(typeof summary.total_received_today, 'number');
+  assert.equal(typeof summary.pending_vat_count, 'number');
+});

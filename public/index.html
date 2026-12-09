@@ -1978,6 +1978,54 @@
             </div>
 
             <div id="ai-conf-feedback" style="margin-top:10px; font-size:12.5px;"></div>
+
+            <!-- ZERO-TOUCH AI PRINT AUTOPILOT (VIETQR WEBHOOK + AUTO-ROUTING) -->
+            <div style="margin-top:24px; padding-top:20px; border-top:1px solid var(--border-subtle);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+                <div>
+                  <h3 style="font-size:15px; font-weight:800; color:var(--primary-light);">⚡ Zero-Touch AI Print Autopilot (VietQR Gạch Nợ &amp; Tự Động Điều Phối Xưởng)</h3>
+                  <p style="font-size:12px; color:var(--text-muted); margin-top:3px;">
+                    Khách đặt in trên <code>/portal</code> → AI Preflight tự kiểm file → Hiện mã VietQR → Webhook ngân hàng (SePay / Casso) tự gạch nợ &amp; đẩy xưởng.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" onclick="Admin.saveAutopilotConfig()">💾 Lưu Cấu Hình Autopilot</button>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Webhook URL dán vào SePay / Casso (POST)</label>
+                  <input type="text" class="form-control" id="ap-webhook-url" readonly style="font-family:monospace; font-size:12px;">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Webhook Secret Key (Header <code>Authorization: Apikey ...</code>)</label>
+                  <input type="text" class="form-control" id="ap-webhook-secret" style="font-family:monospace; font-size:12px;">
+                </div>
+              </div>
+
+              <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600;">
+                  <input type="checkbox" id="ap-auto-confirm" style="width:17px; height:17px;">
+                  <span>✅ Tự động chuyển đơn sang <strong>Kiểm tra &amp; Xác nhận</strong> ngay khi nhận tiền VietQR</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600;">
+                  <input type="checkbox" id="ap-auto-route" style="width:17px; height:17px;">
+                  <span>🤖 Tự động gán xưởng gia công tối ưu nhất cho đơn đặt từ <code>/portal</code></span>
+                </label>
+              </div>
+
+              <div style="background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:12px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+                <div style="font-size:12.5px;">
+                  <strong>🧪 Giả lập Webhook thanh toán VietQR (Test 1-click):</strong>
+                  <span style="color:var(--text-muted);">Nhập mã đơn chưa thanh toán (VD: <code>WP_...</code> hoặc <code>DH_...</code>) để kiểm thử gạch nợ tự động + Telegram.</span>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input type="text" id="ap-sim-order-code" class="form-control form-control-sm" style="width:155px;" placeholder="Mã đơn (WP_...)">
+                  <input type="number" id="ap-sim-amount" class="form-control form-control-sm" style="width:125px;" placeholder="Số tiền (trống=đủ)">
+                  <button type="button" class="btn btn-accent btn-sm" onclick="Admin.simulateVietQrWebhook()">⚡ Giả Lập TT</button>
+                </div>
+              </div>
+              <div id="ap-config-feedback" style="margin-top:8px; font-size:12.5px;"></div>
+            </div>
           </div>
 
           <!-- TELEGRAM NHẮC NỢ TỰ ĐỘNG (CHỈ ADMIN) -->
@@ -1994,6 +2042,7 @@
                   Chưa cấu hình
                 </span>
                 <button class="btn btn-secondary btn-sm" onclick="Admin.testTelegramConfig()">🧪 Gửi Tin Test</button>
+                <button class="btn btn-secondary btn-sm" style="border-color:var(--accent-green); color:var(--accent-green);" onclick="Admin.runDailyPaymentInvoiceNow()">🧾 Báo Thu Tiền &amp; Xuất HĐ</button>
                 <button class="btn btn-secondary btn-sm" style="border-color:var(--accent-amber); color:var(--accent-amber);" onclick="Admin.runOrderAlertNow()">📦 Quét &amp; Báo Đơn Ngay</button>
                 <button class="btn btn-accent btn-sm" onclick="Admin.runDebtReminderNow()">📨 Quét &amp; Báo Nợ Ngay</button>
                 <button class="btn btn-primary btn-sm" onclick="Admin.saveTelegramConfig()">💾 Lưu Cấu Hình</button>
@@ -2046,6 +2095,20 @@
                     ⏰ Bật tự động báo đơn hàng <strong>QUÁ HẠN GIAO</strong>
                     <span id="tg-overdue-delivery-badge" class="badge badge-unpaid" style="margin-left:6px; font-size:11px;">0 đơn</span>
                   </label>
+                </div>
+
+                <div class="form-group" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:8px; padding:10px 12px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); border-radius:8px;">
+                  <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:240px;">
+                    <input type="checkbox" id="tg-daily-pay-inv-enabled" style="width:18px; height:18px; cursor:pointer;">
+                    <label for="tg-daily-pay-inv-enabled" style="font-size:13px; font-weight:600; cursor:pointer; margin:0;">
+                      🧾 Tổng hợp cuối ngày: <strong>ĐƠN ĐÃ NHẬN TIỀN &amp; CẢNH BÁO XUẤT HÓA ĐƠN VAT</strong>
+                      <span id="tg-daily-pay-inv-badge" class="badge badge-paid" style="margin-left:6px; font-size:11px;">0 thu hôm nay • 0 cần xuất HĐ</span>
+                    </label>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span style="font-size:11.5px; color:var(--text-muted);">Giờ gửi:</span>
+                    <input type="time" class="form-control form-control-sm" id="tg-daily-pay-inv-hour" value="17:30" style="width:105px;">
+                  </div>
                 </div>
 
                 <div id="tg-debt-feedback" style="margin-top:10px; font-size:12.5px;"></div>
@@ -2620,11 +2683,13 @@
           <div style="margin: 20px 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 16px; background: rgba(0, 0, 0, 0.15);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap:wrap; gap:8px;">
               <h4 style="font-size: 14px; font-weight: 700; color: var(--primary-light);">📦 Chi Tiết Ấn Phẩm In</h4>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-accent btn-sm" onclick="App.autoRouteOrderModalItems()" title="AI tự chấm điểm chuyên môn, tải xưởng & lịch sử giá để chọn xưởng tối ưu cho từng hạng mục">🤖 Tự Động Chọn Xưởng Tối Ưu</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="App.addShippingOrderItemRow()" title="Thêm phí giao hàng thành 1 dòng sản phẩm dịch vụ để tính VAT chuẩn theo đơn">+ 🚚 Thêm Mục Phí Giao Hàng (Có VAT)</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="App.addOrderItemRow()">+ Thêm Hạng Mục</button>
               </div>
             </div>
+            <div id="order-autoroute-feedback" style="display:none; margin-bottom:10px; padding:8px 12px; border-radius:8px; background:rgba(14,165,233,0.1); border:1px solid rgba(56,189,248,0.35); font-size:12px;"></div>
 
             <div id="order-items-container" style="display: flex; flex-direction: column; gap: 12px;">
               <!-- Dynamic line items injected here -->
@@ -3915,7 +3980,20 @@
     // Cache-buster: tải lại JS với version mới khi có thay đổi
     (function() {
       var v = Date.now();
-      var scripts = ['/js/app.js', '/js/cskh.js', '/js/admin.js', '/js/reports.js', '/js/supplier_debt.js', '/js/management.js', '/js/auth.js'];
+      var scripts = [
+        '/js/app.js',
+        '/js/calculator.js',
+        '/js/orders.js',
+        '/js/suppliers.js',
+        '/js/customers.js',
+        '/js/finance.js',
+        '/js/cskh.js',
+        '/js/admin.js',
+        '/js/reports.js',
+        '/js/supplier_debt.js',
+        '/js/management.js',
+        '/js/auth.js'
+      ];
       scripts.forEach(function(src) {
         var s = document.createElement('script');
         s.src = src + '?v=' + v;

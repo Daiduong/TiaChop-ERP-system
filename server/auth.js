@@ -98,10 +98,12 @@ function requireRole(...roles) {
     : res.status(403).json({ error: 'Bạn không có quyền truy cập chức năng này' });
 }
 
-// Sales: xoá mọi trường giá vốn / lợi nhuận khỏi dữ liệu trả về
+// Sales: xoá mọi trường giá vốn / lợi nhuận / đối soát xưởng khỏi dữ liệu trả về
 const SENSITIVE = new Set([
   'total_cost', 'unit_cost', 'gross_profit', 'profit', 'supplier_cost', 'total_profit',
-  'total_worked_amount', 'totalCost', 'unitCost', 'grossProfit', 'actualMargin', 'breakdown'
+  'total_worked_amount', 'totalCost', 'unitCost', 'grossProfit', 'actualMargin', 'breakdown',
+  'actual_supplier_cost', 'reconcile_status', 'reconcile_note', 'reconciled_at', 'reconciled_by',
+  'diff_cost', 'effective_cost', 'erp_total', 'actual_total', 'diff_total'
 ]);
 function strip(v) {
   if (Array.isArray(v)) return v.map(strip);

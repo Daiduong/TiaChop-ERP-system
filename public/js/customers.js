@@ -1,0 +1,451 @@
+// public/js/customers.js - Module Quản Lý Khách Hàng (CRM) & Tài Khoản Portal
+Object.assign(App, {
+  // ==========================================
+  // 5. CUSTOMERS (CRM)
+  // ==========================================
+  async loadPriceListOptions() {
+    try {
+      const res = await fetch('/api/price-lists/options');
+      if (!res.ok) return;
+      const lists = await res.json();
+      this.state.priceLists = lists;
+      const sel = document.getElementById('cust-price-list-id');
+      if (sel) {
+        const cur = sel.value;
+        sel.innerHTML = '<option value="">⭐ Bảng Giá Mặc Định (Hệ Thống)</option>' +
+          lists.map(pl => `<option value="${pl.id}">💲 ${pl.name} (${pl.code})</option>`).join('');
+        sel.value = cur;
+      }
+    } catch (e) { console.error('loadPriceListOptions:', e); }
+  },
+
+  async loadCustomers() {
+    try {
+      const [res, tierStatusRes] = await Promise.all([
+        fetch('/api/customers'),
+        fetch('/api/tier-policy-status').catch(() => null),
+        this.loadPriceListOptions()
+      ]);
+      const customers = await res.json();
+      let tierEnabled = true;
+      if (tierStatusRes && tierStatusRes.ok) {
+        const ts = await tierStatusRes.json();
+        tierEnabled = ts.enabled !== false;
+      }
+      this.state.tierSystemEnabled = tierEnabled;
+      this.state.customers = customers;
+
+      // Đồng bộ dropdown chọn Khách hàng trong Bộ Tính Giá
+      const calcCustSel = document.getElementById('calc-customer-select');
+      if (calcCustSel) {
+        const curVal = calcCustSel.value;
+        calcCustSel.innerHTML = '<option value="">⭐ Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>' +
+          customers.map(c => `<option value="${c.id}">${c.name}${c.price_list_name ? ' • 💲 ' + c.price_list_name : ''}</option>`).join('');
+        calcCustSel.value = curVal;
+      }
+
+      // Ẩn/hiện cột Hạng & DS Tháng và mục chọn hạng trong modal khi Admin tắt chính sách phân hạng
+      document.querySelectorAll('#customers-main-table th.col-tier-info').forEach(th => {
+        th.style.display = tierEnabled ? '' : 'none';
+      });
+      const tierGroup = document.getElementById('cust-tier-override-group');
+      if (tierGroup) tierGroup.style.display = tierEnabled ? '' : 'none';
+
+      const tbody = document.getElementById('customers-table-tbody');
+      if (!tbody) return;
+
+      tbody.innerHTML = customers.map(c => {
+        const contactsList = c.contacts.map(ct => `
+          <span style="display:inline-block; background:var(--bg-elevated); padding:2px 6px; border-radius:4px; font-size:11px; margin:2px;">
+            👤 ${ct.name} (${ct.phone || ''})
+          </span>
+        `).join('');
+
+        const tier = c.tier || { icon: '👤', name: 'Thành Viên', color: '#94a3b8', monthly_revenue: 0, discount_pct: 0, effective_discount_pct: c.default_discount || 0 };
+        const tierBadge = `
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <span class="badge" style="background:${tier.color}22; color:${tier.color}; border:1px solid ${tier.color}55; width:fit-content;">
+              ${tier.icon} ${tier.name}${tier.is_override ? ' ★' : ''}
+            </span>
+            <span style="font-size:11px; color:var(--text-dim);">DS tháng: <strong>${this.formatCurrency(tier.monthly_revenue || 0)}</strong></span>
+          </div>
+        `;
+
+        let portalStatusHtml = '';
+        if (c.portal_disabled) {
+          portalStatusHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span class="badge badge-unpaid" style="width:fit-content;">🔒 Đã khóa</span>
+              <span style="font-size:11px; color:var(--text-dim);">${c.phone || c.code || ''}</span>
+            </div>`;
+        } else if (c.has_portal_pin) {
+          const lastLoginStr = c.portal_last_login
+            ? new Date(String(c.portal_last_login).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
+            : 'Chưa đăng nhập';
+          portalStatusHtml = `
+            <div style="display:flex; flex-direction:column; gap:2px;">
+              <span class="badge badge-paid" style="width:fit-content;">✅ Đã kích hoạt</span>
+              <span style="font-size:11px; color:var(--text-dim);">Đăng nhập: ${lastLoginStr}${c.portal_active_sessions > 0 ? ` • ${c.portal_active_sessions} phiên` : ''}</span>
+            </div>`;
+        } else {
+          portalStatusHtml = `<span style="font-size:11.5px; color:var(--text-dim);">⚪ Chưa cấp PIN</span>`;
+        }
+
+        const displayDiscount = tierEnabled ? (tier.effective_discount_pct ?? (c.default_discount || 0)) : (c.default_discount || 0);
+
+        return `
+          <tr>
+            <td class="cell-nowrap"><strong>${c.code || 'KH'}</strong></td>
+            <td style="min-width: 170px; max-width: 240px;" class="cell-wrap">
+              <div style="font-weight:600; font-size:13.5px;">${c.name}</div>
+              <div style="font-size:11.5px; color:var(--text-dim); line-height:1.3;">${c.address || ''}</div>
+            </td>
+            <td class="cell-nowrap">${c.phone || ''}</td>
+            <td style="max-width:220px;" class="cell-wrap">${contactsList || '<span style="color:var(--text-dim);">Chưa có</span>'}</td>
+            <td class="cell-nowrap col-tier-info" style="${tierEnabled ? '' : 'display:none;'}">${tierBadge}</td>
+            <td class="cell-nowrap">${portalStatusHtml}</td>
+            <td class="cell-nowrap">
+              <span class="badge badge-quote" title="${tierEnabled ? 'Chiết khấu hiệu lực (cao nhất giữa mặc định và hạng thành viên)' : 'Chiết khấu mặc định'}">${displayDiscount}%</span>
+              <div style="margin-top:3px; font-size:10.5px;">
+                ${c.price_list_name
+                  ? `<span class="badge badge-partial" style="font-size:10px;" title="Đang áp dụng bảng giá riêng">💲 ${c.price_list_name}</span>`
+                  : '<span style="color:var(--text-dim);">⭐ Giá mặc định</span>'}
+              </div>
+            </td>
+            <td style="font-size:11.5px; max-width: 180px;" class="cell-wrap">
+              ${c.tax_code ? `<div><strong>MST:</strong> ${c.tax_code}</div><div>${c.tax_company || ''}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
+            </td>
+            <td class="cell-nowrap">
+              <span style="font-weight:700; color:${c.total_debt > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">
+                ${this.formatCurrency(c.total_debt)}
+              </span>
+            </td>
+            <td class="cell-nowrap">
+              ${['ADMIN', 'ACCOUNTANT'].includes(this.state.currentRole) ? `
+                <select class="form-control form-control-sm" style="font-size:12px; padding:4px 6px; min-width:135px;"
+                  onchange="App.updateCustomerDebtReminder('${c.id}', this.value)">
+                  <option value="0" ${(Number(c.debt_reminder_days) || 0) === 0 ? 'selected' : ''}>Không nhắc</option>
+                  <option value="7" ${Number(c.debt_reminder_days) === 7 ? 'selected' : ''}>⏱ 1 tuần (7 ngày)</option>
+                  <option value="15" ${Number(c.debt_reminder_days) === 15 ? 'selected' : ''}>⏱ 15 ngày</option>
+                  <option value="30" ${Number(c.debt_reminder_days) === 30 ? 'selected' : ''}>⏱ 1 tháng (30 ngày)</option>
+                </select>
+              ` : `
+                <span style="font-size:12px; color:var(--text-muted);">
+                  ${Number(c.debt_reminder_days) === 7 ? '1 tuần' : (Number(c.debt_reminder_days) === 15 ? '15 ngày' : (Number(c.debt_reminder_days) === 30 ? '1 tháng' : 'Không nhắc'))}
+                </span>
+              `}
+            </td>
+            <td class="cell-nowrap">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="App.openCustomerPortalModal('${c.id}')" title="Quản lý thông tin đăng nhập Cổng Đặt In (/portal)">🔑 TK Portal</button>
+                <button class="btn btn-secondary btn-sm" onclick="App.openEditCustomerModal('${c.id}')" title="Chỉnh sửa thông tin khách hàng">✏️ Sửa</button>
+                <button class="btn btn-primary btn-sm" onclick="App.openNewOrderForCustomer('${c.id}')">+ Lên Đơn</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (err) {
+      console.error('Error loading customers:', err);
+    }
+  },
+
+  // ==========================================
+  // QUẢN LÝ TÀI KHOẢN ĐĂNG NHẬP PORTAL KHÁCH HÀNG
+  // ==========================================
+  openCustomerPortalModal(customerId) {
+    const c = (this.state.customers || []).find(item => item.id === customerId);
+    if (!c) {
+      alert('Không tìm thấy thông tin khách hàng!');
+      return;
+    }
+    this._portalModalCustId = c.id;
+    document.getElementById('cp-cust-id').value = c.id;
+    document.getElementById('cp-cust-name').textContent = c.name || '—';
+    document.getElementById('cp-cust-code').textContent = c.code || '—';
+    document.getElementById('cp-phone').value = c.phone || '';
+    document.getElementById('cp-new-pin').value = '';
+    document.getElementById('cp-feedback').innerHTML = '';
+
+    const lastLoginEl = document.getElementById('cp-last-login');
+    if (lastLoginEl) {
+      lastLoginEl.textContent = c.portal_last_login
+        ? new Date(String(c.portal_last_login).replace(' ', 'T') + 'Z').toLocaleString('vi-VN')
+        : 'Chưa đăng nhập';
+    }
+
+    const statusBadge = document.getElementById('cp-status-badge');
+    if (statusBadge) {
+      if (c.portal_disabled) {
+        statusBadge.innerHTML = '<span class="badge badge-unpaid">🔒 Đang bị khóa</span>';
+      } else if (c.has_portal_pin) {
+        statusBadge.innerHTML = '<span class="badge badge-paid">✅ Đang hoạt động</span>';
+      } else {
+        statusBadge.innerHTML = '<span class="badge badge-quote">⚪ Chưa cấp PIN</span>';
+      }
+    }
+
+    const sessEl = document.getElementById('cp-sessions-count');
+    if (sessEl) sessEl.textContent = `${c.portal_active_sessions || 0} phiên đang hoạt động`;
+
+    const lockBtn = document.getElementById('cp-btn-toggle-lock');
+    if (lockBtn) {
+      lockBtn.textContent = c.portal_disabled ? '🔓 Mở Khóa Tài Khoản' : '🔒 Khóa Tài Khoản';
+      lockBtn.dataset.disabled = c.portal_disabled ? '1' : '0';
+    }
+
+    document.getElementById('modal-customer-portal').classList.add('active');
+  },
+
+  generateRandomPortalPin() {
+    const pin = String(Math.floor(100000 + Math.random() * 900000));
+    const el = document.getElementById('cp-new-pin');
+    if (el) {
+      el.value = pin;
+      el.focus();
+      el.select();
+    }
+    const fb = document.getElementById('cp-feedback');
+    if (fb) fb.innerHTML = `<span style="color:var(--primary-light);">🎲 Đã tạo mã PIN mới: <strong>${pin}</strong> — bấm <strong>💾 Lưu Thông Tin Đăng Nhập</strong> để áp dụng!</span>`;
+  },
+
+  async saveCustomerPortalAccount() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const phone = document.getElementById('cp-phone').value.trim();
+    const newPin = document.getElementById('cp-new-pin').value.trim();
+    const fb = document.getElementById('cp-feedback');
+    if (!custId) return;
+    if (newPin && newPin.length < 4) {
+      fb.innerHTML = '<span style="color:var(--accent-rose);">❌ Mã PIN phải có ít nhất 4 ký tự!</span>';
+      return;
+    }
+    try {
+      fb.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang lưu thông tin đăng nhập...</span>';
+      const payload = { phone };
+      if (newPin) payload.portal_pin = newPin;
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật tài khoản Portal');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      if (newPin) document.getElementById('cp-new-pin').value = newPin; // giữ lại để tiện copy gửi khách
+      document.getElementById('cp-feedback').innerHTML = newPin
+        ? `<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu &amp; cấp PIN mới (<strong>${newPin}</strong>)! Bạn có thể bấm "📋 Sao Chép Thông Tin Gửi Khách" ngay.</span>`
+        : '<span style="color:var(--accent-green); font-weight:600;">✅ Đã cập nhật thông tin đăng nhập thành công!</span>';
+    } catch (err) {
+      fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  copyCustomerPortalCredentials() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const c = (this.state.customers || []).find(item => item.id === custId) || {};
+    const phone = document.getElementById('cp-phone').value.trim() || c.phone || '';
+    const pin = document.getElementById('cp-new-pin').value.trim();
+    const portalUrl = `${window.location.origin}/portal`;
+    const msg = [
+      `⚡ CỔNG ĐẶT IN TỰ ĐỘNG - IN TIA CHỚP`,
+      `🌐 Link truy cập: ${portalUrl}`,
+      `📱 Tài khoản (SĐT hoặc Mã KH): ${phone || c.code || ''}${c.code && phone ? ` (hoặc ${c.code})` : ''}`,
+      pin ? `🔑 Mã PIN đăng nhập: ${pin}` : `🔑 Mã PIN: (Dùng mã PIN đã cấp hoặc chọn tab Đăng ký / Kích hoạt)`
+    ].join('\n');
+    navigator.clipboard?.writeText(msg).then(() => {
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-green);">📋 Đã sao chép thông tin đăng nhập! Dán gửi trực tiếp cho khách qua Zalo/Messenger.</span>';
+    }).catch(() => {
+      prompt('Sao chép thông tin gửi khách:', msg);
+    });
+  },
+
+  async toggleCustomerPortalLock() {
+    const custId = document.getElementById('cp-cust-id').value;
+    const lockBtn = document.getElementById('cp-btn-toggle-lock');
+    const currentlyDisabled = lockBtn?.dataset.disabled === '1';
+    const nextDisabled = !currentlyDisabled;
+    if (nextDisabled && !confirm('Khóa tài khoản Portal của khách hàng này? Mọi phiên đăng nhập hiện tại sẽ bị đăng xuất ngay lập tức.')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portal_disabled: nextDisabled })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = nextDisabled
+        ? '<span style="color:var(--accent-amber); font-weight:600;">🔒 Đã khóa tài khoản Portal và đăng xuất toàn bộ thiết bị.</span>'
+        : '<span style="color:var(--accent-green); font-weight:600;">🔓 Đã mở khóa tài khoản Portal cho khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  async revokeCustomerPortalSessions() {
+    const custId = document.getElementById('cp-cust-id').value;
+    if (!confirm('Đăng xuất khách hàng này khỏi tất cả trình duyệt/thiết bị đang đăng nhập?')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revoke_sessions: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-green);">🚪 Đã đăng xuất toàn bộ phiên đăng nhập của khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  async clearCustomerPortalPin() {
+    const custId = document.getElementById('cp-cust-id').value;
+    if (!confirm('Gỡ mã PIN Portal của khách hàng này? Khách sẽ không thể đăng nhập bằng PIN cũ nữa cho đến khi được cấp PIN mới hoặc tự kích hoạt lại.')) return;
+    try {
+      const res = await fetch(`/api/customers/${custId}/portal-account`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clear_pin: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi thao tác');
+      await this.loadCustomers();
+      this.openCustomerPortalModal(custId);
+      document.getElementById('cp-feedback').innerHTML = '<span style="color:var(--accent-amber);">🗑️ Đã gỡ mã PIN và đăng xuất toàn bộ phiên của khách hàng.</span>';
+    } catch (err) {
+      document.getElementById('cp-feedback').innerHTML = `<span style="color:var(--accent-rose);">❌ ${err.message}</span>`;
+    }
+  },
+
+  openNewCustomerModal(prefill = {}) {
+    document.getElementById('modal-customer-title').textContent = '+ Thêm Khách Hàng Mới';
+    document.getElementById('btn-save-customer').textContent = 'Lưu Khách Hàng';
+    document.getElementById('cust-id').value = '';
+    document.getElementById('cust-code').value = '';
+    document.getElementById('cust-group').value = 'CORPORATE';
+    document.getElementById('cust-name').value = prefill.name || '';
+    document.getElementById('cust-phone').value = prefill.phone || '';
+    document.getElementById('cust-discount').value = '0';
+    document.getElementById('cust-address').value = '';
+    document.getElementById('cust-default-show-cod').value = '1';
+    const remEl = document.getElementById('cust-debt-reminder-days');
+    if (remEl) remEl.value = '0';
+    const plEl = document.getElementById('cust-price-list-id');
+    if (plEl) plEl.value = '';
+    const tierEl = document.getElementById('cust-tier-override');
+    if (tierEl) tierEl.value = '';
+    const pinEl = document.getElementById('cust-portal-pin');
+    if (pinEl) pinEl.value = '';
+    const pinHint = document.getElementById('cust-portal-pin-hint');
+    if (pinHint) pinHint.textContent = 'Khách dùng SĐT + PIN này để đăng nhập Web-to-Print (/portal)';
+    document.getElementById('cust-tax-company').value = '';
+    document.getElementById('cust-tax-code').value = '';
+    document.getElementById('cust-tax-email').value = '';
+    document.getElementById('modal-customer').classList.add('active');
+  },
+
+  openEditCustomerModal(customerId) {
+    const c = this.state.customers.find(item => item.id === customerId);
+    if (!c) {
+      alert('Không tìm thấy thông tin khách hàng!');
+      return;
+    }
+    document.getElementById('modal-customer-title').textContent = `✏️ Chỉnh Sửa Khách Hàng [${c.code || c.name}]`;
+    document.getElementById('btn-save-customer').textContent = '💾 Cập Nhật Khách Hàng';
+    document.getElementById('cust-id').value = c.id;
+    document.getElementById('cust-code').value = c.code || '';
+    document.getElementById('cust-group').value = c.customer_group || 'CORPORATE';
+    document.getElementById('cust-name').value = c.name || '';
+    document.getElementById('cust-phone').value = c.phone || '';
+    document.getElementById('cust-discount').value = c.default_discount || 0;
+    document.getElementById('cust-address').value = c.address || '';
+    document.getElementById('cust-default-show-cod').value = (c.default_show_cod === 0 || c.default_show_cod === '0') ? '0' : '1';
+    const remEl = document.getElementById('cust-debt-reminder-days');
+    if (remEl) remEl.value = String([0, 7, 15, 30].includes(Number(c.debt_reminder_days)) ? Number(c.debt_reminder_days) : 0);
+    const plEl = document.getElementById('cust-price-list-id');
+    if (plEl) plEl.value = c.price_list_id || '';
+    const tierEl = document.getElementById('cust-tier-override');
+    if (tierEl) tierEl.value = c.tier_override || '';
+    const pinEl = document.getElementById('cust-portal-pin');
+    if (pinEl) pinEl.value = '';
+    const pinHint = document.getElementById('cust-portal-pin-hint');
+    if (pinHint) {
+      pinHint.textContent = c.has_portal_pin
+        ? '✅ Đã có mã PIN Portal — để trống nếu không muốn đổi'
+        : 'Chưa có PIN Portal — nhập ≥4 ký tự để cấp quyền đăng nhập /portal';
+    }
+    document.getElementById('cust-tax-company').value = c.tax_company || '';
+    document.getElementById('cust-tax-code').value = c.tax_code || '';
+    document.getElementById('cust-tax-email').value = c.tax_email || '';
+    document.getElementById('modal-customer').classList.add('active');
+  },
+
+  async saveCustomer() {
+    const custId = document.getElementById('cust-id').value;
+    const isEdit = !!custId;
+    const name = document.getElementById('cust-name').value.trim();
+    if (!name) {
+      alert('Vui lòng nhập tên khách hàng!');
+      return;
+    }
+    const code = document.getElementById('cust-code').value.trim();
+    const group = document.getElementById('cust-group').value;
+    const phone = document.getElementById('cust-phone').value;
+    const discount = parseFloat(document.getElementById('cust-discount').value) || 0;
+    const address = document.getElementById('cust-address').value;
+    const taxCompany = document.getElementById('cust-tax-company').value;
+    const taxCode = document.getElementById('cust-tax-code').value;
+    const taxEmail = document.getElementById('cust-tax-email').value;
+    const defaultShowCod = parseInt(document.getElementById('cust-default-show-cod')?.value) ?? 1;
+    const debtReminderDays = parseInt(document.getElementById('cust-debt-reminder-days')?.value) || 0;
+    const priceListId = document.getElementById('cust-price-list-id')?.value || '';
+    const tierOverride = document.getElementById('cust-tier-override')?.value || '';
+    const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
+
+    if (portalPin && portalPin.length < 4) {
+      alert('Mã PIN Cổng Đặt In phải có ít nhất 4 ký tự!');
+      return;
+    }
+
+    try {
+      const url = isEdit ? `/api/customers/${custId}` : '/api/customers';
+      const method = isEdit ? 'PUT' : 'POST';
+      const payload = {
+        name, code, customer_group: group, phone, default_discount: discount,
+        default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
+        price_list_id: priceListId || null,
+        tier_override: tierOverride || null,
+        address, tax_company: taxCompany, tax_code: taxCode, tax_email: taxEmail
+      };
+      if (portalPin) payload.portal_pin = portalPin;
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Có lỗi xảy ra');
+      }
+      this.closeModals();
+      await this.loadCustomers();
+      alert(isEdit ? '✅ Đã cập nhật thông tin khách hàng thành công!' : '✅ Đã thêm khách hàng mới thành công!');
+    } catch (err) {
+      alert('Lỗi lưu khách hàng: ' + err.message);
+    }
+  },
+
+  openNewOrderForCustomer(customerId) {
+    this.openNewOrderModal();
+    const select = document.getElementById('form-order-customer');
+    if (select) {
+      select.value = customerId;
+      this.onCustomerSelected(customerId);
+    }
+  }
+});

@@ -7,8 +7,9 @@ const { initDatabase } = require('./db');
 const app = express();
 const PORT = process.env.PORT || 4000;
 
-// Middleware
-app.use(cors());
+// Middleware (hỗ trợ giới hạn CORS_ORIGINS qua biến môi trường khi chạy production)
+const allowedOrigins = String(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+app.use(allowedOrigins.length ? cors({ origin: allowedOrigins, credentials: true }) : cors());
 // Giữ raw body để xác thực chữ ký X-Hub-Signature-256 của Meta (tăng limit 15mb để hỗ trợ upload Excel/PDF/Ảnh đối soát)
 app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
@@ -27,12 +28,19 @@ const debtReminder = require('./debt_reminder');
 const aiAssistant = require('./ai_assistant');
 const tiers = require('./tiers');
 const portal = require('./portal');
+const autopilot = require('./autopilot');
 
 // Cổng Web-to-Print cho khách hàng (sử dụng cookie phiên riêng tc_portal_session)
 app.use('/api/portal', portal.router);
 app.get(['/portal', '/portal/'], (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'portal.html'));
 });
+
+// Webhook thanh toán VietQR (SePay / Casso) - xác thực bằng vietqr_webhook_secret
+app.use('/api/webhooks', autopilot.webhookRouter);
+
+// API Zero-Touch AI Print Autopilot (chỉ nội bộ đã đăng nhập)
+app.use('/api/autopilot', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR', 'ACCOUNTANT'), autopilot.apiRouter);
 
 // Chỉ webhook của Meta là công khai (có xác thực verify token + chữ ký). Mọi API CSKH khác bắt buộc đăng nhập.
 app.use('/api/cskh/webhook', cskhRoutes.webhook);
@@ -70,4 +78,7 @@ app.listen(PORT, () => {
   console.log(`🌐 Truy cập ứng dụng: http://localhost:${PORT}`);
   console.log(`====================================================`);
   debtReminder.startDebtReminderScheduler();
+  if (typeof backupRoutes.startDailyBackupScheduler === 'function') {
+    backupRoutes.startDailyBackupScheduler();
+  }
 });

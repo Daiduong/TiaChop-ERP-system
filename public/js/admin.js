@@ -55,7 +55,7 @@ window.Admin = {
     if (sub === 'presets') this.loadPresets();
     if (sub === 'papers') this.loadPapers();
     if (sub === 'telegram') this.loadTelegramConfig();
-    if (sub === 'ai') this.loadAIConfig();
+    if (sub === 'ai') { this.loadAIConfig(); this.loadAutopilotConfig(); }
     if (sub === 'channels') {
       this.loadCSKHChannel();
       this.loadZaloStatus();
@@ -1963,13 +1963,19 @@ window.Admin = {
       if (unsentEl) unsentEl.checked = !!cfg.telegram_unsent_enabled;
       const overDelEl = document.getElementById('tg-overdue-delivery-enabled');
       if (overDelEl) overDelEl.checked = !!cfg.telegram_overdue_delivery_enabled;
+      const dailyPayEl = document.getElementById('tg-daily-pay-inv-enabled');
+      if (dailyPayEl) dailyPayEl.checked = !!cfg.telegram_daily_payment_invoice_enabled;
+      const dailyPayHourEl = document.getElementById('tg-daily-pay-inv-hour');
+      if (dailyPayHourEl) dailyPayHourEl.value = cfg.telegram_daily_payment_invoice_hour || '17:30';
 
       const unsentBadge = document.getElementById('tg-unsent-count-badge');
       if (unsentBadge) unsentBadge.textContent = `${cfg.unsent_orders_count || 0} đơn`;
       const overDelBadge = document.getElementById('tg-overdue-delivery-badge');
       if (overDelBadge) overDelBadge.textContent = `${cfg.overdue_delivery_count || 0} đơn`;
+      const dailyPayBadge = document.getElementById('tg-daily-pay-inv-badge');
+      if (dailyPayBadge) dailyPayBadge.textContent = `${cfg.paid_today_count || 0} thu hôm nay • ${cfg.pending_vat_count || 0} cần xuất HĐ`;
 
-      const anyAuto = cfg.telegram_debt_enabled || cfg.telegram_unsent_enabled || cfg.telegram_overdue_delivery_enabled;
+      const anyAuto = cfg.telegram_debt_enabled || cfg.telegram_unsent_enabled || cfg.telegram_overdue_delivery_enabled || cfg.telegram_daily_payment_invoice_enabled;
       const badge = document.getElementById('admin-tg-status-badge');
       if (badge) {
         if (cfg.has_bot_token && cfg.telegram_chat_id && anyAuto) {
@@ -2038,9 +2044,28 @@ window.Admin = {
         telegram_debt_hour: document.getElementById('tg-debt-hour')?.value.trim() || '08:30',
         telegram_debt_enabled: !!document.getElementById('tg-debt-enabled')?.checked,
         telegram_unsent_enabled: !!document.getElementById('tg-unsent-enabled')?.checked,
-        telegram_overdue_delivery_enabled: !!document.getElementById('tg-overdue-delivery-enabled')?.checked
+        telegram_overdue_delivery_enabled: !!document.getElementById('tg-overdue-delivery-enabled')?.checked,
+        telegram_daily_payment_invoice_enabled: !!document.getElementById('tg-daily-pay-inv-enabled')?.checked,
+        telegram_daily_payment_invoice_hour: document.getElementById('tg-daily-pay-inv-hour')?.value.trim() || '17:30'
       });
       if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã lưu cấu hình thông báo Telegram thành công!</span>`;
+      await this.loadTelegramConfig();
+    } catch (err) {
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
+    }
+  },
+
+  async runDailyPaymentInvoiceNow() {
+    if (!confirm('Tổng hợp ngay danh sách đơn hàng ĐÃ NHẬN TIỀN HÔM NAY & cảnh báo đơn CHƯA XUẤT HÓA ĐƠN VAT để gửi qua Telegram?')) return;
+    const feedback = document.getElementById('tg-debt-feedback');
+    if (feedback) feedback.innerHTML = `<span style="color:var(--primary-light);">⏳ Đang tổng hợp đơn nhận tiền hôm nay &amp; đơn cần xuất hóa đơn VAT...</span>`;
+    try {
+      const data = await this.api('/daily-payment-invoice/run', 'POST', {});
+      if (data.sent) {
+        if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã gửi báo cáo Telegram: ${this.esc(data.summary)}</span>`;
+      } else {
+        if (feedback) feedback.innerHTML = `<span style="color:var(--text-muted);">ℹ️ ${this.esc(data.message || 'Chưa có dữ liệu cần gửi.')}</span>`;
+      }
       await this.loadTelegramConfig();
     } catch (err) {
       if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
@@ -2542,6 +2567,70 @@ window.Admin = {
     }).catch(() => {
       prompt('Sao chép link Cổng Đặt In:', url);
     });
+  },
+
+  async loadAutopilotConfig() {
+    try {
+      const res = await fetch('/api/autopilot/config');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tải cấu hình Autopilot');
+      const urlEl = document.getElementById('ap-webhook-url');
+      if (urlEl) urlEl.value = `${window.location.origin}/api/webhooks/vietqr`;
+      const secEl = document.getElementById('ap-webhook-secret');
+      if (secEl) secEl.value = data.vietqr_webhook_secret || '';
+      const acEl = document.getElementById('ap-auto-confirm');
+      if (acEl) acEl.checked = !!data.autopilot_auto_confirm_on_paid;
+      const arEl = document.getElementById('ap-auto-route');
+      if (arEl) arEl.checked = !!data.autopilot_auto_route_enabled;
+    } catch (err) {
+      const fb = document.getElementById('ap-config-feedback');
+      if (fb) fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  async saveAutopilotConfig() {
+    const fb = document.getElementById('ap-config-feedback');
+    try {
+      const res = await fetch('/api/autopilot/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          vietqr_webhook_secret: document.getElementById('ap-webhook-secret')?.value?.trim() || '',
+          autopilot_auto_confirm_on_paid: !!document.getElementById('ap-auto-confirm')?.checked,
+          autopilot_auto_route_enabled: !!document.getElementById('ap-auto-route')?.checked
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu cấu hình Autopilot');
+      if (fb) fb.innerHTML = '<span style="color:var(--accent-green); font-weight:600;">✅ Đã lưu cấu hình Zero-Touch AI Print Autopilot!</span>';
+    } catch (err) {
+      if (fb) fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  async simulateVietQrWebhook() {
+    const code = document.getElementById('ap-sim-order-code')?.value?.trim();
+    const amount = Number(document.getElementById('ap-sim-amount')?.value) || 0;
+    const fb = document.getElementById('ap-config-feedback');
+    if (!code) {
+      alert('Vui lòng nhập mã đơn hàng cần test (VD: WP_... hoặc DH_...)!');
+      return;
+    }
+    if (fb) fb.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang giả lập webhook thanh toán VietQR...</span>';
+    try {
+      const res = await fetch('/api/autopilot/vietqr/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_code: code, amount })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Giả lập thất bại');
+      if (fb) {
+        fb.innerHTML = `<span style="color:var(--accent-green); font-weight:600;">✅ Gạch nợ tự động thành công đơn ${this.esc(data.order_code)}! Trạng thái TT: ${this.esc(data.payment_status)} • Trạng thái đơn: ${this.esc(data.order_status)}</span>`;
+      }
+    } catch (err) {
+      if (fb) fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    }
   }
 };
 

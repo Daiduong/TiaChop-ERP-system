@@ -468,23 +468,66 @@ window.Portal = {
       return;
     }
     const label = document.getElementById('wp-upload-label');
-    label.textContent = `⏳ Đang tải lên "${file.name}" (${(file.size / 1024 / 1024).toFixed(2)} MB)...`;
+    const pfBox = document.getElementById('wp-preflight-box');
+    label.textContent = `⏳ Đang tải lên & chạy AI Preflight kiểm tra "${file.name}" (${(file.size / 1024 / 1024).toFixed(2)} MB)...`;
+    if (pfBox) pfBox.style.display = 'none';
+    this.state.lastPreflight = null;
+
+    const qInput = this.state.currentQuote?.input || {};
     try {
       const res = await fetch('/api/portal/upload', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(file.name)
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Target-Width': String(qInput.width || qInput.widthMm || ''),
+          'X-Target-Height': String(qInput.height || qInput.heightMm || ''),
+          'X-Expected-Sides': String(qInput.sides || '')
         },
         body: file
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tải file thất bại');
       document.getElementById('wp-file-url').value = window.location.origin + data.file_url;
-      label.innerHTML = `<span style="color:#22c55e;">✅ Đã tải file thành công: <strong>${this.esc(data.file_name)}</strong></span>`;
+      label.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã tải file thành công: <strong>${this.esc(data.file_name)}</strong></span>`;
+      if (data.preflight) {
+        this.state.lastPreflight = data.preflight;
+        this.renderPreflightReport(data.preflight);
+      }
     } catch (err) {
       label.innerHTML = `<span style="color:var(--rose);">❌ ${this.esc(err.message)}</span>`;
     }
+  },
+
+  renderPreflightReport(pf) {
+    const box = document.getElementById('wp-preflight-box');
+    if (!box || !pf) return;
+    const isPass = pf.status === 'PASS';
+    const isWarn = pf.status === 'WARN';
+    const bg = isPass ? '#f0fdf4' : (isWarn ? '#fffbeb' : '#fef2f2');
+    const bd = isPass ? '#86efac' : (isWarn ? '#fcd34d' : '#fca5a5');
+    const titleColor = isPass ? '#15803d' : (isWarn ? '#b45309' : '#b91c1c');
+    const badge = isPass ? '✅ ĐẠT CHUẨN IN' : (isWarn ? '⚠️ CẦN LƯU Ý NHẸ' : '❌ PHÁT HIỆN LỖI FILE');
+
+    const checksHtml = (pf.checks || []).map(c => {
+      const ico = c.status === 'pass' ? '✅' : (c.status === 'warn' ? '⚠️' : '❌');
+      const clr = c.status === 'pass' ? '#166534' : (c.status === 'warn' ? '#92400e' : '#991b1b');
+      return `<div style="margin-top:4px; color:${clr};">${ico} <strong>${this.esc(c.label)}:</strong> ${this.esc(c.detail)}</div>`;
+    }).join('');
+
+    box.style.background = bg;
+    box.style.border = `1px solid ${bd}`;
+    box.style.display = 'block';
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+        <strong style="color:${titleColor}; font-size:13px;">🤖 AI Preflight: ${badge}</strong>
+        <span style="font-size:11.5px; font-weight:700; color:${titleColor};">Điểm chất lượng: ${pf.score}/100</span>
+      </div>
+      <div style="font-size:11.5px; color:#475569; margin-bottom:4px;">
+        ${this.esc(pf.file_type)} • ${pf.file_size_mb} MB${pf.detected_width_mm ? ` • ${pf.detected_width_mm}×${pf.detected_height_mm}mm` : ''}${pf.dpi ? ` • ${pf.dpi} DPI` : ''}${pf.pages > 1 ? ` • ${pf.pages} trang` : ''}
+      </div>
+      ${checksHtml}
+    `;
   },
 
   async submitOrder() {
@@ -515,6 +558,7 @@ window.Portal = {
           productName: this.state.currentQuote.productName,
           include_vat: this.state.currentQuote.input.include_vat,
           file_url: fileUrl,
+          preflight_summary: this.state.lastPreflight?.summary || '',
           shipping_address: address,
           notes
         })
@@ -522,19 +566,94 @@ window.Portal = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Đặt in thất bại');
 
-      fb.innerHTML = `<div style="background:rgba(34,197,94,0.12); border:1px solid rgba(34,197,94,0.4); padding:10px; border-radius:8px; color:#86efac;">
+      fb.innerHTML = `<div style="background:#f0fdf4; border:1px solid #86efac; padding:10px; border-radius:8px; color:#166534;">
         ✅ <strong>Đặt in thành công!</strong> Mã đơn: <strong>${this.esc(data.code)}</strong><br>
         Tổng cộng: <strong>${this.vnd(data.total_selling)}</strong> • Dự kiến giao: <strong>${this.esc(data.delivery_deadline)}</strong>
       </div>`;
 
-      await this.loadMe(); // cập nhật doanh số tháng & hạng ngay lập tức!
-      setTimeout(() => this.switchSection('orders'), 1200);
+      await this.loadMe();
+      if (data.vietqr && data.vietqr.qr_url && data.total_selling > 0) {
+        this.openVietQrModal(data.order_id, data.code, data.vietqr);
+      } else {
+        setTimeout(() => this.switchSection('orders'), 1200);
+      }
     } catch (err) {
       fb.innerHTML = `<span style="color:var(--rose);">❌ ${this.esc(err.message)}</span>`;
     } finally {
       btn.disabled = false;
-      btn.textContent = '🚀 ĐẶT IN NGAY (Gửi Vào Xưởng)';
+      btn.textContent = '🚀 ĐẶT IN NGAY';
     }
+  },
+
+  vietQrPollTimer: null,
+
+  async openVietQrModal(orderId, orderCode = '', preloadedQr = null) {
+    const modal = document.getElementById('portal-vietqr-modal');
+    const body = document.getElementById('portal-vietqr-body');
+    const statusEl = document.getElementById('portal-vietqr-status');
+    if (!modal || !body) return;
+    if (this.vietQrPollTimer) clearInterval(this.vietQrPollTimer);
+
+    body.innerHTML = '<div style="padding:24px; color:var(--muted);">⏳ Đang tạo mã VietQR...</div>';
+    statusEl.innerHTML = '🔄 Hệ thống đang chờ xác nhận chuyển khoản tự động (kiểm tra mỗi 5 giây)...';
+    modal.classList.add('active');
+
+    let qr = preloadedQr;
+    let code = orderCode;
+    if (!qr) {
+      try {
+        const res = await fetch(`/api/portal/orders/${encodeURIComponent(orderId)}/vietqr`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Không tải được mã VietQR');
+        qr = data.vietqr;
+        code = data.order.code;
+      } catch (err) {
+        body.innerHTML = `<div style="color:var(--rose); padding:14px;">❌ ${this.esc(err.message)}</div>`;
+        return;
+      }
+    }
+
+    body.innerHTML = `
+      <div style="font-size:13px; color:#334155; margin-bottom:8px;">
+        Quét mã QR bằng ứng dụng ngân hàng để thanh toán đơn <strong style="color:#0284c7;">${this.esc(code)}</strong>
+      </div>
+      ${qr.qr_url
+        ? `<img src="${this.esc(qr.qr_url)}" alt="VietQR" style="width:240px; max-width:100%; border-radius:12px; border:1px solid #e2e8f0; margin:6px auto; display:block;">`
+        : '<div style="color:var(--rose);">Chưa cấu hình số tài khoản ngân hàng.</div>'}
+      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; text-align:left; font-size:12.5px; margin-top:8px; line-height:1.6;">
+        <div><strong>Ngân hàng:</strong> ${this.esc(qr.bank_name)}</div>
+        <div><strong>Số tài khoản:</strong> <code style="font-weight:700; color:#0f172a;">${this.esc(qr.account_no)}</code></div>
+        <div><strong>Chủ tài khoản:</strong> ${this.esc(qr.account_name)}</div>
+        <div><strong>Số tiền:</strong> <strong style="color:#0284c7; font-size:14px;">${this.vnd(qr.amount)}</strong></div>
+        <div><strong>Nội dung CK:</strong> <code style="font-weight:700; color:#dc2626;">${this.esc(qr.transfer_content)}</code></div>
+      </div>
+    `;
+
+    // Tự động kiểm tra trạng thái thanh toán mỗi 5 giây
+    this.vietQrPollTimer = setInterval(async () => {
+      try {
+        const r = await fetch(`/api/portal/orders/${encodeURIComponent(orderId)}/vietqr`);
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d.order && (d.order.payment_status === 'PAID' || d.order.payment_status === 'PARTIAL')) {
+          clearInterval(this.vietQrPollTimer);
+          this.vietQrPollTimer = null;
+          statusEl.innerHTML = `<div style="background:#f0fdf4; border:1px solid #86efac; padding:10px; border-radius:8px; color:#15803d; font-weight:700;">
+            🎉 Đã nhận thanh toán thành công! Đơn hàng đã được tự động xác nhận.
+          </div>`;
+          this.loadMyOrders(true);
+        }
+      } catch (_) {}
+    }, 5000);
+  },
+
+  closeVietQrModal() {
+    if (this.vietQrPollTimer) {
+      clearInterval(this.vietQrPollTimer);
+      this.vietQrPollTimer = null;
+    }
+    document.getElementById('portal-vietqr-modal')?.classList.remove('active');
+    if (this.state.activeSection === 'order') this.switchSection('orders');
   },
 
   // ==================== AUTH ====================
@@ -724,6 +843,7 @@ window.Portal = {
               <div style="font-size:11.5px; font-weight:600; color:${o.remaining_amount > 0 ? '#d97706' : '#16a34a'};">
                 ${o.remaining_amount > 0 ? `Còn thanh toán: ${this.vnd(o.remaining_amount)}` : '✓ Đã thanh toán đủ'}
               </div>
+              ${o.remaining_amount > 0 && o.status !== 'CANCELLED' ? `<button class="btn btn-primary btn-sm" style="margin-top:6px; padding:4px 10px; font-size:11.5px;" onclick="Portal.openVietQrModal('${o.id}', '${this.esc(o.code)}')">💳 Thanh Toán VietQR</button>` : ''}
             </div>
           </div>
           <div style="margin-top:10px; font-size:13px; color:var(--text);">

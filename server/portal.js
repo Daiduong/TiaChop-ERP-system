@@ -7,6 +7,7 @@ const router = express.Router();
 const { db } = require('./db');
 const { calculatePrice } = require('./pricing');
 const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
+const { analyzePrintFileBuffer, buildVietQrInfo, suggestSuppliersForItem, getAutopilotSettings } = require('./autopilot');
 
 const PORTAL_COOKIE = 'tc_portal_session';
 const SESSION_DAYS = 14;
@@ -465,11 +466,23 @@ router.post('/upload', requirePortalAuth, (req, res) => {
 
     out.on('finish', () => {
       if (aborted || res.headersSent) return;
+      let preflight = null;
+      try {
+        const buf = fs.readFileSync(fullPath);
+        preflight = analyzePrintFileBuffer(buf, rawName, {
+          targetWidthMm: Number(req.headers['x-target-width']) || 0,
+          targetHeightMm: Number(req.headers['x-target-height']) || 0,
+          expectedSides: Number(req.headers['x-expected-sides']) || 0
+        });
+      } catch (pfErr) {
+        console.warn('⚠️ [Preflight]:', pfErr.message);
+      }
       res.json({
         success: true,
         file_url: `/uploads/portal/${storedName}`,
         file_name: rawName,
-        size: totalBytes
+        size: totalBytes,
+        preflight
       });
     });
 
@@ -524,7 +537,8 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const userNote = String(b.notes || '').trim();
     const priorityTag = (tierEnabled && tier && tier.priority_level !== 'NORMAL') ? `[${tier.icon} ${tier.name} - ${tier.priority_label}] ` : '';
     const rushTag = isRush ? '[⚡ LẤY GẤP - In Nhanh KTS] ' : (calc.group === 'OFFSET' ? '[🏭 In Offset] ' : '[🖨️ In Nhanh KTS] ');
-    const fullNotes = `[Web-to-Print] ${rushTag}${priorityTag}${userNote}`.trim();
+    const preflightSummary = String(b.preflight_summary || '').trim();
+    const fullNotes = `[Web-to-Print] ${rushTag}${priorityTag}${preflightSummary ? preflightSummary + ' ' : ''}${userNote}`.trim();
 
     // Tính hạn giao dự kiến theo cài đặt của Admin (Lấy gấp / Tiêu chuẩn)
     const pdCfg = getPortalDeliveryConfig();
@@ -535,6 +549,16 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const specsClean = cleanSpecs(calc.specs);
     const itemName = String(b.productName || calc.productName || 'Ấn phẩm đặt in').trim();
     const sizeStr = (pricingInput.width && pricingInput.height) ? `${pricingInput.width}x${pricingInput.height}mm` : '';
+
+    // Nếu bật Smart Auto-Routing -> tự động gán xưởng tối ưu nhất cho hạng mục
+    let autoSupplierId = null;
+    try {
+      const apCfg = getAutopilotSettings();
+      if (apCfg.autopilot_auto_route_enabled === '1') {
+        const best = suggestSuppliersForItem({ item_name: itemName, specs: specsClean })[0];
+        if (best) autoSupplierId = best.supplier_id;
+      }
+    } catch (_) {}
 
     db.transaction(() => {
       db.prepare(`
@@ -554,14 +578,15 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       db.prepare(`
         INSERT INTO order_items (
           id, order_id, item_name, size, quantity, unit, specs, file_url, delivery_time,
-          unit_cost, total_cost, unit_price, total_price, profit, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+          supplier_id, unit_cost, total_cost, unit_price, total_price, profit, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
       `).run(
         itemId, orderId, itemName, sizeStr, qty, calc.baseUnit || 'cái', specsClean, fileUrl, deliveryTimeText,
-        unitCost, totalCost, unitSelling, afterDiscount, grossProfit
+        autoSupplierId, unitCost, totalCost, unitSelling, afterDiscount, grossProfit
       );
     })();
 
+    const vietqr = buildVietQrInfo({ id: orderId, code, total_selling: grandTotal, deposit_amount: 0, remaining_amount: grandTotal });
     res.json({
       success: true,
       order_id: orderId,
@@ -569,10 +594,29 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       total_selling: grandTotal,
       delivery_deadline: deadlineDate,
       delivery_time_text: deliveryTimeText,
+      vietqr,
       tier: tier ? { code: tier.code, name: tier.name, icon: tier.icon, priority_label: tier.priority_label } : null
     });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Lấy mã VietQR & kiểm tra trạng thái thanh toán realtime cho đơn của khách
+router.get('/orders/:id/vietqr', requirePortalAuth, (req, res) => {
+  try {
+    const order = db.prepare(`
+      SELECT id, code, status, total_selling, deposit_amount, remaining_amount, payment_status
+      FROM orders
+      WHERE id = ? AND customer_id = ?
+    `).get(req.params.id, req.portalCustomer.id);
+    if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    res.json({
+      order,
+      vietqr: buildVietQrInfo(order)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

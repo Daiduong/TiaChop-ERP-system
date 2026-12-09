@@ -41,6 +41,9 @@ function initDebtReminder() {
   ins.run('telegram_unsent_enabled', '0');
   ins.run('telegram_overdue_delivery_enabled', '0');
   ins.run('telegram_order_alert_last_date', '');
+  ins.run('telegram_daily_payment_invoice_enabled', '1');
+  ins.run('telegram_daily_payment_invoice_hour', '17:30');
+  ins.run('telegram_daily_payment_invoice_last_date', '');
 }
 
 initDebtReminder();
@@ -66,7 +69,8 @@ function getTelegramSettings() {
     SELECT key, value FROM settings
     WHERE key IN (
       'telegram_bot_token', 'telegram_chat_id', 'telegram_debt_enabled', 'telegram_debt_hour',
-      'telegram_unsent_enabled', 'telegram_overdue_delivery_enabled', 'telegram_order_alert_last_date'
+      'telegram_unsent_enabled', 'telegram_overdue_delivery_enabled', 'telegram_order_alert_last_date',
+      'telegram_daily_payment_invoice_enabled', 'telegram_daily_payment_invoice_hour', 'telegram_daily_payment_invoice_last_date'
     )
   `).all();
   const cfg = {
@@ -76,7 +80,10 @@ function getTelegramSettings() {
     telegram_debt_hour: '08:30',
     telegram_unsent_enabled: '0',
     telegram_overdue_delivery_enabled: '0',
-    telegram_order_alert_last_date: ''
+    telegram_order_alert_last_date: '',
+    telegram_daily_payment_invoice_enabled: '1',
+    telegram_daily_payment_invoice_hour: '17:30',
+    telegram_daily_payment_invoice_last_date: ''
   };
   rows.forEach(r => { cfg[r.key] = r.value ?? ''; });
   return cfg;
@@ -416,6 +423,184 @@ async function runOrderAlertCheck({ force = false, type = 'all' } = {}) {
   }
 }
 
+// 3. Tổng hợp đơn hàng đã nhận tiền trong ngày & cảnh báo xuất Hóa Đơn VAT
+function getDailyPaidAndInvoiceSummary(dateIso = null) {
+  const targetDate = (dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso))
+    ? dateIso
+    : new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+
+  // Danh sách các đơn hàng có giao dịch thu tiền (INCOME) trong ngày targetDate (giờ VN)
+  const paidToday = db.prepare(`
+    SELECT
+      o.id, o.code, o.status, o.total_selling, o.deposit_amount, o.remaining_amount,
+      o.payment_status, o.vat_rate, o.vat_amount, o.vat_invoice_no, o.vat_invoiced_at,
+      c.name AS customer_name, c.tax_code AS customer_tax_code,
+      SUM(t.amount) AS received_today,
+      COUNT(t.id) AS tx_count,
+      GROUP_CONCAT(DISTINCT COALESCE(t.payment_method, 'BANK_TRANSFER')) AS payment_methods
+    FROM transactions t
+    JOIN orders o ON o.id = t.order_id
+    LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE t.type = 'INCOME'
+      AND t.order_id IS NOT NULL
+      AND o.status != 'CANCELLED'
+      AND date(COALESCE(t.transaction_date, t.created_at), '+7 hours') = ?
+    GROUP BY o.id
+    ORDER BY MAX(COALESCE(t.transaction_date, t.created_at)) DESC
+  `).all(targetDate).map(r => {
+    const hasVat = (Number(r.vat_rate) || 0) > 0 || (Number(r.vat_amount) || 0) > 0;
+    const isInvoiced = !!(String(r.vat_invoice_no || '').trim() || r.vat_invoiced_at);
+    return {
+      ...r,
+      received_today: Math.round(Number(r.received_today) || 0),
+      total_selling: Math.round(Number(r.total_selling) || 0),
+      deposit_amount: Math.round(Number(r.deposit_amount) || 0),
+      remaining_amount: Math.round(Number(r.remaining_amount) || 0),
+      has_vat: hasVat,
+      is_invoiced: isInvoiced,
+      needs_invoice: hasVat && !isInvoiced
+    };
+  });
+
+  // Toàn bộ các đơn có VAT đã nhận tiền (từ hôm nay hoặc trước đó) nhưng CHƯA XUẤT HÓA ĐƠN
+  const pendingVatOrders = db.prepare(`
+    SELECT
+      o.id, o.code, o.created_at, o.updated_at, o.total_selling, o.deposit_amount, o.remaining_amount,
+      o.payment_status, o.vat_rate, o.vat_amount,
+      c.name AS customer_name, c.tax_code AS customer_tax_code
+    FROM orders o
+    LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE o.type = 'ORDER'
+      AND o.status != 'CANCELLED'
+      AND COALESCE(o.deposit_amount, 0) > 0
+      AND (COALESCE(o.vat_rate, 0) > 0 OR COALESCE(o.vat_amount, 0) > 0)
+      AND (o.vat_invoice_no IS NULL OR TRIM(o.vat_invoice_no) = '')
+      AND o.vat_invoiced_at IS NULL
+    ORDER BY o.updated_at DESC
+    LIMIT 30
+  `).all().map(r => ({
+    ...r,
+    total_selling: Math.round(Number(r.total_selling) || 0),
+    deposit_amount: Math.round(Number(r.deposit_amount) || 0),
+    vat_amount: Math.round(Number(r.vat_amount) || 0)
+  }));
+
+  const todayIds = new Set(paidToday.map(x => x.id));
+  const backlogPendingVat = pendingVatOrders.filter(x => !todayIds.has(x.id));
+  const totalReceivedToday = paidToday.reduce((s, r) => s + r.received_today, 0);
+  const todayNeedInvoiceCount = paidToday.filter(r => r.needs_invoice).length;
+
+  return {
+    date: targetDate,
+    paid_today: paidToday,
+    paid_today_count: paidToday.length,
+    total_received_today: totalReceivedToday,
+    today_need_invoice_count: todayNeedInvoiceCount,
+    pending_vat_orders: pendingVatOrders,
+    pending_vat_count: pendingVatOrders.length,
+    backlog_pending_vat: backlogPendingVat
+  };
+}
+
+async function runDailyPaymentInvoiceReport({ force = false, dateIso = null } = {}) {
+  const cfg = getTelegramSettings();
+  if (!force && cfg.telegram_daily_payment_invoice_enabled !== '1') {
+    return { skipped: true, reason: 'Chưa bật báo cáo thu tiền & xuất HĐ tự động' };
+  }
+  if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) {
+    if (force) throw new Error('Vui lòng cấu hình Telegram Bot Token và Chat ID trước khi gửi');
+    return { skipped: true, reason: 'Thiếu cấu hình Telegram' };
+  }
+
+  const todayVn = (dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso))
+    ? dateIso
+    : new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+
+  if (!force && cfg.telegram_daily_payment_invoice_last_date === todayVn) {
+    return { skipped: true, reason: 'Đã gửi báo cáo thu tiền & xuất HĐ hôm nay' };
+  }
+
+  const data = getDailyPaidAndInvoiceSummary(todayVn);
+  if (data.paid_today_count === 0 && data.pending_vat_count === 0) {
+    return {
+      sent: false,
+      paid_today_count: 0,
+      pending_vat_count: 0,
+      message: 'Hôm nay chưa có đơn nhận tiền và không có đơn tồn nào cần xuất hóa đơn VAT.'
+    };
+  }
+
+  const todayDisplay = todayVn.split('-').reverse().join('/');
+  const lines = [
+    `💰 <b>TỔNG HỢP THU TIỀN &amp; CẢNH BÁO XUẤT HÓA ĐƠN</b>`,
+    `📅 Ngày: <b>${todayDisplay}</b>`,
+    `💵 Tổng tiền nhận hôm nay: <b>${formatVnd(data.total_received_today)}</b> (${data.paid_today_count} đơn)`,
+    `🧾 Đơn đã thu tiền <b>CHƯA XUẤT HĐ VAT</b>: <b>${data.pending_vat_count} đơn</b>${data.today_need_invoice_count > 0 ? ` (trong đó <b>${data.today_need_invoice_count} đơn</b> thu hôm nay)` : ''}`,
+    `━━━━━━━━━━━━━━━━━━━━`
+  ];
+
+  if (data.paid_today.length > 0) {
+    lines.push(`\n✅ <b>1. ĐƠN HÀNG ĐÃ NHẬN TIỀN HÔM NAY (${data.paid_today.length} đơn):</b>`);
+    data.paid_today.slice(0, 20).forEach((o, idx) => {
+      const invBadge = o.needs_invoice
+        ? `🚨 <b>CHƯA XUẤT HĐ VAT (${o.vat_rate || 8}%)</b>`
+        : (o.is_invoiced ? `✅ Đã xuất HĐ: <code>${escHtml(o.vat_invoice_no || 'Đã xuất')}</code>` : '⚪ Không VAT');
+      const payBadge = o.payment_status === 'PAID' ? 'Đã TT đủ' : `Còn nợ ${formatVnd(o.remaining_amount)}`;
+      lines.push(
+        `<b>${idx + 1}. ${escHtml(o.code)}</b> — ${escHtml(o.customer_name || 'Khách lẻ')}${o.customer_tax_code ? ` (MST: <code>${escHtml(o.customer_tax_code)}</code>)` : ''}`,
+        `   💵 Thu hôm nay: <b>+${formatVnd(o.received_today)}</b> • Tổng đơn: ${formatVnd(o.total_selling)} (<i>${payBadge}</i>)`,
+        `   ${invBadge}`
+      );
+    });
+    if (data.paid_today.length > 20) {
+      lines.push(`<i>... và ${data.paid_today.length - 20} đơn nhận tiền khác.</i>`);
+    }
+  } else {
+    lines.push(`\nℹ️ Hôm nay chưa phát sinh giao dịch thu tiền đơn hàng mới.`);
+  }
+
+  if (data.backlog_pending_vat.length > 0) {
+    lines.push(`\n🚨 <b>2. CẢNH BÁO ĐƠN ĐÃ THU TIỀN TỪ TRƯỚC CHƯA XUẤT HĐ (${data.backlog_pending_vat.length} đơn):</b>`);
+    data.backlog_pending_vat.slice(0, 12).forEach((o, idx) => {
+      lines.push(
+        `<b>${idx + 1}. ${escHtml(o.code)}</b> — ${escHtml(o.customer_name || 'Khách lẻ')}${o.customer_tax_code ? ` (MST: <code>${escHtml(o.customer_tax_code)}</code>)` : ''}`,
+        `   💵 Đã thu: <b>${formatVnd(o.deposit_amount)}</b> / ${formatVnd(o.total_selling)} • VAT: ${formatVnd(o.vat_amount)}`
+      );
+    });
+    if (data.backlog_pending_vat.length > 12) {
+      lines.push(`<i>... và ${data.backlog_pending_vat.length - 12} đơn tồn chưa xuất HĐ khác.</i>`);
+    }
+  }
+
+  const messageText = lines.filter(Boolean).join('\n');
+  const summary = `Thu ${formatVnd(data.total_received_today)} (${data.paid_today_count} đơn) • ${data.pending_vat_count} đơn cần xuất HĐ VAT`;
+
+  const insertLog = db.prepare(`
+    INSERT INTO order_alert_logs (id, alert_type, unsent_count, overdue_count, summary, status, error_message)
+    VALUES (?, 'DAILY_PAYMENT_INVOICE', ?, ?, ?, ?, ?)
+  `);
+
+  try {
+    await sendTelegramMessage(cfg.telegram_bot_token, cfg.telegram_chat_id, messageText);
+    insertLog.run(`dpi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, data.paid_today_count, data.pending_vat_count, summary, 'SENT', '');
+    if (!force) {
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run('telegram_daily_payment_invoice_last_date', todayVn);
+    }
+    console.log(`📨 [Daily Payment & VAT Alert] Đã gửi Telegram: ${summary}`);
+    return {
+      sent: true,
+      paid_today_count: data.paid_today_count,
+      total_received_today: data.total_received_today,
+      pending_vat_count: data.pending_vat_count,
+      summary
+    };
+  } catch (err) {
+    insertLog.run(`dpi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, data.paid_today_count, data.pending_vat_count, summary, 'FAILED', err.message);
+    throw err;
+  }
+}
+
 // ==========================================
 // BACKGROUND SCHEDULER (Kiểm tra mỗi 5 phút)
 // ==========================================
@@ -431,13 +616,21 @@ function startDebtReminderScheduler() {
 
       const targetHM = /^\d{2}:\d{2}$/.test(cfg.telegram_debt_hour) ? cfg.telegram_debt_hour : '08:30';
       const nowHM = getVnTimeHM();
-      if (nowHM < targetHM) return;
-
-      if (cfg.telegram_debt_enabled === '1') {
-        await runDebtReminderCheck({ force: false });
+      if (nowHM >= targetHM) {
+        if (cfg.telegram_debt_enabled === '1') {
+          await runDebtReminderCheck({ force: false });
+        }
+        if (cfg.telegram_unsent_enabled === '1' || cfg.telegram_overdue_delivery_enabled === '1') {
+          await runOrderAlertCheck({ force: false });
+        }
       }
-      if (cfg.telegram_unsent_enabled === '1' || cfg.telegram_overdue_delivery_enabled === '1') {
-        await runOrderAlertCheck({ force: false });
+
+      // Tổng hợp đơn đã nhận tiền trong ngày & cảnh báo xuất Hóa Đơn VAT (mặc định 17:30 cuối ngày)
+      const targetInvoiceHM = /^\d{2}:\d{2}$/.test(cfg.telegram_daily_payment_invoice_hour)
+        ? cfg.telegram_daily_payment_invoice_hour
+        : '17:30';
+      if (nowHM >= targetInvoiceHM && cfg.telegram_daily_payment_invoice_enabled === '1') {
+        await runDailyPaymentInvoiceReport({ force: false });
       }
     } catch (err) {
       console.warn('[Telegram Alert Scheduler Error]:', err.message);
@@ -458,17 +651,23 @@ const maskToken = t => (t ? `••••••${String(t).slice(-6)}` : '');
 router.get('/telegram-config', requireRole('ADMIN'), (req, res) => {
   try {
     const cfg = getTelegramSettings();
+    const dailyInv = getDailyPaidAndInvoiceSummary();
     res.json({
       telegram_debt_enabled: cfg.telegram_debt_enabled === '1',
       telegram_unsent_enabled: cfg.telegram_unsent_enabled === '1',
       telegram_overdue_delivery_enabled: cfg.telegram_overdue_delivery_enabled === '1',
       telegram_debt_hour: cfg.telegram_debt_hour || '08:30',
+      telegram_daily_payment_invoice_enabled: cfg.telegram_daily_payment_invoice_enabled === '1',
+      telegram_daily_payment_invoice_hour: cfg.telegram_daily_payment_invoice_hour || '17:30',
       telegram_chat_id: cfg.telegram_chat_id || '',
       has_bot_token: !!cfg.telegram_bot_token,
       bot_token_masked: maskToken(cfg.telegram_bot_token),
       overdue_count: getOverdueCustomers().length,
       unsent_orders_count: getUnsentToFactoryOrders().length,
-      overdue_delivery_count: getOverdueDeliveryOrders().length
+      overdue_delivery_count: getOverdueDeliveryOrders().length,
+      paid_today_count: dailyInv.paid_today_count,
+      total_received_today: dailyInv.total_received_today,
+      pending_vat_count: dailyInv.pending_vat_count
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -480,7 +679,8 @@ router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
   try {
     const {
       telegram_bot_token, telegram_chat_id, telegram_debt_enabled, telegram_debt_hour,
-      telegram_unsent_enabled, telegram_overdue_delivery_enabled
+      telegram_unsent_enabled, telegram_overdue_delivery_enabled,
+      telegram_daily_payment_invoice_enabled, telegram_daily_payment_invoice_hour
     } = req.body || {};
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     const toFlag = v => (v === true || v === 1 || v === '1') ? '1' : '0';
@@ -504,11 +704,36 @@ router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
       if (telegram_debt_hour !== undefined && /^\d{2}:\d{2}$/.test(String(telegram_debt_hour).trim())) {
         up.run('telegram_debt_hour', String(telegram_debt_hour).trim());
       }
+      if (telegram_daily_payment_invoice_enabled !== undefined) {
+        up.run('telegram_daily_payment_invoice_enabled', toFlag(telegram_daily_payment_invoice_enabled));
+      }
+      if (telegram_daily_payment_invoice_hour !== undefined && /^\d{2}:\d{2}$/.test(String(telegram_daily_payment_invoice_hour).trim())) {
+        up.run('telegram_daily_payment_invoice_hour', String(telegram_daily_payment_invoice_hour).trim());
+      }
     })();
 
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Xem tổng hợp đơn đã nhận tiền trong ngày & cảnh báo xuất HĐ VAT
+router.get('/daily-payment-invoice/summary', requireRole('ADMIN'), (req, res) => {
+  try {
+    res.json(getDailyPaidAndInvoiceSummary(req.query?.date || null));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Chạy gửi ngay báo cáo tổng hợp đơn nhận tiền trong ngày & cảnh báo xuất HĐ qua Telegram
+router.post('/daily-payment-invoice/run', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const result = await runDailyPaymentInvoiceReport({ force: true, dateIso: req.body?.date || null });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -580,7 +805,9 @@ module.exports = {
   router,
   ALLOWED_REMINDER_DAYS,
   getOverdueCustomers,
+  getDailyPaidAndInvoiceSummary,
   runDebtReminderCheck,
+  runDailyPaymentInvoiceReport,
   startDebtReminderScheduler,
   parseDbDateMs
 };

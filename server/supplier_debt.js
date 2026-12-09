@@ -49,6 +49,13 @@ function initSupplierDebtColumns() {
       order_item_id TEXT NOT NULL,
       PRIMARY KEY (statement_id, order_item_id)
     );
+    CREATE TABLE IF NOT EXISTS supplier_reconcile_drafts (
+      supplier_id TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id)
+    );
   `);
 }
 initSupplierDebtColumns();
@@ -1438,6 +1445,50 @@ router.post('/:supplierId/auto-reconcile', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/:supplierId/auto-reconcile/draft', (req, res) => {
+  try {
+    const row = db.prepare('SELECT payload_json, updated_by, updated_at FROM supplier_reconcile_drafts WHERE supplier_id = ?').get(req.params.supplierId);
+    if (!row) return res.json({ draft: null });
+    let payload = null;
+    try { payload = JSON.parse(row.payload_json); } catch (_) { payload = null; }
+    res.json({ draft: payload, updated_by: row.updated_by || '', updated_at: row.updated_at || '' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/:supplierId/auto-reconcile/draft', (req, res) => {
+  try {
+    const sup = db.prepare('SELECT id FROM suppliers WHERE id = ?').get(req.params.supplierId);
+    if (!sup) return res.status(404).json({ error: 'Không tìm thấy xưởng gia công' });
+    const payload = req.body?.draft;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ error: 'Dữ liệu bản nháp không hợp lệ' });
+    }
+    const actor = req.user?.full_name || req.user?.username || 'Admin';
+    db.prepare(`
+      INSERT INTO supplier_reconcile_drafts (supplier_id, payload_json, updated_by, updated_at)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(supplier_id) DO UPDATE SET
+        payload_json = excluded.payload_json,
+        updated_by = excluded.updated_by,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(sup.id, JSON.stringify(payload), actor);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/:supplierId/auto-reconcile/draft', (req, res) => {
+  try {
+    db.prepare('DELETE FROM supplier_reconcile_drafts WHERE supplier_id = ?').run(req.params.supplierId);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
