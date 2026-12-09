@@ -653,6 +653,44 @@ window.SupplierDebt = {
   inspectRowUid: null,
   mergeSelectedUids: new Set(),
 
+  getAutoDraftKey(supId) {
+    return `sd_auto_draft_${supId || document.getElementById('sd-auto-sup-id')?.value || ''}`;
+  },
+
+  saveAutoReconcileDraft(supId = null) {
+    const id = supId || document.getElementById('sd-auto-sup-id')?.value;
+    if (!id || !this.autoReconcileResult || !this.autoRowsState.length) return;
+    try {
+      const payload = {
+        savedAt: new Date().toISOString(),
+        autoNextUid: this.autoNextUid,
+        autoRowsState: this.autoRowsState,
+        autoReconcileResult: {
+          source: this.autoReconcileResult.source,
+          supplier: this.autoReconcileResult.supplier,
+          summary: this.autoReconcileResult.summary,
+          erp_candidates: this.autoReconcileResult.erp_candidates || []
+        }
+      };
+      localStorage.setItem(this.getAutoDraftKey(id), JSON.stringify(payload));
+    } catch (_) {}
+  },
+
+  clearAutoReconcileDraft(supId = null, resetUi = false) {
+    const id = supId || document.getElementById('sd-auto-sup-id')?.value;
+    if (id) {
+      try { localStorage.removeItem(this.getAutoDraftKey(id)); } catch (_) {}
+    }
+    if (resetUi) {
+      this.autoReconcileResult = null;
+      this.autoRowsState = [];
+      this.autoNextUid = 0;
+      document.getElementById('sd-auto-results-wrap').style.display = 'none';
+      document.getElementById('sd-auto-footer').style.display = 'none';
+      document.getElementById('sd-auto-status').innerHTML = 'Hệ thống tự so khớp theo Mã đơn, Tên bài, Ngày, SL &amp; Số tiền (dùng Gemini AI khi đọc Ảnh/PDF/Zalo).';
+    }
+  },
+
   openAutoReconcileModal(supplierId = null, supplierName = null) {
     const supId = supplierId || this.activeSupplierId;
     if (!supId) { alert('Vui lòng chọn 1 xưởng gia công trước!'); return; }
@@ -662,11 +700,36 @@ window.SupplierDebt = {
     document.getElementById('sd-auto-sup-id').value = supId;
     document.getElementById('modal-sd-auto-title').textContent = `🤖 Tự Động Đối Soát Xưởng: ${name}`;
     document.getElementById('sd-auto-raw-text').value = '';
-    document.getElementById('sd-auto-status').innerHTML = 'Hệ thống tự so khớp theo Mã đơn, Tên bài, Ngày, SL &amp; Số tiền (dùng Gemini AI khi đọc Ảnh/PDF/Zalo).';
-    document.getElementById('sd-auto-results-wrap').style.display = 'none';
-    document.getElementById('sd-auto-footer').style.display = 'none';
     this.clearAutoReconcileFile();
-    this.autoReconcileResult = null;
+
+    // Khôi phục phiên đối soát đang làm dở (nếu có)
+    let restored = false;
+    try {
+      const raw = localStorage.getItem(this.getAutoDraftKey(supId));
+      if (raw) {
+        const draft = JSON.parse(raw);
+        if (draft && draft.autoReconcileResult && Array.isArray(draft.autoRowsState) && draft.autoRowsState.length) {
+          this.autoReconcileResult = draft.autoReconcileResult;
+          this.autoRowsState = draft.autoRowsState;
+          this.autoNextUid = draft.autoNextUid || draft.autoRowsState.length;
+          const timeStr = draft.savedAt ? new Date(draft.savedAt).toLocaleString('vi-VN') : '';
+          document.getElementById('sd-auto-status').innerHTML = `
+            <span style="color:#38bdf8; font-weight:600;">💾 Đã khôi phục phiên đối soát gần nhất (${this.autoRowsState.length} dòng${timeStr ? ' • lưu lúc ' + timeStr : ''}).</span>
+            <button type="button" class="btn btn-secondary btn-sm" style="margin-left:8px; padding:2px 8px; font-size:11px; color:var(--accent-rose);" onclick="SupplierDebt.clearAutoReconcileDraft(null, true)">🗑️ Xóa phiên cũ</button>
+          `;
+          this.renderAutoReconcileResults();
+          restored = true;
+        }
+      }
+    } catch (_) {}
+
+    if (!restored) {
+      document.getElementById('sd-auto-status').innerHTML = 'Hệ thống tự so khớp theo Mã đơn, Tên bài, Ngày, SL &amp; Số tiền (dùng Gemini AI khi đọc Ảnh/PDF/Zalo).';
+      document.getElementById('sd-auto-results-wrap').style.display = 'none';
+      document.getElementById('sd-auto-footer').style.display = 'none';
+      this.autoReconcileResult = null;
+      this.autoRowsState = [];
+    }
     document.getElementById('modal-sd-auto-reconcile').classList.add('active');
   },
 
@@ -774,12 +837,18 @@ window.SupplierDebt = {
 
   toggleAutoRowCheck(uid, checked) {
     const row = this.autoRowsState.find(r => r.uid === uid);
-    if (row) row.checked = checked;
+    if (row) {
+      row.checked = checked;
+      this.saveAutoReconcileDraft();
+    }
   },
 
   updateAutoRowPrice(uid, val) {
     const row = this.autoRowsState.find(r => r.uid === uid);
-    if (row) row.finalPrice = Math.max(0, Math.round(Number(val) || 0));
+    if (row) {
+      row.finalPrice = Math.max(0, Math.round(Number(val) || 0));
+      this.saveAutoReconcileDraft();
+    }
   },
 
   getRowOriginBadges(row) {
@@ -945,6 +1014,7 @@ window.SupplierDebt = {
     body.innerHTML = sections.join('') || '<div style="text-align:center; padding:18px; color:var(--text-muted);">Không có dữ liệu khớp.</div>';
     wrap.style.display = '';
     footer.style.display = '';
+    this.saveAutoReconcileDraft();
   },
 
   openRowInspectModal(uid) {
@@ -1363,23 +1433,31 @@ window.SupplierDebt = {
 
   async applyAutoReconcile(createStatementAfter = false) {
     const supId = document.getElementById('sd-auto-sup-id')?.value;
+    const erpMap = this.getAutoErpMap();
     const toSave = [];
     const seen = new Set();
 
     this.autoRowsState.forEach(r => {
       if (!r.checked || !r.erpId || seen.has(r.erpId)) return;
       seen.add(r.erpId);
+      const erp = erpMap.get(r.erpId);
+      const finalCost = Math.max(0, Math.round(Number(r.finalPrice) || 0));
+      const isMatched = !!r.confirmed || (erp && Math.abs(finalCost - erp.total_cost) <= 1000);
       toSave.push({
         item_id: r.erpId,
-        actual_supplier_cost: Math.max(0, Math.round(Number(r.finalPrice) || 0)),
-        reconcile_note: r.note || 'Tự động đối soát'
+        actual_supplier_cost: finalCost,
+        reconcile_status: isMatched ? 'MATCHED' : 'DISCREPANCY',
+        reconcile_note: r.note || (isMatched ? 'Đã kiểm tra & xác nhận khớp' : 'Tự động đối soát (lệch giá)')
       });
     });
 
     if (!toSave.length) {
-      alert('Chưa có dòng nào được chọn để lưu đối soát!');
+      alert('Chưa có dòng nào được ghép & tích duyệt để lưu đối soát!');
       return;
     }
+
+    const footerBtns = document.querySelectorAll('#sd-auto-footer button');
+    footerBtns.forEach(b => { b.disabled = true; });
 
     try {
       const res = await fetch('/api/supplier-debt/reconcile', {
@@ -1390,17 +1468,28 @@ window.SupplierDebt = {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi lưu kết quả đối soát');
 
+      // Nếu tạo bảng kê luôn -> xóa bản nháp; nếu chỉ Lưu Kết Quả -> giữ bản nháp để tiếp tục đối soát các dòng đỏ còn lại
+      if (createStatementAfter) {
+        this.clearAutoReconcileDraft(supId, false);
+      } else {
+        this.saveAutoReconcileDraft(supId);
+      }
+
       document.getElementById('modal-sd-auto-reconcile').classList.remove('active');
+      if (supId) this.activeSupplierId = supId;
       await this.loadSummary();
+      if (supId) await this.openDetail(supId, true);
 
       if (createStatementAfter) {
         const itemIds = toSave.map(x => x.item_id);
         this.openStatementModal(null, supId, itemIds);
       } else {
-        alert(`✅ Đã lưu đối soát thành công ${toSave.length} lệnh in!`);
+        alert(`✅ Đã lưu đối soát thành công ${toSave.length} lệnh in! (Phiên đối soát tự động cũng đã được lưu nháp để bạn mở lại làm tiếp bất cứ lúc nào.)`);
       }
     } catch (err) {
       alert('❌ ' + err.message);
+    } finally {
+      footerBtns.forEach(b => { b.disabled = false; });
     }
   }
 };

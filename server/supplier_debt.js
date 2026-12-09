@@ -1321,7 +1321,10 @@ function matchWorkshopRowsWithErp(workshopRows, erpItems) {
       unmatched_workshop.push({ workshop: wr, status: 'UNMATCHED_WORKSHOP' });
       return;
     }
-    const diff = wr.amount - hit.erp.total_cost;
+    const effectiveErpCost = (hit.erp.reconcile_status === 'MATCHED' && hit.erp.actual_supplier_cost !== null && hit.erp.actual_supplier_cost !== undefined)
+      ? hit.erp.actual_supplier_cost
+      : hit.erp.total_cost;
+    const diff = wr.amount - effectiveErpCost;
     const entry = {
       workshop: wr,
       erp: hit.erp,
@@ -1407,7 +1410,10 @@ router.post('/:supplierId/auto-reconcile', async (req, res) => {
     if (to) { where.push("date(o.created_at, '+7 hours') <= ?"); params.push(to); }
 
     const erpItems = db.prepare(`
-      SELECT oi.id, oi.order_id, oi.item_name, oi.size, oi.specs, oi.quantity, oi.unit, oi.total_cost, oi.actual_supplier_cost,
+      SELECT oi.id, oi.order_id, oi.item_name, oi.size, oi.specs, oi.quantity, oi.unit,
+             oi.total_cost, oi.actual_supplier_cost,
+             COALESCE(oi.reconcile_status, 'UNRECONCILED') AS reconcile_status,
+             COALESCE(oi.reconcile_note, '') AS reconcile_note,
              o.code AS order_code, o.created_at AS order_date, c.name AS customer_name
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
@@ -1417,7 +1423,9 @@ router.post('/:supplierId/auto-reconcile', async (req, res) => {
       LIMIT 500
     `).all(...params).map(it => ({
       ...it,
-      total_cost: Math.round(Number(it.total_cost) || 0)
+      total_cost: Math.round(Number(it.total_cost) || 0),
+      actual_supplier_cost: (it.actual_supplier_cost !== null && it.actual_supplier_cost !== undefined)
+        ? Math.round(Number(it.actual_supplier_cost)) : null
     }));
 
     const matched = matchWorkshopRowsWithErp(workshopRows, erpItems);
