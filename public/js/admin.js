@@ -161,6 +161,8 @@ window.Admin = {
     const form = document.getElementById('admin-settings-form');
     if (!form) return;
     Object.entries(this.settings).forEach(([k, v]) => { if (form.elements[k]) form.elements[k].value = v; });
+    const gdriveChk = document.getElementById('admin-gdrive-enabled-chk');
+    if (gdriveChk) gdriveChk.checked = this.settings.gdrive_enabled === '1';
     this.updateSignaturePreviewUI(this.settings.sign_company_image || '');
     this.renderTemplatePreview();
   },
@@ -2570,7 +2572,7 @@ window.Admin = {
   },
 
   fillFanpageFooterFromCompany() {
-    const form = document.getElementById('form-admin-settings');
+    const form = document.getElementById('admin-settings-form');
     if (!form) return;
     const get = n => (form.querySelector(`[name="${n}"]`)?.value || '').trim();
     const name = get('company_name') || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
@@ -2588,6 +2590,19 @@ window.Admin = {
     ].filter(Boolean);
     const ta = document.getElementById('admin-fp-contact-footer');
     if (ta) ta.value = lines.join('\n');
+  },
+
+  async testGoogleDrive() {
+    const out = document.getElementById('admin-gdrive-test-result');
+    if (out) out.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang kiểm tra kết nối Google Drive (nhớ bấm Lưu cài đặt trước nếu vừa đổi JSON)...</span>';
+    try {
+      const res = await fetch('/api/admin/gdrive/test', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Kết nối Google Drive thất bại');
+      if (out) out.innerHTML = `<span style="color:#4ade80; font-weight:600;">✅ ${this.esc(data.detail || 'Kết nối thành công!')}</span>`;
+    } catch (err) {
+      if (out) out.innerHTML = `<span style="color:#fb7185; font-weight:600;">❌ ${this.esc(err.message)}</span>`;
+    }
   },
 
   async loadAutopilotConfig() {

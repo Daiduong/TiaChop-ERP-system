@@ -488,8 +488,9 @@ window.Portal = {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tải file thất bại');
-      document.getElementById('wp-file-url').value = window.location.origin + data.file_url;
-      label.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã tải file thành công: <strong>${this.esc(data.file_name)}</strong></span>`;
+      const finalUrl = /^https?:\/\//i.test(data.file_url) ? data.file_url : (window.location.origin + data.file_url);
+      document.getElementById('wp-file-url').value = finalUrl;
+      label.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã tải file thành công${data.storage === 'GOOGLE_DRIVE' ? ' (lưu trên Google Drive)' : ''}: <strong>${this.esc(data.file_name)}</strong></span>`;
       if (data.preflight) {
         this.state.lastPreflight = data.preflight;
         this.renderPreflightReport(data.preflight);

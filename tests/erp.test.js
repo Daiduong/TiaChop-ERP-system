@@ -381,3 +381,19 @@ test('AI Harness #4 Self-Learning Memory: thêm, nạp vào prompt, bật/tắt 
     aiHarness.deleteMemoryRule(created.id);
   }
 });
+
+// ==========================================
+// 8. KIỂM THỬ GOOGLE DRIVE STORAGE HELPER
+// ==========================================
+const gdrive = require('../server/gdrive');
+
+test('Google Drive Helper: tách File ID & tạo link xem/nhúng/tải trực tiếp chuẩn xác', () => {
+  const id1 = gdrive.extractDriveFileId('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing');
+  assert.equal(id1, '1AbCdEfGhIjKlMnOpQrStUvWxYz');
+  const id2 = gdrive.extractDriveFileId('https://drive.google.com/open?id=9ZyXwVuTsRqPoNmLkJiHgFeDcBa');
+  assert.equal(id2, '9ZyXwVuTsRqPoNmLkJiHgFeDcBa');
+  const links = gdrive.buildDriveLinks(id1);
+  assert.equal(links.view_url, 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view');
+  assert.equal(links.direct_url, 'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz');
+  assert.ok(links.thumbnail_url.includes(id1));
+});

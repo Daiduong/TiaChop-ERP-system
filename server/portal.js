@@ -8,6 +8,7 @@ const { db } = require('./db');
 const { calculatePrice } = require('./pricing');
 const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
 const { analyzePrintFileBuffer, buildVietQrInfo, suggestSuppliersForItem, getAutopilotSettings } = require('./autopilot');
+const gdrive = require('./gdrive');
 
 const PORTAL_COOKIE = 'tc_portal_session';
 const SESSION_DAYS = 14;
@@ -464,11 +465,12 @@ router.post('/upload', requirePortalAuth, (req, res) => {
 
     req.pipe(out);
 
-    out.on('finish', () => {
+    out.on('finish', async () => {
       if (aborted || res.headersSent) return;
       let preflight = null;
+      let buf = null;
       try {
-        const buf = fs.readFileSync(fullPath);
+        buf = fs.readFileSync(fullPath);
         preflight = analyzePrintFileBuffer(buf, rawName, {
           targetWidthMm: Number(req.headers['x-target-width']) || 0,
           targetHeightMm: Number(req.headers['x-target-height']) || 0,
@@ -477,11 +479,33 @@ router.post('/upload', requirePortalAuth, (req, res) => {
       } catch (pfErr) {
         console.warn('⚠️ [Preflight]:', pfErr.message);
       }
+
+      let fileUrl = `/uploads/portal/${storedName}`;
+      let storage = 'LOCAL';
+      // Nếu Admin đã bật Google Drive -> tự động đẩy file thiết kế lên Drive & xóa bản tạm trên server
+      if (buf && gdrive.getGDriveConfig().is_configured) {
+        try {
+          const drv = await gdrive.uploadBufferToGoogleDrive({
+            buffer: buf,
+            fileName: `[Portal] ${rawName}`,
+            mimeType: 'application/octet-stream'
+          });
+          if (drv && drv.view_url) {
+            fileUrl = drv.view_url;
+            storage = 'GOOGLE_DRIVE';
+            fs.unlink(fullPath, () => {});
+          }
+        } catch (drvErr) {
+          console.warn('⚠️ [Portal GDrive fallback to local]:', drvErr.message);
+        }
+      }
+
       res.json({
         success: true,
-        file_url: `/uploads/portal/${storedName}`,
+        file_url: fileUrl,
         file_name: rawName,
         size: totalBytes,
+        storage,
         preflight
       });
     });

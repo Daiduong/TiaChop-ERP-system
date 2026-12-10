@@ -56,7 +56,11 @@ const DEFAULT_SETTINGS = {
   sign_company_name: 'Dương Trần',
   sign_company_image: '',
   primary_color: '#0284c7',
-  fanpage_ai_contact_footer: '────────────────────\n⚡ CÔNG TY TNHH TM DV IN TIA CHỚP\n📞 Hotline / Zalo báo giá nhanh: 0917 667 937\n🌐 Website: https://tiachop.com\n📍 Địa chỉ: TP. Hồ Chí Minh'
+  fanpage_ai_contact_footer: '────────────────────\n⚡ CÔNG TY TNHH TM DV IN TIA CHỚP\n📞 Hotline / Zalo báo giá nhanh: 0917 667 937\n🌐 Website: https://tiachop.com\n📍 Địa chỉ: TP. Hồ Chí Minh',
+  gdrive_enabled: '0',
+  gdrive_folder_id: '',
+  gdrive_service_account_json: '',
+  gdrive_apps_script_url: ''
 };
 
 // Seed mặc định
@@ -577,6 +581,17 @@ router.post('/price-checks/:id/accept', (req, res) => {
 router.delete('/price-checks/:id', (req, res) => {
   db.prepare('DELETE FROM price_checks WHERE id = ?').run(req.params.id);
   res.json({ success: true });
+});
+
+// Kiểm tra kết nối Google Drive (Admin)
+router.post('/gdrive/test', async (req, res) => {
+  try {
+    const gdrive = require('./gdrive');
+    const result = await gdrive.testGoogleDriveConnection();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 module.exports = router;

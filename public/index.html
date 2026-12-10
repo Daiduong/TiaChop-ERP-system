@@ -2430,6 +2430,31 @@
                     <textarea class="form-control" rows="4" name="fanpage_ai_contact_footer" id="admin-fp-contact-footer" style="font-size:12.5px; line-height:1.45;" placeholder="Nhập tên công ty, Hotline/Zalo, Website, Địa chỉ..."></textarea>
                   </div>
 
+                  <h4 class="admin-h4" style="margin-top:16px;">☁️ Lưu Trữ Google Drive (Upload Ảnh / Video / File In)</h4>
+                  <div style="background:rgba(34,197,94,0.06); border:1px dashed rgba(34,197,94,0.35); border-radius:8px; padding:12px; margin-bottom:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                      <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:700; margin:0;">
+                        <input type="checkbox" id="admin-gdrive-enabled-chk" style="width:17px; height:17px;" onchange="document.getElementById('admin-gdrive-enabled-val').value = this.checked ? '1' : '0'">
+                        <span>☁️ Bật tự động upload file lên Google Drive (không lưu tốn ổ cứng server)</span>
+                      </label>
+                      <input type="hidden" name="gdrive_enabled" id="admin-gdrive-enabled-val" value="0">
+                      <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.testGoogleDrive()">🧪 Kiểm Tra Kết Nối Drive</button>
+                    </div>
+                    <div class="form-group" style="margin-bottom:8px;">
+                      <label class="form-label">Google Drive Folder ID (ID thư mục đã share quyền Editor cho Service Account)</label>
+                      <input class="form-control form-control-sm" name="gdrive_folder_id" placeholder="VD: 1AbCdEfGhIjKlMnOpQrStUvWxYz">
+                    </div>
+                    <div class="form-group" style="margin-bottom:8px;">
+                      <label class="form-label">Cách 1 (Khuyên dùng): Google Service Account JSON</label>
+                      <textarea class="form-control" rows="3" name="gdrive_service_account_json" style="font-family:monospace; font-size:11.5px;" placeholder='Dán nội dung file .json Service Account từ Google Cloud Console...'></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:4px;">
+                      <label class="form-label">Cách 2 (Nhanh cho Gmail cá nhân): Google Apps Script Web App URL</label>
+                      <input class="form-control form-control-sm" name="gdrive_apps_script_url" placeholder="https://script.google.com/macros/s/.../exec">
+                    </div>
+                    <div id="admin-gdrive-test-result" style="font-size:12px; margin-top:6px;"></div>
+                  </div>
+
                   <h4 class="admin-h4">Tài khoản nhận thanh toán</h4>
                   <div class="form-row">
                     <div class="form-group"><label class="form-label">Ngân hàng</label><input class="form-control" name="bank_name"></div>
@@ -4140,7 +4165,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261209_9';
+      var v = '20261209_11';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

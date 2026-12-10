@@ -11,6 +11,7 @@ const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { getAIConfig } = require('./ai_assistant');
 const harness = require('./ai_harness');
+const gdrive = require('./gdrive');
 
 const router = express.Router();
 const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
@@ -418,27 +419,61 @@ async function publishPostToFacebook(postId) {
 
   try {
     if (post.media_type === 'VIDEO' && post.video_url) {
-      const localVid = path.join(__dirname, '..', post.video_url.replace(/^\/+/, ''));
-      if (!fs.existsSync(localVid)) throw new Error('Không tìm thấy file video trên máy chủ');
-      const form = new FormData();
-      form.append('access_token', ch.access_token);
-      form.append('description', fullCaption);
-      form.append('title', post.title || 'In Tia Chớp');
-      form.append('source', new Blob([fs.readFileSync(localVid)], { type: 'video/mp4' }), path.basename(localVid));
-      const r = await fetch(`${baseUrl}/videos`, { method: 'POST', body: form });
-      fbResp = await r.json();
-      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      if (/^https?:\/\//i.test(post.video_url)) {
+        // Video lưu trên Google Drive hoặc URL ngoài -> gửi trực tiếp file_url cho Facebook kéo về
+        const driveId = gdrive.extractDriveFileId(post.video_url);
+        const fbFileUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.video_url;
+        const r = await fetch(`${baseUrl}/videos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            access_token: ch.access_token,
+            file_url: fbFileUrl,
+            description: fullCaption,
+            title: post.title || 'In Tia Chớp'
+          })
+        });
+        fbResp = await r.json();
+        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      } else {
+        const localVid = path.join(__dirname, '..', post.video_url.replace(/^\/+/, ''));
+        if (!fs.existsSync(localVid)) throw new Error('Không tìm thấy file video trên máy chủ');
+        const form = new FormData();
+        form.append('access_token', ch.access_token);
+        form.append('description', fullCaption);
+        form.append('title', post.title || 'In Tia Chớp');
+        form.append('source', new Blob([fs.readFileSync(localVid)], { type: 'video/mp4' }), path.basename(localVid));
+        const r = await fetch(`${baseUrl}/videos`, { method: 'POST', body: form });
+        fbResp = await r.json();
+        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      }
     } else if (post.media_type === 'IMAGE' && post.media_url) {
-      const localImg = path.join(__dirname, '..', post.media_url.replace(/^\/+/, ''));
-      if (!fs.existsSync(localImg)) throw new Error('Không tìm thấy file ảnh trên máy chủ');
-      const mime = localImg.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
-      const form = new FormData();
-      form.append('access_token', ch.access_token);
-      form.append('caption', fullCaption);
-      form.append('source', new Blob([fs.readFileSync(localImg)], { type: mime }), path.basename(localImg));
-      const r = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
-      fbResp = await r.json();
-      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      if (/^https?:\/\//i.test(post.media_url)) {
+        const driveId = gdrive.extractDriveFileId(post.media_url);
+        const fbImgUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.media_url;
+        const r = await fetch(`${baseUrl}/photos`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            access_token: ch.access_token,
+            url: fbImgUrl,
+            caption: fullCaption
+          })
+        });
+        fbResp = await r.json();
+        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      } else {
+        const localImg = path.join(__dirname, '..', post.media_url.replace(/^\/+/, ''));
+        if (!fs.existsSync(localImg)) throw new Error('Không tìm thấy file ảnh trên máy chủ');
+        const mime = localImg.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+        const form = new FormData();
+        form.append('access_token', ch.access_token);
+        form.append('caption', fullCaption);
+        form.append('source', new Blob([fs.readFileSync(localImg)], { type: mime }), path.basename(localImg));
+        const r = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
+        fbResp = await r.json();
+        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+      }
     } else {
       const r = await fetch(`${baseUrl}/feed`, {
         method: 'POST',
@@ -883,34 +918,112 @@ router.post('/posts/:id/generate-video', async (req, res) => {
   }
 });
 
-// Tải ảnh / video thật từ máy tính gắn vào bài viết (dùng khi chưa bật Billing tạo ảnh AI hoặc muốn dùng ảnh thật tại xưởng)
-router.post('/posts/:id/upload-media', express.raw({ type: '*/*', limit: '50mb' }), (req, res) => {
+// Tải ảnh / video thật từ máy tính gắn vào bài viết (streaming trực tiếp ra đĩa, hỗ trợ tới 200MB không tốn RAM)
+router.post('/posts/:id/upload-media', (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
-    const buf = req.body;
-    if (!buf || !Buffer.isBuffer(buf) || buf.length < 100) {
-      return res.status(400).json({ error: 'File tải lên không hợp lệ' });
-    }
+
     const rawName = decodeURIComponent(req.headers['x-file-name'] || 'media.png');
     const ext = path.extname(rawName).toLowerCase();
-    const isVideo = ['.mp4', '.mov', '.webm'].includes(ext);
+    const isVideo = ['.mp4', '.mov', '.webm', '.m4v'].includes(ext);
     const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
     if (!isImage && !isVideo) {
-      return res.status(400).json({ error: 'Chỉ hỗ trợ ảnh (PNG/JPG/WEBP) hoặc video (MP4/MOV)' });
+      return res.status(400).json({ error: 'Chỉ hỗ trợ ảnh (PNG/JPG/WEBP) hoặc video (MP4/MOV/WEBM)' });
     }
+
+    const MAX_BYTES = 200 * 1024 * 1024; // 200MB
     const fileName = `${isVideo ? 'vid' : 'img'}_${post.id}_${Date.now()}${ext}`;
-    fs.writeFileSync(path.join(MEDIA_DIR, fileName), buf);
-    const url = `/uploads/fanpage/${fileName}`;
-    if (isVideo) {
+    const fullPath = path.join(MEDIA_DIR, fileName);
+    let totalBytes = 0;
+    let aborted = false;
+    const out = fs.createWriteStream(fullPath);
+
+    req.on('data', chunk => {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BYTES) {
+        aborted = true;
+        out.destroy();
+        fs.unlink(fullPath, () => {});
+        if (!res.headersSent) res.status(413).json({ error: 'File vượt quá giới hạn 200MB. Vui lòng nén nhẹ video trước khi tải lên!' });
+        req.destroy();
+      }
+    });
+
+    req.pipe(out);
+
+    out.on('finish', async () => {
+      if (aborted || res.headersSent) return;
+      if (totalBytes < 100) {
+        fs.unlink(fullPath, () => {});
+        return res.status(400).json({ error: 'File tải lên bị rỗng hoặc không hợp lệ.' });
+      }
+      const mimeMap = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.m4v': 'video/mp4' };
+      const mimeType = mimeMap[ext] || 'application/octet-stream';
+
+      let finalUrl = `/uploads/fanpage/${fileName}`;
+      let storage = 'LOCAL';
+
+      // Nếu đã cấu hình Google Drive -> tự động đẩy lên Google Drive và xóa file tạm trên server
+      if (gdrive.getGDriveConfig().is_configured) {
+        try {
+          const buf = fs.readFileSync(fullPath);
+          const drv = await gdrive.uploadBufferToGoogleDrive({ buffer: buf, fileName: rawName, mimeType });
+          if (drv && (drv.view_url || drv.direct_url)) {
+            finalUrl = isVideo ? drv.view_url : (drv.thumbnail_url || drv.view_url);
+            storage = 'GOOGLE_DRIVE';
+            fs.unlink(fullPath, () => {});
+          }
+        } catch (drvErr) {
+          fs.unlink(fullPath, () => {});
+          return res.status(502).json({ error: 'Lỗi đẩy file lên Google Drive: ' + drvErr.message });
+        }
+      }
+
+      if (isVideo) {
+        db.prepare("UPDATE fanpage_ai_posts SET video_url = ?, media_type = 'VIDEO', video_status = 'READY', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .run(finalUrl, post.id);
+      } else {
+        db.prepare("UPDATE fanpage_ai_posts SET media_url = ?, media_type = 'IMAGE', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .run(finalUrl, post.id);
+      }
+      logAgent('DESIGNER', `Đính kèm ${isVideo ? 'video' : 'ảnh'} (${storage === 'GOOGLE_DRIVE' ? 'Google Drive' : 'Server'})`, `${rawName} (${(totalBytes / 1024 / 1024).toFixed(1)} MB)`);
+      res.json({ success: true, url: finalUrl, media_type: isVideo ? 'VIDEO' : 'IMAGE', size: totalBytes, storage });
+    });
+
+    out.on('error', err => {
+      fs.unlink(fullPath, () => {});
+      if (!res.headersSent) res.status(500).json({ error: 'Lỗi lưu file: ' + err.message });
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Gắn trực tiếp link Google Drive (ảnh hoặc video) vào bài viết — không cần upload qua server!
+router.post('/posts/:id/attach-link', (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
+    const rawUrl = String(req.body?.url || '').trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return res.status(400).json({ error: 'Vui lòng dán đường dẫn hợp lệ (bắt đầu bằng https://)' });
+    }
+    const mediaType = String(req.body?.media_type || '').toUpperCase() === 'VIDEO' ? 'VIDEO' : 'IMAGE';
+    const driveId = gdrive.extractDriveFileId(rawUrl);
+    const finalUrl = driveId
+      ? (mediaType === 'VIDEO' ? gdrive.buildDriveLinks(driveId).view_url : gdrive.buildDriveLinks(driveId).thumbnail_url)
+      : rawUrl;
+
+    if (mediaType === 'VIDEO') {
       db.prepare("UPDATE fanpage_ai_posts SET video_url = ?, media_type = 'VIDEO', video_status = 'READY', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .run(url, post.id);
+        .run(finalUrl, post.id);
     } else {
       db.prepare("UPDATE fanpage_ai_posts SET media_url = ?, media_type = 'IMAGE', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .run(url, post.id);
+        .run(finalUrl, post.id);
     }
-    logAgent('DESIGNER', `Đính kèm ${isVideo ? 'video' : 'ảnh'} thật từ máy`, rawName);
-    res.json({ success: true, url, media_type: isVideo ? 'VIDEO' : 'IMAGE' });
+    logAgent('DESIGNER', `Gắn link ${mediaType === 'VIDEO' ? 'video' : 'ảnh'} Google Drive`, finalUrl);
+    res.json({ success: true, url: finalUrl, media_type: mediaType });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

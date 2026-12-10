@@ -153,11 +153,24 @@ window.FanpageAI = {
     list.innerHTML = posts.map(p => {
       const st = stMeta[p.status] || stMeta.PENDING_APPROVAL;
       const canEdit = p.status !== 'PUBLISHED';
-      const mediaHtml = p.video_url
-        ? `<video controls src="${this.esc(p.video_url)}" style="width:100%; max-height:360px; border-radius:10px; background:#000; margin-top:8px;"></video>`
-        : (p.media_url
-          ? `<img src="${this.esc(p.media_url)}" alt="${this.esc(p.title)}" style="width:100%; max-height:380px; object-fit:cover; border-radius:10px; margin-top:8px; border:1px solid var(--border-subtle);">`
-          : '');
+      let mediaHtml = '';
+      if (p.video_url) {
+        const drvMatch = String(p.video_url).match(/\/file\/d\/([a-zA-Z0-9_-]{10,})|[?&]id=([a-zA-Z0-9_-]{10,})/);
+        const drvId = drvMatch ? (drvMatch[1] || drvMatch[2]) : '';
+        if (drvId) {
+          mediaHtml = `
+            <div style="margin-top:8px;">
+              <iframe src="https://drive.google.com/file/d/${drvId}/preview" style="width:100%; height:320px; border:1px solid var(--border-subtle); border-radius:10px; background:#000;" allow="autoplay"></iframe>
+              <div style="font-size:11px; color:#38bdf8; margin-top:3px;">☁️ Video lưu trên Google Drive: <a href="${this.esc(p.video_url)}" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Mở trên Drive</a></div>
+            </div>`;
+        } else {
+          mediaHtml = `<video controls src="${this.esc(p.video_url)}" style="width:100%; max-height:360px; border-radius:10px; background:#000; margin-top:8px;"></video>`;
+        }
+      } else if (p.media_url) {
+        mediaHtml = `
+          <img src="${this.esc(p.media_url)}" alt="${this.esc(p.title)}" style="width:100%; max-height:380px; object-fit:cover; border-radius:10px; margin-top:8px; border:1px solid var(--border-subtle);">
+          ${String(p.media_url).includes('drive.google.com') ? `<div style="font-size:11px; color:#38bdf8; margin-top:3px;">☁️ Ảnh lưu trên Google Drive</div>` : ''}`;
+      }
 
       return `
         <div style="background:var(--bg-card-secondary); border:1px solid var(--border-subtle); border-radius:12px; padding:14px;">
@@ -193,6 +206,7 @@ window.FanpageAI = {
                 <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.regenerateImage('${p.id}')">🎨 Tạo/Đổi Ảnh AI</button>
                 <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.generateVideo('${p.id}')">🎬 Tạo Video AI</button>
                 <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.triggerUploadMedia('${p.id}')">📁 Tải Ảnh/Video</button>
+                <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.attachDriveLink('${p.id}')" title="Dán link ảnh hoặc video từ Google Drive (không tốn dung lượng server)">🔗 Link Google Drive</button>
                 <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.appendContactFooter('${p.id}')" title="Chèn khối thông tin liên hệ cố định vào cuối bài này">📌 Chèn Liên Hệ</button>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -486,7 +500,12 @@ window.FanpageAI = {
     inp.onchange = async () => {
       const file = inp.files?.[0];
       if (!file) return;
-      this.setBanner(`⏳ Đang tải "${this.esc(file.name)}" lên bài viết...`, 'info');
+      const sizeMb = (file.size / 1024 / 1024).toFixed(1);
+      if (file.size > 200 * 1024 * 1024) {
+        this.setBanner(`❌ File "${this.esc(file.name)}" (${sizeMb} MB) vượt quá giới hạn 200MB!`, 'err');
+        return;
+      }
+      this.setBanner(`⏳ Đang tải "${this.esc(file.name)}" (${sizeMb} MB) lên bài viết...`, 'info');
       try {
         const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/upload-media`, {
           method: 'POST',
@@ -496,15 +515,43 @@ window.FanpageAI = {
           },
           body: file
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Tải file thất bại');
-        this.setBanner(`✅ Đã gắn ${data.media_type === 'VIDEO' ? 'video' : 'ảnh'} "${this.esc(file.name)}" vào bài viết!`, 'ok');
+        const rawText = await res.text();
+        let data = {};
+        try { data = JSON.parse(rawText); } catch (_) {
+          if (res.status === 413) {
+            throw new Error(`File quá lớn (${sizeMb} MB) bị chặn giới hạn dung lượng (HTTP 413). Nếu dùng Cloudflare/Nginx, hãy nén video xuống dưới 50–100MB!`);
+          }
+          throw new Error(`Máy chủ trả về phản hồi không hợp lệ (HTTP ${res.status}). Hãy đảm bảo đã khởi động lại server (npm start)!`);
+        }
+        if (!res.ok) throw new Error(data.error || `Tải file thất bại (HTTP ${res.status})`);
+        const where = data.storage === 'GOOGLE_DRIVE' ? 'lên Google Drive' : 'vào bài viết';
+        this.setBanner(`✅ Đã tải ${data.media_type === 'VIDEO' ? 'video' : 'ảnh'} "${this.esc(file.name)}" (${sizeMb} MB) ${where}!`, 'ok');
         await this.loadOverview(true);
       } catch (err) {
         this.setBanner('❌ ' + this.esc(err.message), 'err');
       }
     };
     inp.click();
+  },
+
+  async attachDriveLink(id) {
+    const url = prompt('Dán link Google Drive (ảnh hoặc video đã mở quyền "Bất kỳ ai có đường liên kết"):');
+    if (!url || !url.trim()) return;
+    const isVideo = confirm('Đây là VIDEO?\n• Bấm OK nếu là VIDEO (MP4/MOV trên Drive)\n• Bấm Cancel (Hủy) nếu là ẢNH (PNG/JPG)');
+    this.setBanner('⏳ Đang gắn link Google Drive vào bài viết...', 'info');
+    try {
+      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/attach-link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url.trim(), media_type: isVideo ? 'VIDEO' : 'IMAGE' })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi gắn link');
+      this.setBanner(`✅ Đã gắn link ${isVideo ? 'video' : 'ảnh'} Google Drive vào bài viết!`, 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+    }
   },
 
   appendContactFooter(id) {
