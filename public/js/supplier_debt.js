@@ -420,6 +420,7 @@ window.SupplierDebt = {
               <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:center;">
                 <button class="btn btn-secondary btn-sm" onclick="window.open('/api/supplier-debt/statements/${s.id}/export?format=html','_blank')" title="In / Lưu PDF bảng kê đối soát">🖨️ PDF</button>
                 <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/supplier-debt/statements/${s.id}/export?format=xlsx'" title="Tải Excel bảng kê đối soát">📊 Excel</button>
+                ${Math.round(Number(s.diff_total) || 0) !== 0 ? `<button class="btn btn-secondary btn-sm" style="color:#38bdf8;" onclick="SupplierDebt.syncStatementOrderCosts('${s.id}', '${this.esc(s.code)}')" title="Đồng bộ giá chốt xưởng về giá vốn & lợi nhuận của các đơn hàng có giá lệch">🔄 Cập Nhật Giá Đơn</button>` : ''}
                 <button class="btn btn-secondary btn-sm" style="color:var(--accent-green);" onclick="SupplierDebt.openPayModal('${s.supplier_id}', '${this.esc(s.supplier_name).replace(/'/g, "\\'")}', ${Math.round(Number(s.actual_total) || 0)})" title="Thanh toán theo bảng kê này">💳 Trả</button>
                 <button class="btn btn-secondary btn-sm" onclick="SupplierDebt.openStatementModal('${s.id}')" title="Sửa bảng kê">✏️ Sửa</button>
                 <button class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="SupplierDebt.deleteStatement('${s.id}', '${this.esc(s.code)}')" title="Xóa bảng kê">🗑️</button>
@@ -439,12 +440,36 @@ window.SupplierDebt = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status })
       });
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const d = await res.json();
         alert(d.error || 'Lỗi cập nhật trạng thái bảng kê');
         this.loadStatements();
       } else {
         this.loadSummary();
+        if (d.synced_orders > 0) {
+          alert(`✅ Đã chốt bảng kê và tự động cập nhật lại giá vốn & lợi nhuận cho ${d.synced_orders} đơn hàng có giá lệch:\n${(d.synced_order_codes || []).join(', ')}`);
+          if (window.App && App.loadOrders) App.loadOrders();
+          if (window.App && App.loadDashboard) App.loadDashboard();
+        }
+      }
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  async syncStatementOrderCosts(id, code) {
+    if (!confirm(`Cập nhật lại giá vốn & lợi nhuận trên các đơn hàng có giá lệch theo Giá Chốt trong bảng kê ${code}?`)) return;
+    try {
+      const res = await fetch(`/api/supplier-debt/statements/${encodeURIComponent(id)}/sync-order-costs`, { method: 'POST' });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Lỗi đồng bộ giá đơn hàng');
+      if (d.updated_orders > 0) {
+        alert(`✅ Đã cập nhật lại giá vốn & lợi nhuận cho ${d.updated_orders} đơn hàng (${d.updated_items} hạng mục):\n${(d.order_codes || []).join(', ')}`);
+        if (window.App && App.loadOrders) App.loadOrders();
+        if (window.App && App.loadDashboard) App.loadDashboard();
+        this.loadSummary();
+      } else {
+        alert('ℹ️ Tất cả đơn hàng trong bảng kê này đã khớp với Giá Chốt xưởng rồi (không có đơn nào cần cập nhật thêm).');
       }
     } catch (err) {
       alert('❌ ' + err.message);

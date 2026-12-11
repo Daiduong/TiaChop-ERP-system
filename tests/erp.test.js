@@ -423,3 +423,41 @@ test('Fanpage Growth Engine: Content Mix 50/30/20 & schema First-Comment / Auto-
   const tbl = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='fanpage_comment_replies'").get();
   assert.ok(tbl && tbl.name === 'fanpage_comment_replies');
 });
+
+// ==========================================
+// 10. KIỂM THỬ TỰ ĐỘNG CẬP NHẬT GIÁ VỐN & LỢI NHUẬN ĐƠN HÀNG KHI ĐỐI SOÁT XƯỞNG LỆCH GIÁ
+// ==========================================
+test('Supplier Reconcile Sync: tự động cập nhật giá vốn & lợi nhuận đơn hàng khi giá chốt xưởng lệch và giữ nguyên original_total_cost', () => {
+  const ordId = `ord_test_sync_${Date.now()}`;
+  const itemId = `oi_test_sync_${Date.now()}`;
+  const cust = db.prepare('SELECT id FROM customers LIMIT 1').get();
+  db.prepare(`
+    INSERT INTO orders (id, code, type, customer_id, status, vat_rate, vat_amount, discount_amount, shipping_fee, shipping_payer, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount)
+    VALUES (?, 'DH_TEST_SYNC', 'ORDER', ?, 'ORDER_CONFIRMED', 0, 0, 50000, 30000, 'SHOP', 1000000, 198000, 722000, 0, 1000000)
+  `).run(ordId, cust ? cust.id : null);
+  db.prepare(`
+    INSERT INTO order_items (id, order_id, item_name, quantity, unit, unit_cost, total_cost, unit_price, total_price, profit, actual_supplier_cost, reconcile_status)
+    VALUES (?, ?, 'Tờ rơi A5 test', 500, 'tờ', 396, 198000, 2000, 1000000, 802000, 670000, 'DISCREPANCY')
+  `).run(itemId, ordId);
+
+  try {
+    const res = supplierDebtRouter.syncOrderCostsFromReconcile([itemId]);
+    assert.equal(res.updated_items, 1);
+    assert.equal(res.updated_orders, 1);
+    assert.deepEqual(res.order_codes, ['DH_TEST_SYNC']);
+
+    const itAfter = db.prepare('SELECT unit_cost, total_cost, original_total_cost, profit FROM order_items WHERE id = ?').get(itemId);
+    assert.equal(itAfter.original_total_cost, 198000);
+    assert.equal(itAfter.total_cost, 670000);
+    assert.equal(itAfter.unit_cost, 1340);
+    assert.equal(itAfter.profit, 330000);
+
+    const ordAfter = db.prepare('SELECT total_cost, gross_profit FROM orders WHERE id = ?').get(ordId);
+    assert.equal(ordAfter.total_cost, 670000);
+    // finalSellingAfterDiscount = 1,000,000 - 50,000 = 950,000; gross_profit = 950,000 - 670,000 - 30,000 (SHOP ship) = 250,000
+    assert.equal(ordAfter.gross_profit, 250000);
+  } finally {
+    db.prepare('DELETE FROM order_items WHERE id = ?').run(itemId);
+    db.prepare('DELETE FROM orders WHERE id = ?').run(ordId);
+  }
+});

@@ -23,6 +23,9 @@ function initSupplierDebtColumns() {
   if (!cols.includes('reconciled_by')) {
     db.exec('ALTER TABLE order_items ADD COLUMN reconciled_by TEXT');
   }
+  if (!cols.includes('original_total_cost')) {
+    db.exec('ALTER TABLE order_items ADD COLUMN original_total_cost REAL');
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS supplier_statements (
       id TEXT PRIMARY KEY,
@@ -59,6 +62,70 @@ function initSupplierDebtColumns() {
   `);
 }
 initSupplierDebtColumns();
+
+// ==========================================
+// 1B. ĐỒNG BỘ GIÁ CHỐT XƯỞNG VỀ ĐƠN HÀNG (CẬP NHẬT GIÁ VỐN & LỢI NHUẬN KHI CÓ CHÊNH LỆCH)
+// ==========================================
+function syncOrderCostsFromReconcile(orderItemIds = []) {
+  const uniqIds = [...new Set((orderItemIds || []).filter(Boolean))];
+  if (!uniqIds.length) return { updated_items: 0, updated_orders: 0, order_codes: [] };
+
+  const getItem = db.prepare(`
+    SELECT oi.id, oi.order_id, oi.quantity, oi.total_cost, oi.original_total_cost, oi.actual_supplier_cost, oi.total_price, o.code AS order_code
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    WHERE oi.id = ?
+  `);
+  const updItem = db.prepare(`
+    UPDATE order_items
+    SET original_total_cost = COALESCE(original_total_cost, total_cost),
+        total_cost = ?,
+        unit_cost = ?,
+        profit = ?
+    WHERE id = ?
+  `);
+  const getOrder = db.prepare('SELECT id, code, discount_amount, shipping_fee, shipping_payer FROM orders WHERE id = ?');
+  const getOrderSum = db.prepare('SELECT COALESCE(SUM(total_price), 0) AS sum_selling, COALESCE(SUM(total_cost), 0) AS sum_cost FROM order_items WHERE order_id = ?');
+  const updOrder = db.prepare('UPDATE orders SET total_cost = ?, gross_profit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?');
+
+  const touchedOrders = new Map();
+  let updatedItems = 0;
+
+  for (const itemId of uniqIds) {
+    const it = getItem.get(itemId);
+    if (!it) continue;
+    if (it.actual_supplier_cost === null || it.actual_supplier_cost === undefined) continue;
+    const actualCost = Math.max(0, Math.round(Number(it.actual_supplier_cost) || 0));
+    const currentCost = Math.round(Number(it.total_cost) || 0);
+    if (actualCost === currentCost) continue;
+
+    const qty = Number(it.quantity) || 0;
+    const newUnitCost = qty > 0 ? Math.round((actualCost / qty) * 100) / 100 : actualCost;
+    const lineSelling = Math.round(Number(it.total_price) || 0);
+    const newProfit = lineSelling - actualCost;
+
+    updItem.run(actualCost, newUnitCost, newProfit, it.id);
+    updatedItems++;
+    touchedOrders.set(it.order_id, it.order_code);
+  }
+
+  for (const [orderId] of touchedOrders.entries()) {
+    const ord = getOrder.get(orderId);
+    if (!ord) continue;
+    const sums = getOrderSum.get(orderId) || { sum_selling: 0, sum_cost: 0 };
+    const finalSellingAfterDiscount = Math.max(0, (Number(sums.sum_selling) || 0) - (Number(ord.discount_amount) || 0));
+    const shopShippingCost = ord.shipping_payer === 'SHOP' ? Math.max(0, Number(ord.shipping_fee) || 0) : 0;
+    const newGrossProfit = finalSellingAfterDiscount - (Number(sums.sum_cost) || 0) - shopShippingCost;
+    updOrder.run(Math.round(Number(sums.sum_cost) || 0), Math.round(newGrossProfit), orderId);
+  }
+
+  return {
+    updated_items: updatedItems,
+    updated_orders: touchedOrders.size,
+    order_codes: [...touchedOrders.values()]
+  };
+}
+router.syncOrderCostsFromReconcile = syncOrderCostsFromReconcile;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => Math.round(Number(n) || 0).toLocaleString('vi-VN');
@@ -278,10 +345,10 @@ router.post('/statements', (req, res) => {
     const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplier_id);
     if (!supplier) return res.status(404).json({ error: 'Không tìm thấy xưởng gia công' });
 
-    const rows = uniq.map(id => db.prepare('SELECT id, supplier_id, total_cost, actual_supplier_cost FROM order_items WHERE id = ?').get(id)).filter(Boolean);
+    const rows = uniq.map(id => db.prepare('SELECT id, supplier_id, COALESCE(original_total_cost, total_cost) AS erp_cost, total_cost, actual_supplier_cost FROM order_items WHERE id = ?').get(id)).filter(Boolean);
     if (!rows.length) return res.status(400).json({ error: 'Các lệnh in đã chọn không hợp lệ' });
 
-    const erpTotal = rows.reduce((a, r) => a + Math.round(Number(r.total_cost) || 0), 0);
+    const erpTotal = rows.reduce((a, r) => a + Math.round(Number(r.erp_cost) || 0), 0);
     const actualTotal = rows.reduce((a, r) => a + Math.round(Number(r.actual_supplier_cost ?? r.total_cost) || 0), 0);
     const diffTotal = actualTotal - erpTotal;
     const finalCode = String(code || '').trim() || generateSupplierStatementCode();
@@ -293,6 +360,7 @@ router.post('/statements', (req, res) => {
     const id = `bkx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const actor = req.user?.full_name || req.user?.username || 'Admin';
 
+    let syncSummary = { updated_items: 0, updated_orders: 0, order_codes: [] };
     db.transaction(() => {
       db.prepare(`
         INSERT INTO supplier_statements (
@@ -307,9 +375,12 @@ router.post('/statements', (req, res) => {
       );
       const ins = db.prepare('INSERT OR IGNORE INTO supplier_statement_items (statement_id, order_item_id) VALUES (?, ?)');
       rows.forEach(r => ins.run(id, r.id));
+      if (['CONFIRMED', 'PAID'].includes(finalStatus)) {
+        syncSummary = syncOrderCostsFromReconcile(rows.map(r => r.id));
+      }
     })();
 
-    res.json({ success: true, id, code: finalCode });
+    res.json({ success: true, id, code: finalCode, synced_orders: syncSummary.updated_orders, synced_order_codes: syncSummary.order_codes });
   } catch (err) {
     res.status(400).json({ error: err.message.includes('UNIQUE') ? 'Mã bảng kê đối soát đã tồn tại' : err.message });
   }
@@ -334,18 +405,23 @@ router.put('/statements/:id', (req, res) => {
     let actualTotal = existing.actual_total;
     let diffTotal = existing.diff_total;
 
+    let syncSummary = { updated_items: 0, updated_orders: 0, order_codes: [] };
     db.transaction(() => {
+      let currentItemIds = [];
       if (Array.isArray(item_ids)) {
         const uniq = [...new Set(item_ids.filter(Boolean))];
         if (!uniq.length) throw new Error('Bảng kê phải có ít nhất 1 lệnh in');
-        const rows = uniq.map(id => db.prepare('SELECT id, total_cost, actual_supplier_cost FROM order_items WHERE id = ?').get(id)).filter(Boolean);
+        const rows = uniq.map(id => db.prepare('SELECT id, COALESCE(original_total_cost, total_cost) AS erp_cost, total_cost, actual_supplier_cost FROM order_items WHERE id = ?').get(id)).filter(Boolean);
         itemsCount = rows.length;
-        erpTotal = rows.reduce((a, r) => a + Math.round(Number(r.total_cost) || 0), 0);
+        erpTotal = rows.reduce((a, r) => a + Math.round(Number(r.erp_cost) || 0), 0);
         actualTotal = rows.reduce((a, r) => a + Math.round(Number(r.actual_supplier_cost ?? r.total_cost) || 0), 0);
         diffTotal = actualTotal - erpTotal;
         db.prepare('DELETE FROM supplier_statement_items WHERE statement_id = ?').run(existing.id);
         const ins = db.prepare('INSERT OR IGNORE INTO supplier_statement_items (statement_id, order_item_id) VALUES (?, ?)');
         rows.forEach(r => ins.run(existing.id, r.id));
+        currentItemIds = rows.map(r => r.id);
+      } else {
+        currentItemIds = db.prepare('SELECT order_item_id FROM supplier_statement_items WHERE statement_id = ?').all(existing.id).map(r => r.order_item_id);
       }
       const paidAmount = nextStatus === 'PAID' ? actualTotal : (nextStatus === 'CANCELLED' ? 0 : (Number(existing.paid_amount) || 0));
       const remainingAmount = Math.max(0, actualTotal - paidAmount);
@@ -361,9 +437,27 @@ router.put('/statements/:id', (req, res) => {
         erpTotal, actualTotal, diffTotal, paidAmount, remainingAmount,
         nextStatus, nextNotes, existing.id
       );
+
+      // Khi bảng kê được Xưởng xác nhận (CONFIRMED) hoặc Đã thanh toán (PAID) -> tự đồng bộ giá chốt về đơn hàng có giá lệch!
+      if (['CONFIRMED', 'PAID'].includes(nextStatus) && currentItemIds.length) {
+        syncSummary = syncOrderCostsFromReconcile(currentItemIds);
+      }
     })();
 
-    res.json({ success: true });
+    res.json({ success: true, synced_orders: syncSummary.updated_orders, synced_order_codes: syncSummary.order_codes });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Đồng bộ thủ công (1-click) giá vốn & lợi nhuận từ bảng kê đối soát về các đơn hàng có giá lệch
+router.post('/statements/:id/sync-order-costs', (req, res) => {
+  try {
+    const st = db.prepare('SELECT id, code FROM supplier_statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê đối soát' });
+    const itemIds = db.prepare('SELECT order_item_id FROM supplier_statement_items WHERE statement_id = ?').all(st.id).map(r => r.order_item_id);
+    const syncSummary = db.transaction(() => syncOrderCostsFromReconcile(itemIds))();
+    res.json({ success: true, ...syncSummary });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -393,7 +487,9 @@ router.get('/statements/:id/export', async (req, res) => {
     const format = req.query.format || 'html';
 
     const items = db.prepare(`
-      SELECT oi.item_name, oi.quantity, oi.unit, oi.total_cost, oi.actual_supplier_cost,
+      SELECT oi.item_name, oi.quantity, oi.unit,
+             COALESCE(oi.original_total_cost, oi.total_cost) AS total_cost,
+             oi.actual_supplier_cost,
              COALESCE(oi.reconcile_status, 'UNRECONCILED') AS reconcile_status,
              COALESCE(oi.reconcile_note, '') AS reconcile_note,
              o.code AS order_code, o.created_at AS order_date, c.name AS customer_name
@@ -698,7 +794,9 @@ router.put('/reconcile', (req, res) => {
     `);
     const actor = req.user?.full_name || req.user?.username || 'Admin';
 
+    let syncSummary = { updated_items: 0, updated_orders: 0, order_codes: [] };
     db.transaction(() => {
+      const reconciledIds = [];
       for (const entry of list) {
         const row = getItem.get(entry.item_id);
         if (!row) continue;
@@ -713,10 +811,16 @@ router.put('/reconcile', (req, res) => {
         const finalActual = st === 'UNRECONCILED' ? null : (actualCost !== null ? actualCost : erpCost);
         const note = String(entry.reconcile_note ?? '').trim();
         upd.run(finalActual, st, note, st, st, actor, row.id);
+        if (st !== 'UNRECONCILED' && finalActual !== null) {
+          reconciledIds.push(row.id);
+        }
+      }
+      if (reconciledIds.length) {
+        syncSummary = syncOrderCostsFromReconcile(reconciledIds);
       }
     })();
 
-    res.json({ success: true, updated: list.length });
+    res.json({ success: true, updated: list.length, synced_orders: syncSummary.updated_orders, synced_order_codes: syncSummary.order_codes });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
