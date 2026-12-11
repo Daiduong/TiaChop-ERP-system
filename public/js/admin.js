@@ -2190,7 +2190,10 @@ window.Admin = {
   // ==========================================
   // CẤU HÌNH KÊNH KẾT NỐI CSKH (FACEBOOK / ZALO - CHỈ ADMIN)
   // ==========================================
-  async loadCSKHChannel() {
+  fbChannelsCache: [],
+  editingFbChannelId: 'channel_fb_main',
+
+  async loadCSKHChannel(selectId = null) {
     try {
       const urlEl = document.getElementById('admin-fb-webhook-url');
       if (urlEl) urlEl.textContent = `${window.location.origin}/api/cskh/webhook/facebook`;
@@ -2198,33 +2201,16 @@ window.Admin = {
       const res = await fetch('/api/cskh/channels');
       const channels = await res.json();
       if (!res.ok) throw new Error(channels.error || 'Không thể tải cấu hình kênh');
-      const fb = (channels || []).find(c => c.platform === 'FACEBOOK');
-      if (!fb) return;
-
-      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
-      setVal('cskh-conf-name', fb.name || '');
-      setVal('cskh-conf-page-id', fb.page_id || '');
-      setVal('cskh-conf-verify-token', fb.verify_token || '');
-
-      const tk = document.getElementById('cskh-conf-access-token');
-      if (tk) {
-        tk.value = '';
-        tk.placeholder = fb.has_access_token
-          ? `Đã lưu (${fb.access_token_masked}) — để trống nếu giữ nguyên`
-          : 'Dán mã Page Access Token tạo từ Meta Developer...';
-      }
-      const sec = document.getElementById('cskh-conf-app-secret');
-      if (sec) {
-        sec.value = '';
-        sec.placeholder = fb.has_app_secret
-          ? 'Đã lưu — để trống nếu giữ nguyên'
-          : 'App Secret (Settings → Basic) để xác thực webhook';
-      }
+      const fbList = (channels || []).filter(c => c.platform === 'FACEBOOK');
+      this.fbChannelsCache = fbList;
 
       const badge = document.getElementById('admin-fb-status-badge');
+      const connectedCount = fbList.filter(c => c.connected).length;
       if (badge) {
-        if (fb.connected) {
-          badge.textContent = `🟢 Đã cấu hình (Page ${fb.page_id})`;
+        if (connectedCount > 0) {
+          badge.textContent = connectedCount > 1
+            ? `🟢 Đã kết nối ${connectedCount} Fanpage`
+            : `🟢 Đã cấu hình (Page ${fbList.find(c => c.connected)?.page_id || ''})`;
           badge.style.background = '#dcfce7';
           badge.style.color = '#166534';
         } else {
@@ -2233,8 +2219,111 @@ window.Admin = {
           badge.style.color = 'var(--text-muted)';
         }
       }
+
+      if (selectId && fbList.some(c => c.id === selectId)) {
+        this.editingFbChannelId = selectId;
+      } else if (!this.editingFbChannelId || !fbList.some(c => c.id === this.editingFbChannelId)) {
+        this.editingFbChannelId = fbList[0]?.id || 'channel_fb_main';
+      }
+
+      this.renderFBChannelsList();
+      const activeFb = fbList.find(c => c.id === this.editingFbChannelId);
+      if (activeFb) this.populateFBChannelForm(activeFb);
     } catch (err) {
       console.error('Lỗi tải cấu hình kênh CSKH:', err);
+    }
+  },
+
+  renderFBChannelsList() {
+    const el = document.getElementById('admin-fb-channels-list');
+    if (!el) return;
+    if (!this.fbChannelsCache.length) {
+      el.innerHTML = '<span style="font-size:12px; color:var(--text-muted);">Chưa có Fanpage nào.</span>';
+      return;
+    }
+    el.innerHTML = this.fbChannelsCache.map(ch => {
+      const active = ch.id === this.editingFbChannelId;
+      const canDel = ch.id !== 'channel_fb_main';
+      return `
+        <div style="display:flex; align-items:center; gap:6px; padding:6px 10px; border-radius:8px; cursor:pointer;
+                    background:${active ? 'rgba(56,189,248,0.16)' : 'var(--bg-card-secondary)'};
+                    border:1px solid ${active ? '#38bdf8' : 'var(--border-subtle)'}; font-size:12px;">
+          <span onclick="Admin.selectFBChannel('${ch.id}')" style="font-weight:${active ? '700' : '500'};">
+            ${ch.connected ? '🟢' : '⚪'} ${this.esc(ch.name || 'Fanpage')} ${ch.page_id ? `<span style="color:var(--text-muted);">(${this.esc(ch.page_id)})</span>` : ''}
+          </span>
+          ${canDel ? `<button type="button" onclick="Admin.deleteFBChannel('${ch.id}', '${this.esc(ch.name || '')}')" style="background:none; border:none; color:#fb7185; cursor:pointer; padding:0 2px; font-size:12px;" title="Xóa Fanpage này">✕</button>` : ''}
+        </div>`;
+    }).join('');
+  },
+
+  populateFBChannelForm(fb) {
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+    setVal('cskh-conf-name', fb.name || '');
+    setVal('cskh-conf-page-id', fb.page_id || '');
+    setVal('cskh-conf-verify-token', fb.verify_token || 'tiachop_cskh_verify_token_2026');
+
+    const tk = document.getElementById('cskh-conf-access-token');
+    if (tk) {
+      tk.value = '';
+      tk.placeholder = fb.has_access_token
+        ? `Đã lưu (${fb.access_token_masked}) — để trống nếu giữ nguyên`
+        : 'Dán mã Page Access Token tạo từ Meta Developer...';
+    }
+    const sec = document.getElementById('cskh-conf-app-secret');
+    if (sec) {
+      sec.value = '';
+      sec.placeholder = fb.has_app_secret
+        ? 'Đã lưu — để trống nếu giữ nguyên'
+        : 'App Secret (Settings → Basic) để xác thực webhook';
+    }
+    const banner = document.getElementById('admin-fb-form-mode-banner');
+    if (banner) {
+      banner.style.display = 'block';
+      banner.innerHTML = `✏️ Đang chỉnh sửa Fanpage: <strong>${this.esc(fb.name || fb.id)}</strong> (ID: <code>${this.esc(fb.page_id || 'chưa nhập')}</code>)`;
+    }
+  },
+
+  selectFBChannel(id) {
+    this.editingFbChannelId = id;
+    this.renderFBChannelsList();
+    const fb = this.fbChannelsCache.find(c => c.id === id);
+    if (fb) this.populateFBChannelForm(fb);
+    const out = document.getElementById('cskh-check-result');
+    if (out) out.innerHTML = '';
+  },
+
+  startAddNewFBChannel() {
+    this.editingFbChannelId = null;
+    this.renderFBChannelsList();
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+    setVal('cskh-conf-name', '');
+    setVal('cskh-conf-page-id', '');
+    setVal('cskh-conf-verify-token', 'tiachop_cskh_verify_token_2026');
+    const tk = document.getElementById('cskh-conf-access-token');
+    if (tk) { tk.value = ''; tk.placeholder = 'Dán mã Page Access Token (hoặc User Token kèm App Secret để tự đổi vĩnh viễn)...'; }
+    const sec = document.getElementById('cskh-conf-app-secret');
+    if (sec) { sec.value = ''; sec.placeholder = 'App Secret (Settings → Basic)'; }
+    const banner = document.getElementById('admin-fb-form-mode-banner');
+    if (banner) {
+      banner.style.display = 'block';
+      banner.innerHTML = '➕ <strong>Đang thêm Fanpage Facebook mới</strong> — điền Tên Fanpage, Page ID, Access Token rồi bấm <strong>💾 Lưu &amp; Kết Nối</strong>.';
+    }
+    const out = document.getElementById('cskh-check-result');
+    if (out) out.innerHTML = '';
+    document.getElementById('cskh-conf-name')?.focus();
+  },
+
+  async deleteFBChannel(id, name) {
+    if (!confirm(`Xóa Fanpage "${name || id}" khỏi danh sách kết nối?`)) return;
+    try {
+      const res = await fetch(`/api/cskh/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const r = await res.json();
+      if (!res.ok) throw new Error(r.error || 'Không thể xóa Fanpage');
+      this.editingFbChannelId = 'channel_fb_main';
+      await this.loadCSKHChannel('channel_fb_main');
+      if (window.App && App.refreshCSKHChannelBadge) App.refreshCSKHChannelBadge();
+    } catch (err) {
+      alert('❌ ' + err.message);
     }
   },
 
@@ -2242,8 +2331,10 @@ window.Admin = {
     const v = id => document.getElementById(id)?.value.trim() || '';
     const out = document.getElementById('cskh-check-result');
     try {
-      const res = await fetch('/api/cskh/channels/channel_fb_main', {
-        method: 'PUT',
+      const isCreate = !this.editingFbChannelId;
+      const url = isCreate ? '/api/cskh/channels' : `/api/cskh/channels/${encodeURIComponent(this.editingFbChannelId)}`;
+      const res = await fetch(url, {
+        method: isCreate ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: v('cskh-conf-name'),
@@ -2256,12 +2347,16 @@ window.Admin = {
       });
       const r = await res.json();
       if (!res.ok) throw new Error(r.error || 'Lỗi lưu cấu hình kênh');
+      const targetId = isCreate ? r.id : this.editingFbChannelId;
       const tk = document.getElementById('cskh-conf-access-token');
       if (tk) tk.value = '';
+      if (r.token_exchanged && out) {
+        out.innerHTML = `<div style="color:#4ade80; font-size:12px; margin-bottom:4px;">🔄 ${this.esc(r.token_exchanged)}</div>`;
+      }
       if (r.subscribed === false) {
         alert('Đã lưu, nhưng đăng ký webhook cho Page thất bại:\n' + (r.subscribe_error || 'không rõ lỗi'));
       }
-      await this.loadCSKHChannel();
+      await this.loadCSKHChannel(targetId);
       if (window.App && App.refreshCSKHChannelBadge) App.refreshCSKHChannelBadge();
       await this.checkCSKHChannel();
     } catch (err) {
@@ -2270,10 +2365,11 @@ window.Admin = {
   },
 
   async checkCSKHChannel() {
+    const targetId = this.editingFbChannelId || 'channel_fb_main';
     const out = document.getElementById('cskh-check-result');
     if (out) out.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang kiểm tra kết nối với Facebook...</span>';
     try {
-      const res = await fetch('/api/cskh/channels/channel_fb_main/check', { method: 'POST' });
+      const res = await fetch(`/api/cskh/channels/${encodeURIComponent(targetId)}/check`, { method: 'POST' });
       const r = await res.json();
       if (!res.ok) throw new Error(r.error || 'Lỗi kiểm tra kết nối');
       if (out) {

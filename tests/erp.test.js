@@ -418,6 +418,8 @@ test('Fanpage Growth Engine: Content Mix 50/30/20 & schema First-Comment / Auto-
   assert.ok(cols.includes('content_pillar'));
   assert.ok(cols.includes('first_comment'));
   assert.ok(cols.includes('fb_first_comment_id'));
+  assert.ok(cols.includes('target_channel_ids'));
+  assert.ok(cols.includes('fb_post_ids_json'));
   const tbl = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='fanpage_comment_replies'").get();
   assert.ok(tbl && tbl.name === 'fanpage_comment_replies');
 });

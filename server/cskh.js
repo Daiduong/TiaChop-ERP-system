@@ -107,7 +107,58 @@ function getFbChannel(pageId) {
     const byPage = db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND page_id = ? AND status = 'ACTIVE'").get(String(pageId));
     if (byPage) return byPage;
   }
-  return db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' ORDER BY (page_id != '') DESC LIMIT 1").get();
+  return db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' ORDER BY (id = 'channel_fb_main') DESC, (page_id != '') DESC, created_at ASC LIMIT 1").get();
+}
+
+function getFbChannelById(channelId) {
+  if (!channelId) return null;
+  return db.prepare("SELECT * FROM chat_channels WHERE id = ? AND platform = 'FACEBOOK'").get(String(channelId)) || null;
+}
+
+function getAllFbChannels() {
+  return db.prepare(`
+    SELECT * FROM chat_channels
+    WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' AND page_id IS NOT NULL AND TRIM(page_id) != '' AND access_token IS NOT NULL AND TRIM(access_token) != ''
+    ORDER BY (id = 'channel_fb_main') DESC, created_at ASC
+  `).all();
+}
+
+async function resolvePageAccessToken(pageId, rawToken, appSecret = '') {
+  if (!pageId || !rawToken) return { token: rawToken, exchangedNote: '' };
+  try {
+    const me = await graph('/me?fields=id,name', rawToken);
+    if (me && me.id && String(me.id) !== String(pageId)) {
+      let userToken = rawToken;
+      if (appSecret) {
+        const appInfo = await graph('/app?fields=id', userToken).catch(() => null);
+        if (appInfo && appInfo.id) {
+          const ex = await graph(
+            `/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appInfo.id)}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(userToken)}`,
+            userToken
+          ).catch(() => null);
+          if (ex && ex.access_token) userToken = ex.access_token;
+        }
+      }
+      let pageTok = '';
+      const directPage = await graph(`/${encodeURIComponent(pageId)}?fields=access_token,name`, userToken).catch(() => null);
+      if (directPage && directPage.access_token) {
+        pageTok = directPage.access_token;
+      } else {
+        const accs = await graph('/me/accounts?fields=id,name,access_token&limit=50', userToken).catch(() => null);
+        const hit = (accs?.data || []).find(p => String(p.id) === String(pageId) && p.access_token);
+        if (hit) pageTok = hit.access_token;
+      }
+      if (pageTok) {
+        return {
+          token: pageTok,
+          exchangedNote: appSecret
+            ? 'Đã tự động đổi User Token sang Page Access Token vĩnh viễn!'
+            : 'Đã tự động đổi User Token sang Page Access Token!'
+        };
+      }
+    }
+  } catch (_) {}
+  return { token: rawToken, exchangedNote: '' };
 }
 
 function verifySignature(req, secret) {
@@ -127,10 +178,10 @@ webhook.get('/facebook', (req, res) => {
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  const channel = db.prepare("SELECT verify_token FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' LIMIT 1").get();
-  const validToken = channel?.verify_token || DEFAULT_VERIFY_TOKEN;
+  const channels = db.prepare("SELECT verify_token FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE'").all();
+  const validTokens = new Set([DEFAULT_VERIFY_TOKEN, ...channels.map(c => c.verify_token).filter(Boolean)]);
 
-  if (mode === 'subscribe' && token && token === validToken) {
+  if (mode === 'subscribe' && token && validTokens.has(token)) {
     console.log('✅ Webhook Facebook xác thực thành công');
     return res.status(200).send(String(challenge));
   }
@@ -178,7 +229,7 @@ webhook.post('/facebook', async (req, res) => {
         const attachments = hasAttachment ? JSON.stringify(msg.attachments) : '[]';
 
         // Chỉ gọi lấy hồ sơ khi là hội thoại mới (tránh chậm & tốn quota)
-        const existing = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ?").get(psid);
+        const existing = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ? AND (channel_id = ? OR channel_id IS NULL)").get(psid, channel.id);
         let senderName = existing?.sender_name || `Khách Facebook (${psid.slice(-4)})`;
         let senderAvatar = '';
         if ((!existing || /^Khách Facebook \(/.test(existing.sender_name || '')) && channel.access_token) {
@@ -285,20 +336,23 @@ function analyzeMessageForPrintingOrder(text) {
 // -----------------------------------------------------------------------------
 router.get('/conversations', (req, res) => {
   try {
-    const { status, platform, q, unread_only } = req.query;
+    const { status, platform, q, unread_only, channel_id } = req.query;
     let query = `
-      SELECT c.*, cust.name as customer_name, cust.code as customer_code, cust.phone as customer_phone
+      SELECT c.*, cust.name as customer_name, cust.code as customer_code, cust.phone as customer_phone,
+             ch.name as channel_name, ch.page_id as channel_page_id
       FROM chat_conversations c
       LEFT JOIN customers cust ON c.customer_id = cust.id
+      LEFT JOIN chat_channels ch ON c.channel_id = ch.id
       WHERE 1=1
     `;
     const params = [];
     if (status && status !== 'ALL') { query += ' AND c.status = ?'; params.push(status); }
     if (platform && platform !== 'ALL') { query += ' AND c.platform = ?'; params.push(platform); }
+    if (channel_id && channel_id !== 'ALL') { query += ' AND c.channel_id = ?'; params.push(channel_id); }
     if (unread_only === '1') { query += ' AND COALESCE(c.unread_count, 0) > 0'; }
     if (q) {
-      query += ' AND (c.sender_name LIKE ? OR c.sender_phone LIKE ? OR c.last_message LIKE ? OR cust.name LIKE ?)';
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      query += ' AND (c.sender_name LIKE ? OR c.sender_phone LIKE ? OR c.last_message LIKE ? OR cust.name LIKE ? OR ch.name LIKE ?)';
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
     }
     query += ' ORDER BY c.last_message_at DESC LIMIT 100';
     res.json(db.prepare(query).all(...params));
@@ -393,7 +447,7 @@ router.post('/conversations/:id/reply', async (req, res) => {
     if (conv.sender_id.startsWith('sim_')) {
       status = 'SENT';
     } else if (conv.platform === 'FACEBOOK') {
-      const channel = getFbChannel();
+      const channel = (conv.channel_id ? getFbChannelById(conv.channel_id) : null) || getFbChannel();
       if (!channel?.access_token) {
         status = 'FAILED'; warning = 'Chưa cấu hình Page Access Token nên tin chưa được gửi tới khách.';
       } else {
@@ -508,6 +562,59 @@ router.get('/channels', (req, res) => {
   }
 });
 
+router.post('/channels', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const blank = v => (v === undefined || v === null || String(v).trim() === '' ? '' : String(v).trim());
+    const name = blank(req.body?.name);
+    const page_id = blank(req.body?.page_id);
+    const rawToken = blank(req.body?.access_token);
+    const verify_token = blank(req.body?.verify_token) || DEFAULT_VERIFY_TOKEN;
+    const app_secret = blank(req.body?.app_secret);
+
+    if (!name) return res.status(400).json({ error: 'Vui lòng nhập Tên Fanpage' });
+    if (!page_id || !/^\d{5,30}$/.test(page_id)) return res.status(400).json({ error: 'Page ID Facebook chỉ gồm chữ số (5–30 ký tự)' });
+
+    const dup = db.prepare("SELECT id, name FROM chat_channels WHERE platform = 'FACEBOOK' AND page_id = ?").get(page_id);
+    if (dup) return res.status(400).json({ error: `Page ID ${page_id} đã tồn tại ở kênh "${dup.name}"` });
+
+    const { token: finalToken, exchangedNote } = rawToken
+      ? await resolvePageAccessToken(page_id, rawToken, app_secret)
+      : { token: '', exchangedNote: '' };
+
+    const id = `channel_fb_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    db.prepare(`
+      INSERT INTO chat_channels (id, platform, name, page_id, access_token, verify_token, app_secret, status)
+      VALUES (?, 'FACEBOOK', ?, ?, ?, ?, ?, 'ACTIVE')
+    `).run(id, name, page_id, finalToken, verify_token, app_secret);
+
+    let subscribed = null, subscribe_error = null;
+    if (page_id && finalToken) {
+      try {
+        const s = await graph(`/${page_id}/subscribed_apps?subscribed_fields=messages,messaging_postbacks`, finalToken, { method: 'POST' });
+        subscribed = !!s.success;
+        if (s.error) subscribe_error = s.error.message;
+      } catch (e) { subscribed = false; subscribe_error = e.message; }
+    }
+    res.status(201).json({ success: true, id, subscribed, subscribe_error, token_exchanged: exchangedNote });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/channels/:id', requireRole('ADMIN'), (req, res) => {
+  try {
+    const ch = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id);
+    if (!ch) return res.status(404).json({ error: 'Không tìm thấy kênh' });
+    if (ch.id === 'channel_fb_main') {
+      return res.status(400).json({ error: 'Không thể xóa kênh Fanpage chính mặc định (chỉ có thể chỉnh sửa hoặc xóa các Fanpage phụ).' });
+    }
+    db.prepare('DELETE FROM chat_channels WHERE id = ?').run(ch.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
   try {
     const blank = v => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim());
@@ -526,39 +633,11 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
     // Tự động chuyển User Access Token -> Page Access Token vĩnh viễn cho đúng Page ID
     if (existingCh.platform === 'FACEBOOK' && finalPageId && (finalToken || existingCh.access_token)) {
       const candidateToken = finalToken || existingCh.access_token;
-      try {
-        const me = await graph('/me?fields=id,name', candidateToken);
-        if (me && me.id && String(me.id) !== String(finalPageId)) {
-          let userToken = candidateToken;
-          // Bước 1: Nếu có App Secret, đổi sang Long-lived User Token trước để Page Token thành vĩnh viễn (Never expire)
-          if (finalSecret) {
-            const appInfo = await graph('/app?fields=id', userToken).catch(() => null);
-            if (appInfo && appInfo.id) {
-              const ex = await graph(
-                `/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appInfo.id)}&client_secret=${encodeURIComponent(finalSecret)}&fb_exchange_token=${encodeURIComponent(userToken)}`,
-                userToken
-              ).catch(() => null);
-              if (ex && ex.access_token) userToken = ex.access_token;
-            }
-          }
-          // Bước 2: Lấy Page Access Token của đúng Page ID
-          let pageTok = '';
-          const directPage = await graph(`/${encodeURIComponent(finalPageId)}?fields=access_token,name`, userToken).catch(() => null);
-          if (directPage && directPage.access_token) {
-            pageTok = directPage.access_token;
-          } else {
-            const accs = await graph('/me/accounts?fields=id,name,access_token&limit=50', userToken).catch(() => null);
-            const hit = (accs?.data || []).find(p => String(p.id) === String(finalPageId) && p.access_token);
-            if (hit) pageTok = hit.access_token;
-          }
-          if (pageTok) {
-            finalToken = pageTok;
-            tokenExchangedNote = finalSecret
-              ? 'Đã tự động đổi User Token sang Page Access Token vĩnh viễn!'
-              : 'Đã tự động đổi User Token sang Page Access Token!';
-          }
-        }
-      } catch (_) {}
+      const resolved = await resolvePageAccessToken(finalPageId, candidateToken, finalSecret);
+      if (resolved.exchangedNote) {
+        finalToken = resolved.token;
+        tokenExchangedNote = resolved.exchangedNote;
+      }
     }
 
     const r = db.prepare(`
@@ -611,6 +690,13 @@ router.post('/channels/:id/check', requireRole('ADMIN'), async (req, res) => {
     if (dbg?.data) {
       add('Có quyền pages_messaging', scopes.includes('pages_messaging'), scopes.includes('pages_messaging') ? '' : 'Thiếu quyền → không nhận/gửi được tin');
       add('Có quyền pages_manage_engagement (Auto First-Comment)', scopes.includes('pages_manage_engagement'), scopes.includes('pages_manage_engagement') ? '' : 'Thiếu quyền → không tự thả bình luận đầu tiên / trả lời bình luận được');
+      const exp = Number(dbg.data.expires_at || 0);
+      if (exp === 0) {
+        add('Thời hạn Token', true, 'Không bao giờ hết hạn (Vĩnh viễn)');
+      } else {
+        const expStr = new Date(exp * 1000).toLocaleString('vi-VN');
+        out.warnings.push(`Token này là bản tạm thời (hết hạn lúc ${expStr}). Hãy dán User Access Token (cùng App Secret) rồi bấm Lưu để ERP tự đổi sang Page Token vĩnh viễn!`);
+      }
     }
 
     const subs = await graph(`/${ch.page_id}/subscribed_apps`, ch.access_token).catch(() => ({ data: [] }));
@@ -635,24 +721,17 @@ async function syncFacebookConversations({ force = false } = {}) {
   if (!force && now - lastFbSyncAt < 10000) {
     return { skipped: true, synced_conversations: 0, new_messages: 0 };
   }
-  const ch = getFbChannel();
-  if (!ch || !ch.page_id || !ch.access_token) {
-    throw new Error('Chưa cấu hình Page ID hoặc Page Access Token');
+  const channels = getAllFbChannels();
+  if (!channels.length) {
+    throw new Error('Chưa cấu hình Page ID hoặc Page Access Token cho Fanpage Facebook nào');
   }
   lastFbSyncAt = now;
 
-  const data = await graph(
-    `/${ch.page_id}/conversations?limit=25&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time,attachments}`,
-    ch.access_token,
-    { timeoutMs: 12000 }
-  );
-  if (data.error) throw new Error(data.error.message || 'Lỗi gọi Facebook Graph API');
-
-  const convs = Array.isArray(data.data) ? data.data : [];
   let syncedConvs = 0;
   let newMsgs = 0;
+  const pageErrors = [];
 
-  const findConv = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ?");
+  const findConv = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ? AND (channel_id = ? OR channel_id IS NULL)");
   const insertConv = db.prepare(`
     INSERT INTO chat_conversations (id, channel_id, platform, sender_id, sender_name, last_message, last_message_at, unread_count)
     VALUES (?, ?, 'FACEBOOK', ?, ?, ?, ?, 0)
@@ -663,7 +742,8 @@ async function syncFacebookConversations({ force = false } = {}) {
   `);
   const updateConv = db.prepare(`
     UPDATE chat_conversations
-    SET sender_name = CASE WHEN ? != '' THEN ? ELSE sender_name END,
+    SET channel_id = COALESCE(channel_id, ?),
+        sender_name = CASE WHEN ? != '' THEN ? ELSE sender_name END,
         last_message = ?, last_message_at = ?,
         unread_count = unread_count + ?,
         updated_at = CURRENT_TIMESTAMP
@@ -676,56 +756,73 @@ async function syncFacebookConversations({ force = false } = {}) {
     return d.toISOString().replace('T', ' ').slice(0, 19);
   };
 
-  db.transaction(() => {
-    for (const c of convs) {
-      const participants = c.participants?.data || [];
-      const customer = participants.find(p => String(p.id) !== String(ch.page_id));
-      if (!customer || !customer.id) continue;
-
-      const psid = String(customer.id);
-      const customerName = customer.name || `Khách Facebook (${psid.slice(-4)})`;
-      const rawMsgs = (c.messages?.data || []).slice().reverse(); // cũ → mới
-      if (rawMsgs.length === 0) continue;
-
-      let existing = findConv.get(psid);
-      let convId = existing?.id;
-      const latestRaw = rawMsgs[rawMsgs.length - 1];
-      const latestText = String(latestRaw.message || '').slice(0, 5000) || (latestRaw.attachments?.data?.length ? '[Hình ảnh / tệp đính kèm]' : '');
-      const latestTime = toSqliteUtc(latestRaw.created_time || c.updated_time);
-
-      if (!convId) {
-        convId = generateId('conv');
-        insertConv.run(convId, ch.id, psid, customerName, latestText, latestTime);
+  for (const ch of channels) {
+    try {
+      const data = await graph(
+        `/${ch.page_id}/conversations?limit=25&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time,attachments}`,
+        ch.access_token,
+        { timeoutMs: 12000 }
+      );
+      if (data.error) {
+        pageErrors.push(`${ch.name}: ${data.error.message}`);
+        continue;
       }
 
-      let addedCustomerMsgs = 0;
-      for (const m of rawMsgs) {
-        const isPage = String(m.from?.id) === String(ch.page_id);
-        const hasAtt = Array.isArray(m.attachments?.data) && m.attachments.data.length > 0;
-        const text = String(m.message || '').slice(0, 5000) || (hasAtt ? '[Hình ảnh / tệp đính kèm]' : '');
-        if (!text) continue;
-        const attJson = hasAtt ? JSON.stringify(m.attachments.data) : '[]';
-        const suggested = !isPage ? analyzeMessageForPrintingOrder(text) : null;
-        const createdUtc = toSqliteUtc(m.created_time);
+      const convs = Array.isArray(data.data) ? data.data : [];
+      db.transaction(() => {
+        for (const c of convs) {
+          const participants = c.participants?.data || [];
+          const customer = participants.find(p => String(p.id) !== String(ch.page_id));
+          if (!customer || !customer.id) continue;
 
-        const r = insertMsg.run(
-          generateId('msg'), convId, isPage ? 'AGENT' : 'CUSTOMER',
-          m.from?.name || (isPage ? ch.name : customerName),
-          text, attJson, suggested ? JSON.stringify(suggested) : null,
-          m.id || null, createdUtc
-        );
-        if (r.changes > 0) {
-          newMsgs++;
-          if (!isPage && existing) addedCustomerMsgs++;
+          const psid = String(customer.id);
+          const customerName = customer.name || `Khách Facebook (${psid.slice(-4)})`;
+          const rawMsgs = (c.messages?.data || []).slice().reverse(); // cũ → mới
+          if (rawMsgs.length === 0) continue;
+
+          let existing = findConv.get(psid, ch.id);
+          let convId = existing?.id;
+          const latestRaw = rawMsgs[rawMsgs.length - 1];
+          const latestText = String(latestRaw.message || '').slice(0, 5000) || (latestRaw.attachments?.data?.length ? '[Hình ảnh / tệp đính kèm]' : '');
+          const latestTime = toSqliteUtc(latestRaw.created_time || c.updated_time);
+
+          if (!convId) {
+            convId = generateId('conv');
+            insertConv.run(convId, ch.id, psid, customerName, latestText, latestTime);
+          }
+
+          let addedCustomerMsgs = 0;
+          for (const m of rawMsgs) {
+            const isPage = String(m.from?.id) === String(ch.page_id);
+            const hasAtt = Array.isArray(m.attachments?.data) && m.attachments.data.length > 0;
+            const text = String(m.message || '').slice(0, 5000) || (hasAtt ? '[Hình ảnh / tệp đính kèm]' : '');
+            if (!text) continue;
+            const attJson = hasAtt ? JSON.stringify(m.attachments.data) : '[]';
+            const suggested = !isPage ? analyzeMessageForPrintingOrder(text) : null;
+            const createdUtc = toSqliteUtc(m.created_time);
+
+            const r = insertMsg.run(
+              generateId('msg'), convId, isPage ? 'AGENT' : 'CUSTOMER',
+              m.from?.name || (isPage ? ch.name : customerName),
+              text, attJson, suggested ? JSON.stringify(suggested) : null,
+              m.id || null, createdUtc
+            );
+            if (r.changes > 0) {
+              newMsgs++;
+              if (!isPage && existing) addedCustomerMsgs++;
+            }
+          }
+
+          updateConv.run(ch.id, customerName, customerName, latestText, latestTime, addedCustomerMsgs, convId);
+          syncedConvs++;
         }
-      }
-
-      updateConv.run(customerName, customerName, latestText, latestTime, addedCustomerMsgs, convId);
-      syncedConvs++;
+      })();
+    } catch (e) {
+      pageErrors.push(`${ch.name}: ${e.message}`);
     }
-  })();
+  }
 
-  return { synced_conversations: syncedConvs, new_messages: newMsgs };
+  return { synced_conversations: syncedConvs, new_messages: newMsgs, synced_pages: channels.length, errors: pageErrors };
 }
 
 router.post('/sync/facebook', async (req, res) => {

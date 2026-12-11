@@ -31,7 +31,7 @@
   Object.assign(App, {
     stateCSKH: {
       conversations: [], currentConvId: null, currentConv: null, currentMessages: [],
-      filterPlatform: 'ALL', searchQuery: '', latestAiExtracted: null,
+      filterPlatform: 'ALL', filterChannelId: 'ALL', searchQuery: '', latestAiExtracted: null,
       aiCache: {}, // { [convId]: { lastMsgId, resp } } - tránh gọi AI lặp lại khi chuyển qua lại giữa các chat
       pollingTimer: null, searchTimer: null, toastTimer: null, lastChannelCheckAt: 0
     },
@@ -68,6 +68,7 @@
         const platformParam = S.filterPlatform === 'UNREAD' ? 'ALL' : S.filterPlatform;
         let url = `/api/cskh/conversations?platform=${encodeURIComponent(platformParam)}`;
         if (S.filterPlatform === 'UNREAD') url += '&unread_only=1';
+        if (S.filterChannelId && S.filterChannelId !== 'ALL') url += `&channel_id=${encodeURIComponent(S.filterChannelId)}`;
         if (S.searchQuery) url += `&q=${encodeURIComponent(S.searchQuery)}`;
         S.conversations = await this.cskhFetch(url);
         if (S.currentConvId) S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
@@ -141,13 +142,28 @@
           this.cskhFetch('/api/cskh/channels').catch(() => []),
           this.cskhFetch('/api/cskh/zalo/status').catch(() => ({ connected: false }))
         ]);
-        const fbOk = !!channels.find(c => c.platform === 'FACEBOOK' && c.connected);
+        const fbPages = (channels || []).filter(c => c.platform === 'FACEBOOK' && c.connected);
+        const fbOk = fbPages.length > 0;
         const zaloOk = !!zalo?.connected;
-        el.textContent = `${fbOk ? '🟢' : '⚪'} FB • ${zaloOk ? '🟢' : '⚪'} Zalo`;
+        const fbLabel = fbPages.length > 1 ? `FB (${fbPages.length} Page)` : 'FB';
+        el.textContent = `${fbOk ? '🟢' : '⚪'} ${fbLabel} • ${zaloOk ? '🟢' : '⚪'} Zalo`;
         const anyOk = fbOk || zaloOk;
         el.style.background = anyOk ? 'rgba(34,197,94,0.16)' : 'rgba(244,63,94,0.16)';
         el.style.color = anyOk ? '#4ade80' : '#fb7185';
-        el.title = `Facebook: ${fbOk ? 'Đã kết nối' : 'Chưa kết nối'} | Zalo Cá Nhân: ${zaloOk ? 'Đã kết nối' : 'Chưa kết nối'}`;
+        el.title = `Facebook: ${fbOk ? fbPages.map(p => p.name).join(', ') : 'Chưa kết nối'} | Zalo Cá Nhân: ${zaloOk ? 'Đã kết nối' : 'Chưa kết nối'}`;
+
+        const sel = document.getElementById('cskh-channel-filter');
+        if (sel) {
+          if (fbPages.length > 1) {
+            const cur = this.stateCSKH.filterChannelId || 'ALL';
+            sel.style.display = 'block';
+            sel.innerHTML = `<option value="ALL">📘 Tất cả ${fbPages.length} Fanpage Facebook</option>` +
+              fbPages.map(p => `<option value="${esc(p.id)}" ${cur === p.id ? 'selected' : ''}>📘 ${esc(p.name)}</option>`).join('');
+          } else {
+            sel.style.display = 'none';
+            this.stateCSKH.filterChannelId = 'ALL';
+          }
+        }
       } catch (_) {}
     },
 
@@ -203,6 +219,7 @@
               <div style="font-size:11.8px; color:${unread ? 'var(--text-main)' : 'var(--text-muted)'}; font-weight:${unread ? '600' : '400'}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
                 ${c.customer_id ? '<span style="color:#4ade80;">✓ </span>' : ''}${esc(c.last_message || '')}
               </div>
+              ${c.platform === 'FACEBOOK' && c.channel_name ? `<div style="font-size:10px; color:#38bdf8; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">📘 ${esc(c.channel_name)}</div>` : ''}
             </div>
             ${unread ? `<span style="background:var(--accent-rose); color:#fff; font-size:10px; font-weight:800; border-radius:10px; padding:2px 6px; flex-shrink:0;">${c.unread_count}</span>` : ''}
           </div>`;
@@ -227,7 +244,7 @@
       if (conv) {
         document.getElementById('cskh-current-name').textContent = conv.sender_name || 'Khách hàng';
         document.getElementById('cskh-current-avatar').textContent = (conv.sender_name || 'K').charAt(0).toUpperCase();
-        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}${conv.customer_name ? ' • KH ERP: ' + conv.customer_name : ''}`;
+        document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${conv.channel_name ? ' (' + conv.channel_name + ')' : ''}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}${conv.customer_name ? ' • KH ERP: ' + conv.customer_name : ''}`;
         document.getElementById('cskh-chat-actions').style.display = 'flex';
         document.getElementById('cskh-reply-box').style.display = 'block';
         this.renderCSKHCustomerProfile(conv);
@@ -614,6 +631,11 @@
       this.stateCSKH.filterPlatform = platform;
       document.querySelectorAll('.cskh-filter-btn').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
+      this.loadCSKHConversations();
+    },
+
+    setCSKHChannelFilter(channelId) {
+      this.stateCSKH.filterChannelId = channelId || 'ALL';
       this.loadCSKHConversations();
     },
 

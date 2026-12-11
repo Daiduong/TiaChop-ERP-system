@@ -75,7 +75,9 @@ db.exec(`
   "ALTER TABLE fanpage_ai_posts ADD COLUMN workflow_run_id TEXT DEFAULT ''",
   "ALTER TABLE fanpage_ai_posts ADD COLUMN content_pillar TEXT DEFAULT 'TIPS'",
   "ALTER TABLE fanpage_ai_posts ADD COLUMN first_comment TEXT DEFAULT ''",
-  "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_first_comment_id TEXT DEFAULT ''"
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_first_comment_id TEXT DEFAULT ''",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN target_channel_ids TEXT DEFAULT '[]'",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_post_ids_json TEXT DEFAULT '{}'"
 ].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
@@ -115,8 +117,38 @@ function getFanpageSettings() {
   return cfg;
 }
 
-function getFacebookChannel() {
-  return db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' ORDER BY updated_at DESC LIMIT 1").get() || null;
+function getAllFacebookChannels() {
+  return db.prepare(`
+    SELECT * FROM chat_channels
+    WHERE platform = 'FACEBOOK' AND status = 'ACTIVE'
+      AND page_id IS NOT NULL AND TRIM(page_id) != ''
+      AND access_token IS NOT NULL AND TRIM(access_token) != ''
+    ORDER BY (id = 'channel_fb_main') DESC, created_at ASC
+  `).all();
+}
+
+function getFacebookChannel(channelId = '') {
+  if (channelId) {
+    const exact = db.prepare("SELECT * FROM chat_channels WHERE id = ? AND platform = 'FACEBOOK'").get(String(channelId));
+    if (exact) return exact;
+  }
+  const all = getAllFacebookChannels();
+  return all[0] || db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' ORDER BY updated_at DESC LIMIT 1").get() || null;
+}
+
+function parseJsonSafe(str, fallback) {
+  try { return JSON.parse(str || ''); } catch (_) { return fallback; }
+}
+
+function resolveTargetChannelsForPost(post) {
+  const all = getAllFacebookChannels();
+  if (!all.length) return [];
+  const ids = parseJsonSafe(post?.target_channel_ids, []);
+  if (Array.isArray(ids) && ids.length > 0) {
+    const matched = all.filter(c => ids.includes(c.id));
+    if (matched.length > 0) return matched;
+  }
+  return all;
 }
 
 function getVnNow() {
@@ -473,104 +505,172 @@ async function pollVideoInteraction(postId, interactionId) {
 // ==========================================
 // 6. NHÂN VIÊN AI #5: PUBLISHER ĐĂNG BÀI LÊN FACEBOOK FANPAGE
 // ==========================================
-async function publishPostToFacebook(postId) {
-  const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
-  if (!post) throw new Error('Không tìm thấy bài viết');
-  const ch = getFacebookChannel();
-  if (!ch || !ch.page_id || !ch.access_token) {
-    throw new Error('Chưa kết nối Fanpage Facebook (thiếu Page ID hoặc Page Access Token trong Quản Trị → Kết Nối CSKH).');
-  }
-
-  const fullCaption = [post.content, post.hashtags].filter(Boolean).join('\n\n').trim();
+async function publishSinglePage(post, fullCaption, ch) {
   const baseUrl = `https://graph.facebook.com/v20.0/${encodeURIComponent(ch.page_id)}`;
   let fbResp = null;
 
-  try {
-    if (post.media_type === 'VIDEO' && post.video_url) {
-      if (/^https?:\/\//i.test(post.video_url)) {
-        // Video lưu trên Google Drive hoặc URL ngoài -> gửi trực tiếp file_url cho Facebook kéo về
-        const driveId = gdrive.extractDriveFileId(post.video_url);
-        const fbFileUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.video_url;
-        const r = await fetch(`${baseUrl}/videos`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            access_token: ch.access_token,
-            file_url: fbFileUrl,
-            description: fullCaption,
-            title: post.title || 'In Tia Chớp'
-          })
-        });
-        fbResp = await r.json();
-        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
-      } else {
-        const localVid = path.join(__dirname, '..', post.video_url.replace(/^\/+/, ''));
-        if (!fs.existsSync(localVid)) throw new Error('Không tìm thấy file video trên máy chủ');
-        const form = new FormData();
-        form.append('access_token', ch.access_token);
-        form.append('description', fullCaption);
-        form.append('title', post.title || 'In Tia Chớp');
-        form.append('source', new Blob([fs.readFileSync(localVid)], { type: 'video/mp4' }), path.basename(localVid));
-        const r = await fetch(`${baseUrl}/videos`, { method: 'POST', body: form });
-        fbResp = await r.json();
-        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
-      }
-    } else if (post.media_type === 'IMAGE' && post.media_url) {
-      if (/^https?:\/\//i.test(post.media_url)) {
-        const driveId = gdrive.extractDriveFileId(post.media_url);
-        const fbImgUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.media_url;
-        const r = await fetch(`${baseUrl}/photos`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            access_token: ch.access_token,
-            url: fbImgUrl,
-            caption: fullCaption
-          })
-        });
-        fbResp = await r.json();
-        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
-      } else {
-        const localImg = path.join(__dirname, '..', post.media_url.replace(/^\/+/, ''));
-        if (!fs.existsSync(localImg)) throw new Error('Không tìm thấy file ảnh trên máy chủ');
-        const mime = localImg.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
-        const form = new FormData();
-        form.append('access_token', ch.access_token);
-        form.append('caption', fullCaption);
-        form.append('source', new Blob([fs.readFileSync(localImg)], { type: mime }), path.basename(localImg));
-        const r = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
-        fbResp = await r.json();
-        if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
-      }
-    } else {
-      const r = await fetch(`${baseUrl}/feed`, {
+  if (post.media_type === 'VIDEO' && post.video_url) {
+    if (/^https?:\/\//i.test(post.video_url)) {
+      const driveId = gdrive.extractDriveFileId(post.video_url);
+      const fbFileUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.video_url;
+      const r = await fetch(`${baseUrl}/videos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: fullCaption, access_token: ch.access_token })
+        body: JSON.stringify({
+          access_token: ch.access_token,
+          file_url: fbFileUrl,
+          description: fullCaption,
+          title: post.title || 'In Tia Chớp'
+        })
       });
       fbResp = await r.json();
       if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    } else {
+      const localVid = path.join(__dirname, '..', post.video_url.replace(/^\/+/, ''));
+      if (!fs.existsSync(localVid)) throw new Error('Không tìm thấy file video trên máy chủ');
+      const form = new FormData();
+      form.append('access_token', ch.access_token);
+      form.append('description', fullCaption);
+      form.append('title', post.title || 'In Tia Chớp');
+      form.append('source', new Blob([fs.readFileSync(localVid)], { type: 'video/mp4' }), path.basename(localVid));
+      const r = await fetch(`${baseUrl}/videos`, { method: 'POST', body: form });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
     }
-
-    const fbPostId = fbResp.post_id || fbResp.id || '';
-    const fcResult = await postFirstCommentToFacebook(post, fbPostId, ch);
-    const firstCommentId = fcResult.comment_id || '';
-    const savedFirstComment = fcResult.message || post.first_comment || '';
-
-    db.prepare(`
-      UPDATE fanpage_ai_posts
-      SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP, fb_post_id = ?, first_comment = ?, fb_first_comment_id = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(fbPostId, savedFirstComment, firstCommentId, fcResult.error ? `First Comment lỗi: ${fcResult.error}` : '', post.id);
-    logAgent('PUBLISHER', 'Đăng bài thành công lên Fanpage', `${post.title} (FB ID: ${fbPostId})`);
-    notifyFanpageTelegram(`🚀 <b>AI FANPAGE ĐÃ TỰ ĐĂNG BÀI THÀNH CÔNG!</b>\n📝 <b>${post.title}</b>${firstCommentId ? '\n💬 Đã tự thả Bình luận đầu tiên kèm thông tin liên hệ!' : (fcResult.error ? `\n⚠️ Lỗi thả bình luận đầu tiên: ${fcResult.error}` : '')}\n🔗 FB Post ID: <code>${fbPostId}</code>`).catch(() => {});
-    return { success: true, fb_post_id: fbPostId, fb_first_comment_id: firstCommentId, first_comment_error: fcResult.error || '' };
-  } catch (err) {
-    db.prepare("UPDATE fanpage_ai_posts SET status = 'FAILED', fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(err.message, post.id);
-    logAgent('PUBLISHER', 'Đăng bài lên Fanpage thất bại', `${post.title}: ${err.message}`, 'ERROR');
-    throw err;
+  } else if (post.media_type === 'IMAGE' && post.media_url) {
+    if (/^https?:\/\//i.test(post.media_url)) {
+      const driveId = gdrive.extractDriveFileId(post.media_url);
+      const fbImgUrl = driveId ? gdrive.buildDriveLinks(driveId).direct_url : post.media_url;
+      const r = await fetch(`${baseUrl}/photos`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          access_token: ch.access_token,
+          url: fbImgUrl,
+          caption: fullCaption
+        })
+      });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    } else {
+      const localImg = path.join(__dirname, '..', post.media_url.replace(/^\/+/, ''));
+      if (!fs.existsSync(localImg)) throw new Error('Không tìm thấy file ảnh trên máy chủ');
+      const mime = localImg.endsWith('.jpg') ? 'image/jpeg' : 'image/png';
+      const form = new FormData();
+      form.append('access_token', ch.access_token);
+      form.append('caption', fullCaption);
+      form.append('source', new Blob([fs.readFileSync(localImg)], { type: mime }), path.basename(localImg));
+      const r = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
+      fbResp = await r.json();
+      if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
+    }
+  } else {
+    const r = await fetch(`${baseUrl}/feed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: fullCaption, access_token: ch.access_token })
+    });
+    fbResp = await r.json();
+    if (!r.ok || fbResp.error) throw new Error(fbResp.error?.message || `Facebook API lỗi ${r.status}`);
   }
+
+  const fbPostId = fbResp.post_id || fbResp.id || '';
+  const fcResult = await postFirstCommentToFacebook(post, fbPostId, ch);
+  return {
+    channel_id: ch.id,
+    page_id: ch.page_id,
+    page_name: ch.name || ch.page_id,
+    fb_post_id: fbPostId,
+    fb_first_comment_id: fcResult.comment_id || '',
+    first_comment_message: fcResult.message || '',
+    first_comment_error: fcResult.error || ''
+  };
+}
+
+async function publishPostToFacebook(postId) {
+  const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+  if (!post) throw new Error('Không tìm thấy bài viết');
+  const targets = resolveTargetChannelsForPost(post);
+  if (!targets.length) {
+    throw new Error('Chưa kết nối Fanpage Facebook nào (thiếu Page ID hoặc Page Access Token trong Quản Trị → Kết Nối CSKH).');
+  }
+
+  const fullCaption = [post.content, post.hashtags].filter(Boolean).join('\n\n').trim();
+  const resultsMap = parseJsonSafe(post.fb_post_ids_json, {});
+  const okList = [];
+  const errList = [];
+  let savedFirstComment = post.first_comment || '';
+
+  for (const ch of targets) {
+    try {
+      const resPage = await publishSinglePage(post, fullCaption, ch);
+      resultsMap[ch.id] = {
+        page_id: resPage.page_id,
+        page_name: resPage.page_name,
+        fb_post_id: resPage.fb_post_id,
+        fb_first_comment_id: resPage.fb_first_comment_id,
+        error: resPage.first_comment_error ? `First Comment lỗi: ${resPage.first_comment_error}` : ''
+      };
+      if (resPage.first_comment_message) savedFirstComment = resPage.first_comment_message;
+      okList.push(resPage);
+      logAgent('PUBLISHER', `Đăng bài thành công lên ${ch.name}`, `${post.title} (FB ID: ${resPage.fb_post_id})`);
+    } catch (pageErr) {
+      resultsMap[ch.id] = {
+        page_id: ch.page_id,
+        page_name: ch.name || ch.page_id,
+        fb_post_id: '',
+        fb_first_comment_id: '',
+        error: pageErr.message
+      };
+      errList.push(`${ch.name}: ${pageErr.message}`);
+      logAgent('PUBLISHER', `Đăng bài lên ${ch.name} thất bại`, `${post.title}: ${pageErr.message}`, 'ERROR');
+    }
+  }
+
+  if (okList.length === 0) {
+    const combinedErr = errList.join(' | ');
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'FAILED', fb_error = ?, fb_post_ids_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(combinedErr, JSON.stringify(resultsMap), post.id);
+    throw new Error(combinedErr || 'Đăng bài thất bại trên tất cả Fanpage');
+  }
+
+  const primary = okList[0];
+  const fcErrors = okList.filter(x => x.first_comment_error).map(x => `${x.page_name}: First Comment lỗi: ${x.first_comment_error}`);
+  const finalErrorNote = [...errList, ...fcErrors].join(' | ');
+
+  db.prepare(`
+    UPDATE fanpage_ai_posts
+    SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP,
+        fb_post_id = ?, first_comment = ?, fb_first_comment_id = ?,
+        fb_post_ids_json = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    primary.fb_post_id,
+    savedFirstComment,
+    primary.fb_first_comment_id || '',
+    JSON.stringify(resultsMap),
+    finalErrorNote,
+    post.id
+  );
+
+  const pagesSummary = okList.map(x => x.page_name).join(', ');
+  notifyFanpageTelegram(
+    `🚀 <b>AI FANPAGE ĐÃ TỰ ĐĂNG BÀI LÊN ${okList.length}/${targets.length} FANPAGE!</b>\n` +
+    `📝 <b>${post.title}</b>\n` +
+    `📌 Fanpage: <b>${pagesSummary}</b>` +
+    (okList.some(x => x.fb_first_comment_id) ? '\n💬 Đã tự thả Bình luận đầu tiên!' : '') +
+    (finalErrorNote ? `\n⚠️ Lưu ý: ${finalErrorNote}` : '')
+  ).catch(() => {});
+
+  return {
+    success: true,
+    fb_post_id: primary.fb_post_id,
+    fb_first_comment_id: primary.fb_first_comment_id,
+    published_pages: okList.length,
+    total_pages: targets.length,
+    results: resultsMap,
+    first_comment_error: finalErrorNote
+  };
 }
 
 // ==========================================
@@ -617,16 +717,17 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
   if (!force && cfg.fanpage_ai_auto_reply_comments !== '1') {
     return { skipped: true, replied: 0 };
   }
-  const ch = getFacebookChannel();
-  if (!ch || !ch.page_id || !ch.access_token) {
-    if (force) throw new Error('Chưa kết nối Fanpage Facebook (thiếu Page ID hoặc Access Token).');
+  const allChannels = getAllFacebookChannels();
+  if (!allChannels.length) {
+    if (force) throw new Error('Chưa kết nối Fanpage Facebook nào (thiếu Page ID hoặc Access Token).');
     return { skipped: true, replied: 0 };
   }
+  const channelById = new Map(allChannels.map(c => [c.id, c]));
 
   const publishedPosts = db.prepare(`
-    SELECT id, title, fb_post_id FROM fanpage_ai_posts
+    SELECT id, title, fb_post_id, fb_post_ids_json FROM fanpage_ai_posts
     WHERE status = 'PUBLISHED' AND fb_post_id != ''
-    ORDER BY published_at DESC LIMIT 5
+    ORDER BY published_at DESC LIMIT 8
   `).all();
   if (!publishedPosts.length) return { replied: 0, checked_posts: 0 };
 
@@ -638,79 +739,94 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
   let repliedCount = 0;
   let totalComments = 0;
   const errors = [];
+  let checkedTargets = 0;
+
   for (const post of publishedPosts) {
-    try {
-      const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(post.fb_post_id)}/comments?fields=id,from,message,created_time&limit=20&access_token=${encodeURIComponent(ch.access_token)}`;
-      const r = await fetch(url);
-      const data = await r.json();
-      if (!r.ok || data.error || !Array.isArray(data.data)) {
-        const errMsg = data?.error?.message || `HTTP ${r.status}`;
-        errors.push(`Bài "${post.title}": ${errMsg}`);
-        logAgent('COMMUNITY', '❌ Lỗi đọc bình luận Facebook', `${post.title}: ${errMsg}`, 'ERROR');
-        continue;
+    const map = parseJsonSafe(post.fb_post_ids_json, {});
+    const scanPairs = [];
+    for (const [cid, info] of Object.entries(map || {})) {
+      if (info && info.fb_post_id && channelById.has(cid)) {
+        scanPairs.push({ ch: channelById.get(cid), fbPostId: info.fb_post_id });
       }
+    }
+    if (!scanPairs.length && post.fb_post_id) {
+      scanPairs.push({ ch: allChannels[0], fbPostId: post.fb_post_id });
+    }
 
-      totalComments += data.data.length;
-      for (const cmt of data.data) {
-        if (!cmt.id || !cmt.message) continue;
-        // Bỏ qua bình luận do chính Fanpage tự viết
-        if (cmt.from && String(cmt.from.id) === String(ch.page_id)) continue;
-        const already = db.prepare('SELECT 1 FROM fanpage_comment_replies WHERE comment_id = ?').get(cmt.id);
-        if (already) continue;
-
-        const commenterName = cmt.from?.name || 'anh/chị';
-        let replyText = `Dạ ${company} cảm ơn ${commenterName} đã quan tâm ạ! Em xin phép nhắn tin tư vấn & báo giá chi tiết hoặc anh/chị gọi nhanh Hotline/Zalo ${hotline} để được hỗ trợ ngay nhé!`;
-
-        if (ai) {
-          try {
-            const gen = await ai.interactions.create({
-              model: 'gemini-3.5-flash-lite',
-              input: `Bạn là nhân viên CSKH Fanpage ${company}. Khách tên "${commenterName}" vừa bình luận dưới bài "${post.title}": "${cmt.message}". Hãy viết 1 câu trả lời bình luận ngắn gọn (1-2 câu tiếng Việt thân thiện, xưng em, gọi anh/chị), giải đáp nhanh và mời nhắn tin hoặc gọi Zalo ${hotline} để nhận báo giá tận xưởng.`,
-              store: false
-            });
-            if (gen.output_text && gen.output_text.trim().length >= 10) {
-              replyText = gen.output_text.trim();
-            }
-          } catch (_) {}
+    for (const { ch, fbPostId } of scanPairs) {
+      checkedTargets++;
+      try {
+        const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(fbPostId)}/comments?fields=id,from,message,created_time&limit=20&access_token=${encodeURIComponent(ch.access_token)}`;
+        const r = await fetch(url);
+        const data = await r.json();
+        if (!r.ok || data.error || !Array.isArray(data.data)) {
+          const errMsg = data?.error?.message || `HTTP ${r.status}`;
+          errors.push(`[${ch.name}] "${post.title}": ${errMsg}`);
+          logAgent('COMMUNITY', `❌ Lỗi đọc bình luận (${ch.name})`, `${post.title}: ${errMsg}`, 'ERROR');
+          continue;
         }
 
-        const repRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(cmt.id)}/comments`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: replyText, access_token: ch.access_token })
-        });
-        const repJson = await repRes.json();
-        if (repRes.ok && repJson.id) {
-          db.prepare(`
-            INSERT OR IGNORE INTO fanpage_comment_replies (comment_id, fb_post_id, commenter_name, comment_text, reply_text, reply_id)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `).run(cmt.id, post.fb_post_id, commenterName, String(cmt.message).slice(0, 400), replyText, repJson.id);
-          logAgent('COMMUNITY', `💬 Tự trả lời bình luận của ${commenterName}`, `"${String(cmt.message).slice(0, 60)}" → "${replyText.slice(0, 80)}"`);
-          repliedCount++;
-        } else {
-          const repErr = repJson?.error?.message || `HTTP ${repRes.status}`;
-          errors.push(`Trả lời ${commenterName}: ${repErr}`);
-          logAgent('COMMUNITY', `❌ Lỗi trả lời bình luận của ${commenterName}`, repErr, 'ERROR');
+        totalComments += data.data.length;
+        for (const cmt of data.data) {
+          if (!cmt.id || !cmt.message) continue;
+          if (cmt.from && String(cmt.from.id) === String(ch.page_id)) continue;
+          const already = db.prepare('SELECT 1 FROM fanpage_comment_replies WHERE comment_id = ?').get(cmt.id);
+          if (already) continue;
+
+          const commenterName = cmt.from?.name || 'anh/chị';
+          let replyText = `Dạ ${company} cảm ơn ${commenterName} đã quan tâm ạ! Em xin phép nhắn tin tư vấn & báo giá chi tiết hoặc anh/chị gọi nhanh Hotline/Zalo ${hotline} để được hỗ trợ ngay nhé!`;
+
+          if (ai) {
+            try {
+              const gen = await ai.interactions.create({
+                model: 'gemini-3.5-flash-lite',
+                input: `Bạn là nhân viên CSKH Fanpage ${ch.name || company}. Khách tên "${commenterName}" vừa bình luận dưới bài "${post.title}": "${cmt.message}". Hãy viết 1 câu trả lời bình luận ngắn gọn (1-2 câu tiếng Việt thân thiện, xưng em, gọi anh/chị), giải đáp nhanh và mời nhắn tin hoặc gọi Zalo ${hotline} để nhận báo giá tận xưởng.`,
+                store: false
+              });
+              if (gen.output_text && gen.output_text.trim().length >= 10) {
+                replyText = gen.output_text.trim();
+              }
+            } catch (_) {}
+          }
+
+          const repRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(cmt.id)}/comments`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: replyText, access_token: ch.access_token })
+          });
+          const repJson = await repRes.json();
+          if (repRes.ok && repJson.id) {
+            db.prepare(`
+              INSERT OR IGNORE INTO fanpage_comment_replies (comment_id, fb_post_id, commenter_name, comment_text, reply_text, reply_id)
+              VALUES (?, ?, ?, ?, ?, ?)
+            `).run(cmt.id, fbPostId, commenterName, String(cmt.message).slice(0, 400), replyText, repJson.id);
+            logAgent('COMMUNITY', `💬 Tự trả lời bình luận của ${commenterName} (${ch.name})`, `"${String(cmt.message).slice(0, 60)}" → "${replyText.slice(0, 80)}"`);
+            repliedCount++;
+          } else {
+            const repErr = repJson?.error?.message || `HTTP ${repRes.status}`;
+            errors.push(`[${ch.name}] Trả lời ${commenterName}: ${repErr}`);
+            logAgent('COMMUNITY', `❌ Lỗi trả lời bình luận (${ch.name})`, repErr, 'ERROR');
+          }
         }
+      } catch (e) {
+        errors.push(`[${ch.name}] "${post.title}": ${e.message}`);
+        logAgent('COMMUNITY', `❌ Lỗi quét bình luận (${ch.name})`, `${post.title}: ${e.message}`, 'ERROR');
       }
-    } catch (e) {
-      errors.push(`Bài "${post.title}": ${e.message}`);
-      logAgent('COMMUNITY', '❌ Lỗi quét bình luận Facebook', `${post.title}: ${e.message}`, 'ERROR');
     }
   }
 
   if (force && repliedCount === 0 && errors.length === 0) {
-    logAgent('COMMUNITY', `Quét bình luận ${publishedPosts.length} bài đã đăng`, `Tìm thấy ${totalComments} bình luận — chưa có bình luận mới của khách cần trả lời.`);
+    logAgent('COMMUNITY', `Quét bình luận ${checkedTargets} lượt đăng (${allChannels.length} Page)`, `Tìm thấy ${totalComments} bình luận — chưa có bình luận mới của khách cần trả lời.`);
   }
 
-  return { replied: repliedCount, checked_posts: publishedPosts.length, total_comments: totalComments, errors };
+  return { replied: repliedCount, checked_posts: checkedTargets, total_comments: totalComments, errors };
 }
 
 // ==========================================
 // 7. QUY TRÌNH DURABLE WORKFLOW TRỌN GÓI:
 //    ANALYZE -> COPYWRITE -> GUARDRAIL (tự sửa nếu <80đ) -> DESIGN -> WAITING_APPROVAL
 // ==========================================
-async function runFullAutopilotPipeline({ customTopic = '', generateImage = true, mediaType = 'IMAGE', pillarCode = '', createdBy = 'AI Autopilot', resumeRunId = null } = {}) {
+async function runFullAutopilotPipeline({ customTopic = '', generateImage = true, mediaType = 'IMAGE', pillarCode = '', targetChannelIds = [], createdBy = 'AI Autopilot', resumeRunId = null } = {}) {
   const cfg = getFanpageSettings();
   let runId = resumeRunId;
   let state = {};
@@ -848,13 +964,16 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
     const scheduledAt = `${vnToday}T${bestSlot}`;
     const existingPost = db.prepare('SELECT id FROM fanpage_ai_posts WHERE id = ?').get(postId);
     if (!existingPost) {
+      const normalizedTargets = Array.isArray(targetChannelIds) && targetChannelIds.length > 0
+        ? targetChannelIds
+        : getAllFacebookChannels().map(c => c.id);
       db.prepare(`
         INSERT INTO fanpage_ai_posts (
           id, title, topic, content, hashtags, media_type, image_prompt, video_prompt,
           media_url, status, scheduled_at, ai_demand_insight, created_by,
           guardrail_score, guardrail_issues, revision_count, ai_original_content, workflow_run_id,
-          content_pillar, first_comment
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          content_pillar, first_comment, target_channel_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         postId,
         draft.title || chosenTopic || 'Bài viết Fanpage AI',
@@ -874,7 +993,8 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         draft.content || '',
         runId,
         draft.content_pillar || 'TIPS',
-        draft.first_comment || ''
+        draft.first_comment || '',
+        JSON.stringify(normalizedTargets)
       );
     }
 
@@ -1017,7 +1137,8 @@ function startFanpageAIScheduler() {
 router.get('/overview', (req, res) => {
   try {
     const cfg = getFanpageSettings();
-    const fb = getFacebookChannel();
+    const fbPages = getAllFacebookChannels();
+    const fb = fbPages[0] || getFacebookChannel();
     const statusFilter = req.query.status || 'ALL';
     const posts = statusFilter && statusFilter !== 'ALL'
       ? db.prepare('SELECT * FROM fanpage_ai_posts WHERE status = ? ORDER BY created_at DESC LIMIT 60').all(statusFilter)
@@ -1035,8 +1156,9 @@ router.get('/overview', (req, res) => {
     try { if (cfg.fanpage_ai_last_analysis_json) lastAnalysis = JSON.parse(cfg.fanpage_ai_last_analysis_json); } catch (_) {}
 
     res.json({
-      fb_connected: !!(fb && fb.page_id && fb.access_token),
-      fb_page_name: fb?.name || '',
+      fb_connected: fbPages.length > 0,
+      fb_page_name: fbPages.length > 1 ? `${fbPages.length} Fanpage (${fbPages.map(p => p.name).join(', ')})` : (fb?.name || ''),
+      fb_pages: fbPages.map(p => ({ id: p.id, name: p.name, page_id: p.page_id })),
       config: {
         autopilot_enabled: cfg.fanpage_ai_autopilot_enabled === '1',
         daily_hour: cfg.fanpage_ai_daily_hour || '08:00',
@@ -1098,13 +1220,14 @@ router.post('/analyze-demand', async (req, res) => {
 
 router.post('/generate-post', async (req, res) => {
   try {
-    const { topic, generate_image = true, media_type = 'IMAGE', pillar_code = '' } = req.body || {};
+    const { topic, generate_image = true, media_type = 'IMAGE', pillar_code = '', target_channel_ids = [] } = req.body || {};
     const actor = req.user?.full_name || req.user?.username || 'Admin';
     const result = await runFullAutopilotPipeline({
       customTopic: topic || '',
       generateImage: !!generate_image,
       mediaType: media_type,
       pillarCode: pillar_code || '',
+      targetChannelIds: Array.isArray(target_channel_ids) ? target_channel_ids : [],
       createdBy: `AI Team (yêu cầu bởi ${actor})`
     });
     res.json({ success: true, ...result });
@@ -1117,10 +1240,13 @@ router.put('/posts/:id', (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
-    const { title, content, hashtags, first_comment, image_prompt, video_prompt, scheduled_at } = req.body || {};
+    const { title, content, hashtags, first_comment, image_prompt, video_prompt, scheduled_at, target_channel_ids } = req.body || {};
+    const nextTargets = Array.isArray(target_channel_ids)
+      ? JSON.stringify(target_channel_ids)
+      : (post.target_channel_ids || '[]');
     db.prepare(`
       UPDATE fanpage_ai_posts
-      SET title = ?, content = ?, hashtags = ?, first_comment = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, updated_at = CURRENT_TIMESTAMP
+      SET title = ?, content = ?, hashtags = ?, first_comment = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, target_channel_ids = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
       title !== undefined ? String(title).trim() : post.title,
@@ -1130,6 +1256,7 @@ router.put('/posts/:id', (req, res) => {
       image_prompt !== undefined ? String(image_prompt) : post.image_prompt,
       video_prompt !== undefined ? String(video_prompt) : post.video_prompt,
       scheduled_at !== undefined ? String(scheduled_at) : post.scheduled_at,
+      nextTargets,
       post.id
     );
     res.json({ success: true });
@@ -1285,9 +1412,12 @@ router.post('/posts/:id/approve', async (req, res) => {
     const actor = req.user?.full_name || req.user?.username || 'Admin';
     const publishNow = !!req.body?.publish_now;
     const sched = req.body?.scheduled_at || post.scheduled_at || getVnNow().toISOString().slice(0, 16);
+    const nextTargets = Array.isArray(req.body?.target_channel_ids)
+      ? JSON.stringify(req.body.target_channel_ids)
+      : (post.target_channel_ids || '[]');
 
-    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(sched, actor, post.id);
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, target_channel_ids = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(sched, nextTargets, actor, post.id);
     logAgent('PUBLISHER', publishNow ? 'Duyệt & đăng ngay' : 'Duyệt & lên lịch tự đăng', `${post.title} (${actor})`);
 
     // #4 Self-Learning: nếu người vận hành có chỉnh sửa bài viết so với bản AI gốc -> tự học quy tắc mới!
@@ -1394,20 +1524,50 @@ router.delete('/posts/:id', (req, res) => {
   }
 });
 
-// Thả bình luận đầu tiên thủ công / chạy bù cho bài đã đăng
+// Thả bình luận đầu tiên thủ công / chạy bù cho bài đã đăng (hỗ trợ đa Fanpage)
 router.post('/posts/:id/first-comment', async (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết.' });
     if (!post.fb_post_id) return res.status(400).json({ error: 'Bài viết chưa có Facebook Post ID (chưa đăng lên Fanpage).' });
-    const ch = getFacebookChannel();
-    if (!ch || !ch.access_token) return res.status(400).json({ error: 'Chưa kết nối Fanpage Facebook (thiếu Access Token).' });
+
+    const allChannels = getAllFacebookChannels();
+    if (!allChannels.length) return res.status(400).json({ error: 'Chưa kết nối Fanpage Facebook nào (thiếu Access Token).' });
+    const channelById = new Map(allChannels.map(c => [c.id, c]));
     const customMsg = String(req.body?.first_comment || '').trim();
-    const out = await postFirstCommentToFacebook(post, post.fb_post_id, ch, customMsg);
-    if (!out.ok) return res.status(400).json({ error: out.error || 'Không thả được bình luận đầu tiên.' });
-    db.prepare("UPDATE fanpage_ai_posts SET first_comment = ?, fb_first_comment_id = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(out.message, out.comment_id, post.id);
-    res.json({ success: true, fb_first_comment_id: out.comment_id, first_comment: out.message });
+    const resultsMap = parseJsonSafe(post.fb_post_ids_json, {});
+
+    const targets = [];
+    for (const [cid, info] of Object.entries(resultsMap || {})) {
+      if (info && info.fb_post_id && !info.fb_first_comment_id && channelById.has(cid)) {
+        targets.push({ cid, ch: channelById.get(cid), fbPostId: info.fb_post_id });
+      }
+    }
+    if (!targets.length && post.fb_post_id && !post.fb_first_comment_id) {
+      targets.push({ cid: allChannels[0].id, ch: allChannels[0], fbPostId: post.fb_post_id });
+    }
+    if (!targets.length) {
+      return res.json({ success: true, fb_first_comment_id: post.fb_first_comment_id, already_done: true });
+    }
+
+    let firstSuccessId = post.fb_first_comment_id || '';
+    let savedMsg = customMsg || post.first_comment || '';
+    const errs = [];
+    for (const t of targets) {
+      const out = await postFirstCommentToFacebook(post, t.fbPostId, t.ch, customMsg);
+      if (out.ok) {
+        if (!firstSuccessId) firstSuccessId = out.comment_id;
+        if (out.message) savedMsg = out.message;
+        resultsMap[t.cid] = { ...(resultsMap[t.cid] || {}), page_id: t.ch.page_id, page_name: t.ch.name, fb_post_id: t.fbPostId, fb_first_comment_id: out.comment_id, error: '' };
+      } else if (out.error) {
+        errs.push(`${t.ch.name}: ${out.error}`);
+      }
+    }
+    if (!firstSuccessId && errs.length) return res.status(400).json({ error: errs.join(' | ') });
+
+    db.prepare("UPDATE fanpage_ai_posts SET first_comment = ?, fb_first_comment_id = ?, fb_post_ids_json = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(savedMsg, firstSuccessId, JSON.stringify(resultsMap), errs.join(' | '), post.id);
+    res.json({ success: true, fb_first_comment_id: firstSuccessId, first_comment: savedMsg, warnings: errs });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

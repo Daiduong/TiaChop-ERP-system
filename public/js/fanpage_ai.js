@@ -2,6 +2,7 @@
 window.FanpageAI = {
   currentFilter: 'PENDING_APPROVAL',
   postsCache: [],
+  fbPages: [],
   pollVideoTimer: null,
 
   esc(s) {
@@ -40,6 +41,7 @@ window.FanpageAI = {
       if (!res.ok) throw new Error(data.error || 'Lỗi tải dữ liệu AI Fanpage');
 
       this.postsCache = data.posts || [];
+      this.fbPages = data.fb_pages || [];
 
       // Cập nhật badge Fanpage & số bài chờ duyệt trên sidebar
       const fbEl = document.getElementById('fp-fb-status');
@@ -219,6 +221,8 @@ window.FanpageAI = {
             </div>
             <textarea id="fp-fc-${p.id}" class="form-control" rows="2" ${(canEdit || (p.status === 'PUBLISHED' && !p.fb_first_comment_id)) ? '' : 'readonly'} style="font-size:12px; line-height:1.4;" placeholder="Để trống hệ thống sẽ tự lấy Thông tin liên hệ cố định khi bật Auto First-Comment...">${this.esc(p.first_comment || '')}</textarea>
           </div>
+
+          ${this.renderPostTargetsHtml(p, canEdit)}
 
           ${mediaHtml}
 
@@ -434,8 +438,48 @@ window.FanpageAI = {
     }
   },
 
+  renderPostTargetsHtml(p, canEdit) {
+    if (canEdit) {
+      if (!this.fbPages || !this.fbPages.length) return '';
+      let savedIds = [];
+      try { savedIds = JSON.parse(p.target_channel_ids || '[]'); } catch (_) { savedIds = []; }
+      const useAll = !Array.isArray(savedIds) || savedIds.length === 0;
+      const checks = this.fbPages.map(pg => {
+        const checked = useAll || savedIds.includes(pg.id);
+        return `
+          <label style="display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:6px; background:var(--bg-card); border:1px solid var(--border-subtle); font-size:11.5px; cursor:pointer;">
+            <input type="checkbox" class="fp-target-chk-${p.id}" value="${this.esc(pg.id)}" ${checked ? 'checked' : ''} style="width:14px; height:14px;">
+            <span>📘 ${this.esc(pg.name)}</span>
+          </label>`;
+      }).join('');
+      return `
+        <div style="margin-top:8px; padding:7px 10px; background:rgba(99,102,241,0.07); border:1px solid rgba(99,102,241,0.25); border-radius:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span style="font-size:11.5px; font-weight:600; color:#a5b4fc;">📌 Đăng lên Fanpage (${this.fbPages.length} Page):</span>
+          ${checks}
+        </div>`;
+    }
+    let map = {};
+    try { map = JSON.parse(p.fb_post_ids_json || '{}'); } catch (_) { map = {}; }
+    const entries = Object.values(map || {});
+    if (!entries.length) return '';
+    return `
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
+        ${entries.map(e => e.fb_post_id
+          ? `<span class="badge" style="background:rgba(34,197,94,0.14); color:#4ade80; font-size:11px; padding:3px 8px;">📘 ${this.esc(e.page_name || e.page_id)}: Đã đăng${e.fb_first_comment_id ? ' • 💬 First Comment' : ''}</span>`
+          : `<span class="badge" style="background:rgba(244,63,94,0.14); color:#fb7185; font-size:11px; padding:3px 8px;">📘 ${this.esc(e.page_name || e.page_id)}: Lỗi (${this.esc(e.error || 'không rõ')})</span>`
+        ).join('')}
+      </div>`;
+  },
+
+  getSelectedTargetChannelIds(postId) {
+    const boxes = document.querySelectorAll(`.fp-target-chk-${postId}`);
+    if (!boxes.length) return [];
+    return Array.from(boxes).filter(b => b.checked).map(b => b.value);
+  },
+
   async savePostEdits(id) {
     try {
+      const targetChannelIds = this.getSelectedTargetChannelIds(id);
       const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -444,7 +488,8 @@ window.FanpageAI = {
           content: document.getElementById(`fp-content-${id}`)?.value || '',
           hashtags: document.getElementById(`fp-tags-${id}`)?.value || '',
           first_comment: document.getElementById(`fp-fc-${id}`)?.value ?? '',
-          scheduled_at: document.getElementById(`fp-sched-${id}`)?.value || ''
+          scheduled_at: document.getElementById(`fp-sched-${id}`)?.value || '',
+          target_channel_ids: targetChannelIds
         })
       });
       const data = await res.json();
@@ -536,16 +581,17 @@ window.FanpageAI = {
     const sched = document.getElementById(`fp-sched-${id}`)?.value || '';
     this.setBanner(publishNow ? '🚀 AI Publisher đang đăng bài lên Fanpage Facebook...' : '⏳ Đang duyệt & lên lịch tự đăng...', 'info');
     try {
+      const targetChannelIds = this.getSelectedTargetChannelIds(id);
       const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ publish_now: publishNow, scheduled_at: sched })
+        body: JSON.stringify({ publish_now: publishNow, scheduled_at: sched, target_channel_ids: targetChannelIds })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi duyệt bài');
       this.setBanner(
         publishNow
-          ? `🚀 Đã đăng thành công lên Fanpage Facebook! (Post ID: ${this.esc(data.fb_post_id || '')})`
+          ? `🚀 Đã đăng thành công lên ${data.published_pages || 1}/${data.total_pages || 1} Fanpage Facebook! (Post ID: ${this.esc(data.fb_post_id || '')})`
           : `✅ Đã duyệt bài! AI Publisher sẽ tự động đăng vào lúc ${this.esc((data.scheduled_at || '').replace('T', ' '))}.`,
         'ok'
       );
