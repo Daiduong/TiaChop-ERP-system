@@ -234,6 +234,7 @@ Object.assign(App, {
               ${!['COMPLETED', 'CANCELLED'].includes(o.status) ? `
                 <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${o.id}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
               ` : ''}
+              <button class="btn btn-secondary btn-sm" onclick="App.copyOrder('${o.id}')" title="Nhân bản / Copy sang đơn hàng mới (in lại đơn cũ)" style="color:#38bdf8;">📋 Copy</button>
               <button class="btn btn-secondary btn-sm" onclick="App.openDeliveryModal('${o.id}')" title="Cập nhật giao hàng & phí ship" style="color:var(--primary-light);">🚚 Giao Hàng</button>
               <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModal('${o.id}', '${o.code}', '${safeCustomerName}', ${o.remaining_amount || 0})" title="Thu tiền cọc / thanh toán">💳 Thu Tiền</button>
               <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}')" title="In Xác Nhận Đơn Hàng / Phiếu Bán">🖨️ Phiếu Bán</button>
@@ -381,6 +382,7 @@ Object.assign(App, {
                 ${!['COMPLETED', 'CANCELLED'].includes(o.status) ? `
                   <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${o.id}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
                 ` : ''}
+                <button class="btn btn-secondary btn-sm" onclick="App.copyOrder('${o.id}')" title="Nhân bản / Copy sang đơn hàng mới (in lại đơn cũ)" style="color:#38bdf8;">📋 Copy</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.openDeliveryModal('${o.id}')" title="Cập nhật giao hàng & phí ship" style="color:var(--primary-light);">🚚 Giao</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModal('${o.id}', '${o.code}', '${safeCustomerName}', ${o.remaining_amount || 0})" title="Thu cọc / Thanh toán">💳 Thu</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}')" title="In Xác Nhận Đơn Hàng / Phiếu Bán">🖨️ Phiếu Bán</button>
@@ -566,6 +568,77 @@ Object.assign(App, {
       document.getElementById('modal-order').classList.add('active');
     } catch (err) {
       alert('Lỗi khi tải đơn hàng: ' + err.message);
+    }
+  },
+
+  async copyOrder(orderId) {
+    try {
+      const res = await fetch(`/api/orders/${orderId}`);
+      const o = await res.json();
+      if (!o || !o.id) {
+        alert('Không tìm thấy đơn hàng để copy!');
+        return;
+      }
+
+      // Chế độ TẠO MỚI hoàn toàn (không ghi đè đơn gốc)
+      this.state.orderModalMode = 'CREATE';
+      this.state.editingOrderId = null;
+
+      document.getElementById('modal-order-title').textContent = `📋 Copy Đơn Hàng (từ ${o.code})`;
+      document.getElementById('modal-order').querySelector('.btn-primary').textContent = '💾 Lưu Đơn Hàng Mới';
+
+      document.getElementById('order-form').reset();
+      const searchEl = document.getElementById('form-order-customer-search');
+      if (searchEl) searchEl.value = '';
+      this.toggleQuickContact(false);
+      this.toggleQuickCustomer(false);
+      this.populateCustomerSelect();
+
+      await new Promise(r => setTimeout(r, 50));
+
+      document.getElementById('form-order-type').value = o.type || 'ORDER';
+      document.getElementById('form-order-customer').value = o.customer_id || '';
+
+      this.onCustomerSelected(o.customer_id);
+      await new Promise(r => setTimeout(r, 50));
+
+      document.getElementById('form-order-contact').value = o.contact_id || '';
+      const now = new Date();
+      document.getElementById('form-order-deadline').value =
+        `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const dtEl = document.getElementById('form-order-delivery-time');
+      if (dtEl) dtEl.value = o.delivery_time_text || '2 - 3 ngày làm việc';
+
+      document.getElementById('form-order-address').value = o.shipping_address || '';
+      document.getElementById('form-order-shipping-fee').value = o.shipping_fee || 0;
+      document.getElementById('form-order-shipping-payer').value = o.shipping_payer || 'CUSTOMER';
+      document.getElementById('form-order-shipping-method').value = o.shipping_method || 'Ahamove';
+      document.getElementById('form-order-tracking-code').value = '';
+      document.getElementById('form-order-recipient-name').value = o.recipient_name || '';
+      document.getElementById('form-order-recipient-phone').value = o.recipient_phone || '';
+      const showCodBox = document.getElementById('form-order-show-cod');
+      if (showCodBox) {
+        showCodBox.checked = (o.show_cod_on_delivery !== undefined && o.show_cod_on_delivery !== null)
+          ? !!o.show_cod_on_delivery
+          : true;
+      }
+      document.getElementById('form-order-discount').value = o.discount_amount || 0;
+      document.getElementById('form-order-vat-rate').value = o.vat_rate ?? 8;
+      document.getElementById('form-order-deposit').value = 0;
+      document.getElementById('form-order-notes').value = o.notes || '';
+
+      const container = document.getElementById('order-items-container');
+      container.innerHTML = '';
+      if (o.items && o.items.length > 0) {
+        o.items.forEach(it => this.addOrderItemRow(it));
+      } else {
+        this.addOrderItemRow();
+      }
+
+      this.calculateOrderTotals();
+      document.getElementById('modal-order').classList.add('active');
+    } catch (err) {
+      alert('Lỗi khi copy đơn hàng: ' + err.message);
     }
   },
 
