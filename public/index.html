@@ -1224,6 +1224,7 @@
               </div>
               <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                 <span id="fp-fb-status" class="badge" style="font-size:11.5px; padding:5px 10px;">⏳ Kiểm tra Fanpage...</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-reply-cmts" onclick="FanpageAI.autoReplyCommentsNow()" title="AI quét & tự trả lời bình luận mới trên các bài đã đăng để kéo tương tác & tăng view">💬 Trả Lời Bình Luận</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-analyze" onclick="FanpageAI.analyzeDemand()">🔍 AI Phân Tích Nhu Cầu</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-fp-run-all" onclick="FanpageAI.generateNewPost()">⚡ AI Soạn Bài + Tạo Ảnh Ngay</button>
               </div>
@@ -1249,14 +1250,22 @@
               </div>
             </div>
 
-            <!-- Thanh giao việc nhanh theo chủ đề tùy chọn + công tắc Autopilot -->
+            <!-- Thanh giao việc nhanh theo chủ đề & tuyến bài tăng tương tác -->
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:10px 12px; background:rgba(15,23,42,0.35); border:1px solid var(--border-subtle); border-radius:10px;">
-              <input type="text" id="fp-custom-topic" class="form-control form-control-sm" style="flex:1; min-width:220px;" placeholder="Nhập chủ đề muốn AI viết (để trống để AI tự phân tích nhu cầu thật)...">
+              <select id="fp-pillar-select" class="form-control form-control-sm" style="width:205px; font-size:12px;" title="Tuyến bài Content Mix 50/30/20 giúp tăng View & Like tự nhiên">
+                <option value="">🎯 Tự xoay vòng 50/30/20</option>
+                <option value="TIPS">💡 Mẹo &amp; Kiến Thức In Ấn</option>
+                <option value="BTS_VIDEO">🎬 Hậu Trường Xưởng / Reels</option>
+                <option value="COMPARE">⚖️ So Sánh Chất Liệu &amp; Giá</option>
+                <option value="CASE_STUDY">⭐ Thành Phẩm &amp; Case Study</option>
+                <option value="SALES">🔥 Ưu Đãi &amp; Chốt Đơn</option>
+              </select>
+              <input type="text" id="fp-custom-topic" class="form-control form-control-sm" style="flex:1; min-width:200px;" placeholder="Nhập chủ đề muốn AI viết (để trống để AI tự phân tích nhu cầu thật)...">
               <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;">
-                <input type="checkbox" id="fp-gen-img-chk" checked> 🎨 Kèm tạo ảnh AI
+                <input type="checkbox" id="fp-gen-img-chk" checked> 🎨 Kèm ảnh AI
               </label>
               <button type="button" class="btn btn-accent btn-sm" onclick="FanpageAI.generateNewPost()">✨ Giao Việc Cho AI</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="FanpageAI.toggleConfigPanel()">⚙️ Lịch &amp; Liên Hệ Cố Định</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="FanpageAI.toggleConfigPanel()">⚙️ Lịch &amp; Liên Hệ</button>
             </div>
 
             <!-- Panel cấu hình Autopilot hàng ngày & Thông tin liên hệ cố định -->
@@ -1285,6 +1294,16 @@
                     <option value="3">3 bài / ngày</option>
                   </select>
                 </div>
+              </div>
+              <div style="display:flex; gap:16px; flex-wrap:wrap; margin-bottom:10px; font-size:12.5px;">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
+                  <input type="checkbox" id="fp-cfg-first-comment" checked style="width:16px; height:16px;">
+                  <span>💬 Tự thả Bình luận đầu tiên (First Comment chứa link &amp; hotline — tránh bị Facebook bóp View)</span>
+                </label>
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
+                  <input type="checkbox" id="fp-cfg-auto-reply" checked style="width:16px; height:16px;">
+                  <span>⚡ Tự trả lời bình luận khách trên bài đã đăng (kéo tương tác &amp; đẩy View)</span>
+                </label>
               </div>
               <div class="form-group" style="margin-bottom:8px;">
                 <label class="form-label">Giọng văn &amp; Định vị thương hiệu Fanpage</label>
@@ -4165,7 +4184,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261209_11';
+      var v = '20261210_1';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

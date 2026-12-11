@@ -397,3 +397,27 @@ test('Google Drive Helper: tách File ID & tạo link xem/nhúng/tải trực ti
   assert.equal(links.direct_url, 'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz');
   assert.ok(links.thumbnail_url.includes(id1));
 });
+
+// ==========================================
+// 9. KIỂM THỬ FANPAGE GROWTH ENGINE (CONTENT MIX 50/30/20 + FIRST COMMENT + AUTO-REPLY)
+// ==========================================
+const fanpageAI = require('../server/fanpage_ai');
+
+test('Fanpage Growth Engine: Content Mix 50/30/20 & schema First-Comment / Auto-Reply Comments', () => {
+  const pillarKeys = Object.keys(fanpageAI.CONTENT_PILLARS || {});
+  assert.equal(pillarKeys.length, 5);
+  // Chọn đích danh pillar hợp lệ
+  const chosen = fanpageAI.pickNextContentPillar('BTS_VIDEO');
+  assert.equal(chosen.code, 'BTS_VIDEO');
+  // Chọn tự động (không truyền preferred) luôn trả về 1 pillar hợp lệ
+  const autoPillar = fanpageAI.pickNextContentPillar('');
+  assert.ok(pillarKeys.includes(autoPillar.code));
+
+  // Kiểm tra các cột mới trên fanpage_ai_posts và bảng fanpage_comment_replies
+  const cols = db.prepare('PRAGMA table_info(fanpage_ai_posts)').all().map(c => c.name);
+  assert.ok(cols.includes('content_pillar'));
+  assert.ok(cols.includes('first_comment'));
+  assert.ok(cols.includes('fb_first_comment_id'));
+  const tbl = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='fanpage_comment_replies'").get();
+  assert.ok(tbl && tbl.name === 'fanpage_comment_replies');
+});

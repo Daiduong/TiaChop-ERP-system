@@ -75,6 +75,10 @@ window.FanpageAI = {
         if (ppd) ppd.value = String(data.config.posts_per_day || 1);
         const bv = document.getElementById('fp-cfg-brand-voice');
         if (bv) bv.value = data.config.brand_voice || '';
+        const fc = document.getElementById('fp-cfg-first-comment');
+        if (fc) fc.checked = data.config.auto_first_comment !== false;
+        const ar = document.getElementById('fp-cfg-auto-reply');
+        if (ar) ar.checked = data.config.auto_reply_comments !== false;
         const cf = document.getElementById('fp-cfg-contact-footer');
         if (cf) cf.value = data.config.contact_footer || '';
         this.contactFooterCache = data.config.contact_footer || '';
@@ -150,8 +154,17 @@ window.FanpageAI = {
       FAILED: { label: '⚠ Lỗi Đăng Bài', bg: 'rgba(244,63,94,0.16)', color: '#fb7185' }
     };
 
+    const pillarLabels = {
+      TIPS: '💡 Mẹo & Kiến thức',
+      BTS_VIDEO: '🎬 Hậu trường / Reels',
+      COMPARE: '⚖️ So sánh chất liệu',
+      CASE_STUDY: '⭐ Case Study',
+      SALES: '🔥 Ưu đãi chốt đơn'
+    };
+
     list.innerHTML = posts.map(p => {
       const st = stMeta[p.status] || stMeta.PENDING_APPROVAL;
+      const pillarTag = pillarLabels[p.content_pillar] || '';
       const canEdit = p.status !== 'PUBLISHED';
       let mediaHtml = '';
       if (p.video_url) {
@@ -177,6 +190,7 @@ window.FanpageAI = {
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
             <div>
               <span class="badge" style="background:${st.bg}; color:${st.color}; font-size:11px; padding:3px 9px;">${st.label}</span>
+              ${pillarTag ? `<span class="badge" style="background:rgba(168,85,247,0.16); color:#c084fc; font-size:11px; padding:3px 8px; margin-left:4px;">${pillarTag}</span>` : ''}
               ${p.guardrail_score > 0 ? `<span class="badge" style="background:${p.guardrail_score >= 85 ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)'}; color:${p.guardrail_score >= 85 ? '#4ade80' : '#fbbf24'}; font-size:11px; padding:3px 8px; margin-left:4px;" title="${this.esc(p.guardrail_issues || 'Đạt chuẩn kiểm duyệt AI Guardrail')}">🛡️ QA ${p.guardrail_score}/100${p.revision_count > 0 ? ` • Tự sửa ${p.revision_count}x` : ''}</span>` : ''}
               ${p.video_status === 'GENERATING' ? '<span class="badge" style="background:rgba(168,85,247,0.2); color:#c084fc; font-size:11px; margin-left:4px;">🎬 Đang render video AI...</span>' : ''}
               <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">
@@ -193,6 +207,13 @@ window.FanpageAI = {
           <input type="text" id="fp-title-${p.id}" class="form-control form-control-sm" value="${this.esc(p.title)}" ${canEdit ? '' : 'readonly'} style="font-weight:700; font-size:14px; margin-bottom:8px;">
           <textarea id="fp-content-${p.id}" class="form-control" rows="6" ${canEdit ? '' : 'readonly'} style="font-size:13px; line-height:1.5; margin-bottom:6px;">${this.esc(p.content)}</textarea>
           <input type="text" id="fp-tags-${p.id}" class="form-control form-control-sm" value="${this.esc(p.hashtags || '')}" ${canEdit ? '' : 'readonly'} style="font-size:12px; color:#38bdf8;">
+
+          <div style="margin-top:8px; padding:8px 10px; background:rgba(14,165,233,0.06); border:1px dashed rgba(56,189,248,0.35); border-radius:8px;">
+            <label class="form-label" style="font-size:11px; margin-bottom:4px; color:#38bdf8;">
+              💬 Bình luận đầu tiên tự động (First Comment — chứa hotline &amp; link để bài chính không bị bóp View)${p.fb_first_comment_id ? ' <strong style="color:#4ade80;">✓ Đã thả bình luận</strong>' : ''}:
+            </label>
+            <textarea id="fp-fc-${p.id}" class="form-control" rows="2" ${canEdit ? '' : 'readonly'} style="font-size:12px; line-height:1.4;" placeholder="Để trống nếu không cần tự thả bình luận đầu tiên...">${this.esc(p.first_comment || '')}</textarea>
+          </div>
 
           ${mediaHtml}
 
@@ -321,7 +342,7 @@ window.FanpageAI = {
       el.innerHTML = '<div style="color:var(--text-muted);">Chưa có nhật ký hoạt động AI.</div>';
       return;
     }
-    const roleIco = { ANALYST: '📊', COPYWRITER: '✍️', DESIGNER: '🎨', VIDEO_PRODUCER: '🎬', PUBLISHER: '🚀', AUTOPILOT: '🤖' };
+    const roleIco = { ANALYST: '📊', COPYWRITER: '✍️', DESIGNER: '🎨', VIDEO_PRODUCER: '🎬', PUBLISHER: '🚀', AUTOPILOT: '🤖', COMMUNITY: '💬' };
     el.innerHTML = logs.map(l => {
       const dt = l.created_at ? new Date(String(l.created_at).replace(' ', 'T') + 'Z').toLocaleString('vi-VN') : '';
       return `
@@ -344,7 +365,9 @@ window.FanpageAI = {
           publish_hour: document.getElementById('fp-cfg-publish-hour')?.value || '10:30',
           posts_per_day: Number(document.getElementById('fp-cfg-posts-per-day')?.value) || 1,
           brand_voice: document.getElementById('fp-cfg-brand-voice')?.value || '',
-          contact_footer: document.getElementById('fp-cfg-contact-footer')?.value || ''
+          contact_footer: document.getElementById('fp-cfg-contact-footer')?.value || '',
+          auto_first_comment: !!document.getElementById('fp-cfg-first-comment')?.checked,
+          auto_reply_comments: !!document.getElementById('fp-cfg-auto-reply')?.checked
         })
       });
       const data = await res.json();
@@ -377,6 +400,7 @@ window.FanpageAI = {
   async generateNewPost(overrideTopic = null) {
     const btn = document.getElementById('btn-fp-run-all');
     const topic = overrideTopic !== null ? overrideTopic : (document.getElementById('fp-custom-topic')?.value?.trim() || '');
+    const pillarCode = document.getElementById('fp-pillar-select')?.value || '';
     const genImg = !!document.getElementById('fp-gen-img-chk')?.checked;
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Đội AI đang làm việc...'; }
     this.setBanner(`⏳ Đội ngũ AI đang phân tích nhu cầu → viết bài${genImg ? ' → tạo ảnh quảng cáo' : ''} (mất khoảng 10–25 giây)...`, 'info');
@@ -384,7 +408,7 @@ window.FanpageAI = {
       const res = await fetch('/api/fanpage-ai/generate-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, generate_image: genImg })
+        body: JSON.stringify({ topic, pillar_code: pillarCode, generate_image: genImg })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Không thể tạo bài AI');
@@ -414,6 +438,7 @@ window.FanpageAI = {
           title: document.getElementById(`fp-title-${id}`)?.value || '',
           content: document.getElementById(`fp-content-${id}`)?.value || '',
           hashtags: document.getElementById(`fp-tags-${id}`)?.value || '',
+          first_comment: document.getElementById(`fp-fc-${id}`)?.value ?? '',
           scheduled_at: document.getElementById(`fp-sched-${id}`)?.value || ''
         })
       });
@@ -422,6 +447,30 @@ window.FanpageAI = {
       this.setBanner('✅ Đã lưu chỉnh sửa bài viết!', 'ok');
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
+    }
+  },
+
+  async autoReplyCommentsNow() {
+    const btn = document.getElementById('btn-fp-reply-cmts');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang quét bình luận...'; }
+    this.setBanner('💬 AI đang quét bình luận mới trên các bài đã đăng và tự động trả lời...', 'info');
+    try {
+      const res = await fetch('/api/fanpage-ai/comments/auto-reply', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi quét bình luận');
+      if (data.skipped) {
+        this.setBanner(`⚠️ ${this.esc(data.reason || 'Chưa kết nối Fanpage Facebook để quét bình luận.')}`, 'warn');
+      } else {
+        const msg = data.replied > 0
+          ? `✅ AI đã tự động trả lời ${data.replied} bình luận mới (quét ${data.checked_posts || 0} bài đã đăng)!`
+          : `✅ Đã quét ${data.checked_posts || 0} bài đã đăng — chưa có bình luận mới cần trả lời.`;
+        this.setBanner(msg, 'ok');
+      }
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '💬 Trả Lời Bình Luận'; }
     }
   },
 
