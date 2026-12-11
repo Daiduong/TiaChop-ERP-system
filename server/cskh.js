@@ -370,7 +370,7 @@ router.put('/conversations/:id/link-customer', (req, res) => {
     if (customerId) {
       const cust = db.prepare('SELECT id, phone FROM customers WHERE id = ?').get(customerId);
       if (!cust) return res.status(404).json({ error: 'Không tìm thấy khách hàng ERP' });
-      db.prepare('UPDATE chat_conversations SET customer_id = ?, sender_phone = COALESCE(NULLIF(sender_phone, ""), ?) WHERE id = ?')
+      db.prepare("UPDATE chat_conversations SET customer_id = ?, sender_phone = COALESCE(NULLIF(sender_phone, ''), ?) WHERE id = ?")
         .run(cust.id, cust.phone || '', conv.id);
     } else {
       db.prepare('UPDATE chat_conversations SET customer_id = NULL WHERE id = ?').run(conv.id);
