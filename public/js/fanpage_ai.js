@@ -482,10 +482,12 @@ window.FanpageAI = {
       if (!res.ok) throw new Error(data.error || 'Lỗi quét bình luận');
       if (data.skipped) {
         this.setBanner(`⚠️ ${this.esc(data.reason || 'Chưa kết nối Fanpage Facebook để quét bình luận.')}`, 'warn');
+      } else if (Array.isArray(data.errors) && data.errors.length > 0 && !data.replied) {
+        this.setBanner(`❌ Facebook API báo lỗi khi quét/trả lời bình luận: ${this.esc(data.errors[0])}`, 'err');
       } else {
         const msg = data.replied > 0
           ? `✅ AI đã tự động trả lời ${data.replied} bình luận mới (quét ${data.checked_posts || 0} bài đã đăng)!`
-          : `✅ Đã quét ${data.checked_posts || 0} bài đã đăng — chưa có bình luận mới cần trả lời.`;
+          : `✅ Đã quét ${data.checked_posts || 0} bài đã đăng (tìm thấy ${data.total_comments || 0} bình luận) — chưa có bình luận mới của khách cần trả lời.`;
         this.setBanner(msg, 'ok');
       }
       await this.loadOverview(true);

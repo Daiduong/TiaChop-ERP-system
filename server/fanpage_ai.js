@@ -636,13 +636,21 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
   const company = cfg.company_name || 'In Tia Chớp';
 
   let repliedCount = 0;
+  let totalComments = 0;
+  const errors = [];
   for (const post of publishedPosts) {
     try {
       const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(post.fb_post_id)}/comments?fields=id,from,message,created_time&limit=20&access_token=${encodeURIComponent(ch.access_token)}`;
       const r = await fetch(url);
       const data = await r.json();
-      if (!r.ok || !Array.isArray(data.data)) continue;
+      if (!r.ok || data.error || !Array.isArray(data.data)) {
+        const errMsg = data?.error?.message || `HTTP ${r.status}`;
+        errors.push(`Bài "${post.title}": ${errMsg}`);
+        logAgent('COMMUNITY', '❌ Lỗi đọc bình luận Facebook', `${post.title}: ${errMsg}`, 'ERROR');
+        continue;
+      }
 
+      totalComments += data.data.length;
       for (const cmt of data.data) {
         if (!cmt.id || !cmt.message) continue;
         // Bỏ qua bình luận do chính Fanpage tự viết
@@ -677,14 +685,21 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
             INSERT OR IGNORE INTO fanpage_comment_replies (comment_id, fb_post_id, commenter_name, comment_text, reply_text, reply_id)
             VALUES (?, ?, ?, ?, ?, ?)
           `).run(cmt.id, post.fb_post_id, commenterName, String(cmt.message).slice(0, 400), replyText, repJson.id);
-          logAgent('PUBLISHER', `💬 Tự trả lời bình luận của ${commenterName}`, `"${String(cmt.message).slice(0, 60)}" → "${replyText.slice(0, 80)}"`);
+          logAgent('COMMUNITY', `💬 Tự trả lời bình luận của ${commenterName}`, `"${String(cmt.message).slice(0, 60)}" → "${replyText.slice(0, 80)}"`);
           repliedCount++;
+        } else {
+          const repErr = repJson?.error?.message || `HTTP ${repRes.status}`;
+          errors.push(`Trả lời ${commenterName}: ${repErr}`);
+          logAgent('COMMUNITY', `❌ Lỗi trả lời bình luận của ${commenterName}`, repErr, 'ERROR');
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      errors.push(`Bài "${post.title}": ${e.message}`);
+      logAgent('COMMUNITY', '❌ Lỗi quét bình luận Facebook', `${post.title}: ${e.message}`, 'ERROR');
+    }
   }
 
-  return { replied: repliedCount, checked_posts: publishedPosts.length };
+  return { replied: repliedCount, checked_posts: publishedPosts.length, total_comments: totalComments, errors };
 }
 
 // ==========================================
