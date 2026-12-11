@@ -23,9 +23,16 @@ app.use(allowedOrigins.length ? cors({ origin: allowedOrigins, credentials: true
 app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static frontend (cache tài nguyên ảnh/assets 7 ngày để tăng tốc tải trang)
+// Serve static frontend (cache tài nguyên ảnh/assets 7 ngày; luôn không cache file .html để trình duyệt nhận bản cập nhật JS mới nhất ngay lập tức)
 app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: '7d', etag: true }));
-app.use(express.static(path.join(__dirname, '..', 'public'), { etag: true }));
+app.use(express.static(path.join(__dirname, '..', 'public'), {
+  etag: true,
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+  }
+}));
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads'), { maxAge: '7d', etag: true }));
 
 // Mount API routes
