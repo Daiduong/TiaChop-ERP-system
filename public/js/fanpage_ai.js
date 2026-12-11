@@ -209,10 +209,13 @@ window.FanpageAI = {
           <input type="text" id="fp-tags-${p.id}" class="form-control form-control-sm" value="${this.esc(p.hashtags || '')}" ${canEdit ? '' : 'readonly'} style="font-size:12px; color:#38bdf8;">
 
           <div style="margin-top:8px; padding:8px 10px; background:rgba(14,165,233,0.06); border:1px dashed rgba(56,189,248,0.35); border-radius:8px;">
-            <label class="form-label" style="font-size:11px; margin-bottom:4px; color:#38bdf8;">
-              💬 Bình luận đầu tiên tự động (First Comment — chứa hotline &amp; link để bài chính không bị bóp View)${p.fb_first_comment_id ? ' <strong style="color:#4ade80;">✓ Đã thả bình luận</strong>' : ''}:
-            </label>
-            <textarea id="fp-fc-${p.id}" class="form-control" rows="2" ${canEdit ? '' : 'readonly'} style="font-size:12px; line-height:1.4;" placeholder="Để trống nếu không cần tự thả bình luận đầu tiên...">${this.esc(p.first_comment || '')}</textarea>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <label class="form-label" style="font-size:11px; margin:0; color:#38bdf8;">
+                💬 Bình luận đầu tiên tự động (First Comment — chứa hotline &amp; link để bài chính không bị bóp View)${p.fb_first_comment_id ? ' <strong style="color:#4ade80;">✓ Đã thả bình luận</strong>' : ''}:
+              </label>
+              ${p.status === 'PUBLISHED' && p.fb_post_id && !p.fb_first_comment_id ? `<button type="button" class="btn btn-primary btn-sm" style="padding:2px 9px; font-size:11px;" onclick="FanpageAI.postFirstCommentNow('${p.id}')">💬 Thả Bình Luận Đầu Tiên Ngay</button>` : ''}
+            </div>
+            <textarea id="fp-fc-${p.id}" class="form-control" rows="2" ${(canEdit || (p.status === 'PUBLISHED' && !p.fb_first_comment_id)) ? '' : 'readonly'} style="font-size:12px; line-height:1.4;" placeholder="Để trống hệ thống sẽ tự lấy Thông tin liên hệ cố định khi bật Auto First-Comment...">${this.esc(p.first_comment || '')}</textarea>
           </div>
 
           ${mediaHtml}
@@ -447,6 +450,25 @@ window.FanpageAI = {
       this.setBanner('✅ Đã lưu chỉnh sửa bài viết!', 'ok');
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
+    }
+  },
+
+  async postFirstCommentNow(id) {
+    const fcText = document.getElementById(`fp-fc-${id}`)?.value?.trim() || '';
+    this.setBanner('💬 Đang thả Bình luận đầu tiên lên bài viết Facebook...', 'info');
+    try {
+      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/first-comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ first_comment: fcText })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không thả được bình luận đầu tiên');
+      this.setBanner('✅ Đã thả Bình luận đầu tiên lên bài viết Facebook thành công!', 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ Lỗi thả bình luận đầu tiên: ' + this.esc(err.message), 'err');
+      await this.loadOverview(true);
     }
   },
 

@@ -553,38 +553,59 @@ async function publishPostToFacebook(postId) {
     }
 
     const fbPostId = fbResp.post_id || fbResp.id || '';
-    let firstCommentId = '';
-    const firstCommentText = String(post.first_comment || '').trim();
-    if (fbPostId && firstCommentText) {
-      try {
-        const fcRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(fbPostId)}/comments`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: firstCommentText, access_token: ch.access_token })
-        });
-        const fcJson = await fcRes.json();
-        if (fcRes.ok && fcJson.id) {
-          firstCommentId = fcJson.id;
-          logAgent('PUBLISHER', '💬 Đã tự thả Bình luận đầu tiên (First Comment)', `${post.title}`);
-        }
-      } catch (fcErr) {
-        logAgent('PUBLISHER', 'Không thả được bình luận đầu tiên', fcErr.message, 'ERROR');
-      }
-    }
+    const fcResult = await postFirstCommentToFacebook(post, fbPostId, ch);
+    const firstCommentId = fcResult.comment_id || '';
+    const savedFirstComment = fcResult.message || post.first_comment || '';
 
     db.prepare(`
       UPDATE fanpage_ai_posts
-      SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP, fb_post_id = ?, fb_first_comment_id = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP
+      SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP, fb_post_id = ?, first_comment = ?, fb_first_comment_id = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(fbPostId, firstCommentId, post.id);
+    `).run(fbPostId, savedFirstComment, firstCommentId, fcResult.error ? `First Comment lỗi: ${fcResult.error}` : '', post.id);
     logAgent('PUBLISHER', 'Đăng bài thành công lên Fanpage', `${post.title} (FB ID: ${fbPostId})`);
-    notifyFanpageTelegram(`🚀 <b>AI FANPAGE ĐÃ TỰ ĐĂNG BÀI THÀNH CÔNG!</b>\n📝 <b>${post.title}</b>${firstCommentId ? '\n💬 Đã tự thả Bình luận đầu tiên kèm thông tin liên hệ!' : ''}\n🔗 FB Post ID: <code>${fbPostId}</code>`).catch(() => {});
-    return { success: true, fb_post_id: fbPostId, fb_first_comment_id: firstCommentId };
+    notifyFanpageTelegram(`🚀 <b>AI FANPAGE ĐÃ TỰ ĐĂNG BÀI THÀNH CÔNG!</b>\n📝 <b>${post.title}</b>${firstCommentId ? '\n💬 Đã tự thả Bình luận đầu tiên kèm thông tin liên hệ!' : (fcResult.error ? `\n⚠️ Lỗi thả bình luận đầu tiên: ${fcResult.error}` : '')}\n🔗 FB Post ID: <code>${fbPostId}</code>`).catch(() => {});
+    return { success: true, fb_post_id: fbPostId, fb_first_comment_id: firstCommentId, first_comment_error: fcResult.error || '' };
   } catch (err) {
     db.prepare("UPDATE fanpage_ai_posts SET status = 'FAILED', fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .run(err.message, post.id);
     logAgent('PUBLISHER', 'Đăng bài lên Fanpage thất bại', `${post.title}: ${err.message}`, 'ERROR');
     throw err;
+  }
+}
+
+// ==========================================
+// 6A. HELPER THẢ BÌNH LUẬN ĐẦU TIÊN (AUTO FIRST-COMMENT)
+// ==========================================
+async function postFirstCommentToFacebook(post, fbPostId, ch, overrideMessage = '') {
+  if (!fbPostId || !ch || !ch.access_token) return { ok: false, skipped: true, comment_id: '', error: '' };
+  const cfg = getFanpageSettings();
+  const autoEnabled = cfg.fanpage_ai_auto_first_comment !== '0';
+  let firstCommentText = String(overrideMessage || post.first_comment || '').trim();
+  if (!firstCommentText && autoEnabled) {
+    // Tự động lấy khối thông tin liên hệ cố định nếu bài cũ chưa điền sẵn ô first_comment
+    const footer = String(cfg.fanpage_ai_contact_footer || '').trim();
+    const hotline = cfg.company_hotline || '0917 667 937';
+    firstCommentText = footer || `📞 Hotline / Zalo báo giá nhanh: ${hotline}`;
+  }
+  if (!firstCommentText) return { ok: false, skipped: true, comment_id: '', error: '' };
+
+  try {
+    const fcRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(fbPostId)}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: firstCommentText, access_token: ch.access_token })
+    });
+    const fcJson = await fcRes.json();
+    if (fcRes.ok && fcJson.id) {
+      logAgent('PUBLISHER', '💬 Đã tự thả Bình luận đầu tiên (First Comment)', `${post.title} (Comment ID: ${fcJson.id})`);
+      return { ok: true, comment_id: fcJson.id, message: firstCommentText, error: '' };
+    }
+    const errMsg = fcJson?.error?.message || `Facebook API lỗi HTTP ${fcRes.status}`;
+    logAgent('PUBLISHER', '❌ Lỗi thả Bình luận đầu tiên (First Comment)', `${post.title}: ${errMsg}`, 'ERROR');
+    return { ok: false, comment_id: '', message: firstCommentText, error: errMsg };
+  } catch (fcErr) {
+    logAgent('PUBLISHER', '❌ Lỗi thả Bình luận đầu tiên (First Comment)', `${post.title}: ${fcErr.message}`, 'ERROR');
+    return { ok: false, comment_id: '', message: firstCommentText, error: fcErr.message };
   }
 }
 
@@ -1324,6 +1345,25 @@ router.delete('/posts/:id', (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Thả bình luận đầu tiên thủ công / chạy bù cho bài đã đăng
+router.post('/posts/:id/first-comment', async (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết.' });
+    if (!post.fb_post_id) return res.status(400).json({ error: 'Bài viết chưa có Facebook Post ID (chưa đăng lên Fanpage).' });
+    const ch = getFacebookChannel();
+    if (!ch || !ch.access_token) return res.status(400).json({ error: 'Chưa kết nối Fanpage Facebook (thiếu Access Token).' });
+    const customMsg = String(req.body?.first_comment || '').trim();
+    const out = await postFirstCommentToFacebook(post, post.fb_post_id, ch, customMsg);
+    if (!out.ok) return res.status(400).json({ error: out.error || 'Không thả được bình luận đầu tiên.' });
+    db.prepare("UPDATE fanpage_ai_posts SET first_comment = ?, fb_first_comment_id = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(out.message, out.comment_id, post.id);
+    res.json({ success: true, fb_first_comment_id: out.comment_id, first_comment: out.message });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
