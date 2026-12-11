@@ -515,6 +515,52 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
     if (status && !['ACTIVE', 'INACTIVE'].includes(status)) return res.status(400).json({ error: 'Trạng thái không hợp lệ' });
     if (page_id && !/^\d{5,30}$/.test(String(page_id).trim())) return res.status(400).json({ error: 'Page ID chỉ gồm chữ số' });
 
+    const existingCh = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id);
+    if (!existingCh) return res.status(404).json({ error: 'Không tìm thấy kênh' });
+
+    const finalPageId = blank(page_id) || existingCh.page_id || '';
+    const finalSecret = blank(app_secret) || existingCh.app_secret || '';
+    let finalToken = blank(access_token);
+    let tokenExchangedNote = '';
+
+    // Tự động chuyển User Access Token -> Page Access Token vĩnh viễn cho đúng Page ID
+    if (existingCh.platform === 'FACEBOOK' && finalPageId && (finalToken || existingCh.access_token)) {
+      const candidateToken = finalToken || existingCh.access_token;
+      try {
+        const me = await graph('/me?fields=id,name', candidateToken);
+        if (me && me.id && String(me.id) !== String(finalPageId)) {
+          let userToken = candidateToken;
+          // Bước 1: Nếu có App Secret, đổi sang Long-lived User Token trước để Page Token thành vĩnh viễn (Never expire)
+          if (finalSecret) {
+            const appInfo = await graph('/app?fields=id', userToken).catch(() => null);
+            if (appInfo && appInfo.id) {
+              const ex = await graph(
+                `/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appInfo.id)}&client_secret=${encodeURIComponent(finalSecret)}&fb_exchange_token=${encodeURIComponent(userToken)}`,
+                userToken
+              ).catch(() => null);
+              if (ex && ex.access_token) userToken = ex.access_token;
+            }
+          }
+          // Bước 2: Lấy Page Access Token của đúng Page ID
+          let pageTok = '';
+          const directPage = await graph(`/${encodeURIComponent(finalPageId)}?fields=access_token,name`, userToken).catch(() => null);
+          if (directPage && directPage.access_token) {
+            pageTok = directPage.access_token;
+          } else {
+            const accs = await graph('/me/accounts?fields=id,name,access_token&limit=50', userToken).catch(() => null);
+            const hit = (accs?.data || []).find(p => String(p.id) === String(finalPageId) && p.access_token);
+            if (hit) pageTok = hit.access_token;
+          }
+          if (pageTok) {
+            finalToken = pageTok;
+            tokenExchangedNote = finalSecret
+              ? 'Đã tự động đổi User Token sang Page Access Token vĩnh viễn!'
+              : 'Đã tự động đổi User Token sang Page Access Token!';
+          }
+        }
+      } catch (_) {}
+    }
+
     const r = db.prepare(`
       UPDATE chat_channels SET
         name = COALESCE(?, name), page_id = COALESCE(?, page_id),
@@ -522,7 +568,7 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
         app_secret = COALESCE(?, app_secret), status = COALESCE(?, status),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(blank(name), blank(page_id), blank(access_token), blank(verify_token), blank(app_secret), blank(status), req.params.id);
+    `).run(blank(name), blank(page_id), finalToken, blank(verify_token), blank(app_secret), blank(status), req.params.id);
     if (r.changes === 0) return res.status(404).json({ error: 'Không tìm thấy kênh' });
 
     // Tự đăng ký webhook cho Page và báo kết quả thật cho người dùng
@@ -535,7 +581,7 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
         if (s.error) subscribe_error = s.error.message;
       } catch (e) { subscribed = false; subscribe_error = e.message; }
     }
-    res.json({ success: true, subscribed, subscribe_error });
+    res.json({ success: true, subscribed, subscribe_error, token_exchanged: tokenExchangedNote });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -562,7 +608,10 @@ router.post('/channels/:id/check', requireRole('ADMIN'), async (req, res) => {
 
     const dbg = await graph(`/debug_token?input_token=${encodeURIComponent(ch.access_token)}`, ch.access_token).catch(() => null);
     const scopes = dbg?.data?.scopes || [];
-    if (dbg?.data) add('Có quyền pages_messaging', scopes.includes('pages_messaging'), scopes.includes('pages_messaging') ? '' : 'Thiếu quyền → không nhận/gửi được tin');
+    if (dbg?.data) {
+      add('Có quyền pages_messaging', scopes.includes('pages_messaging'), scopes.includes('pages_messaging') ? '' : 'Thiếu quyền → không nhận/gửi được tin');
+      add('Có quyền pages_manage_engagement (Auto First-Comment)', scopes.includes('pages_manage_engagement'), scopes.includes('pages_manage_engagement') ? '' : 'Thiếu quyền → không tự thả bình luận đầu tiên / trả lời bình luận được');
+    }
 
     const subs = await graph(`/${ch.page_id}/subscribed_apps`, ch.access_token).catch(() => ({ data: [] }));
     const fields = (subs.data || []).flatMap(a => a.subscribed_fields || []);

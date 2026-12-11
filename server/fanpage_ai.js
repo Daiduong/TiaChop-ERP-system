@@ -699,6 +699,10 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
     }
   }
 
+  if (force && repliedCount === 0 && errors.length === 0) {
+    logAgent('COMMUNITY', `Quét bình luận ${publishedPosts.length} bài đã đăng`, `Tìm thấy ${totalComments} bình luận — chưa có bình luận mới của khách cần trả lời.`);
+  }
+
   return { replied: repliedCount, checked_posts: publishedPosts.length, total_comments: totalComments, errors };
 }
 
@@ -949,6 +953,33 @@ function startFanpageAIScheduler() {
 
       for (const p of duePosts) {
         await publishPostToFacebook(p.id).catch(() => {});
+      }
+
+      // 2B. Tự động chạy bù Auto First-Comment cho các bài vừa đăng (48h gần nhất) chưa có First Comment
+      if (cfg.fanpage_ai_auto_first_comment !== '0') {
+        const ch = getFacebookChannel();
+        if (ch && ch.access_token) {
+          const missingFcPosts = db.prepare(`
+            SELECT * FROM fanpage_ai_posts
+            WHERE status = 'PUBLISHED'
+              AND fb_post_id != ''
+              AND (fb_first_comment_id IS NULL OR fb_first_comment_id = '')
+              AND (fb_error IS NULL OR fb_error NOT LIKE 'First Comment%')
+              AND published_at >= datetime('now', '-48 hours')
+            ORDER BY published_at DESC
+            LIMIT 3
+          `).all();
+          for (const mp of missingFcPosts) {
+            const fcRes = await postFirstCommentToFacebook(mp, mp.fb_post_id, ch);
+            if (fcRes.ok && fcRes.comment_id) {
+              db.prepare("UPDATE fanpage_ai_posts SET first_comment = ?, fb_first_comment_id = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .run(fcRes.message, fcRes.comment_id, mp.id);
+            } else if (fcRes.error) {
+              db.prepare("UPDATE fanpage_ai_posts SET fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .run(`First Comment lỗi: ${fcRes.error}`, mp.id);
+            }
+          }
+        }
       }
 
       // 3. Tự động quét & trả lời bình luận trên các bài đã đăng để tăng tương tác & đẩy view

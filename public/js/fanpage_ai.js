@@ -198,8 +198,10 @@ window.FanpageAI = {
                 ${p.fb_post_id ? ` • FB ID: <code>${this.esc(p.fb_post_id)}</code>` : ''}
               </div>
             </div>
-            <div style="display:flex; gap:5px;">
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
               ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;" onclick="FanpageAI.savePostEdits('${p.id}')">💾 Lưu Sửa</button>` : ''}
+              ${p.status === 'PUBLISHED' && p.fb_post_id && !p.fb_first_comment_id ? `<button type="button" class="btn btn-primary btn-sm" style="padding:3px 9px; font-size:11px;" onclick="FanpageAI.postFirstCommentNow('${p.id}')">💬 Thả First Comment</button>` : ''}
+              ${p.status === 'PUBLISHED' && p.fb_first_comment_id ? `<span class="badge" style="background:rgba(34,197,94,0.16); color:#4ade80; font-size:11px; padding:4px 8px;">💬 Đã thả First Comment</span>` : ''}
               <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px; color:var(--accent-rose);" onclick="FanpageAI.deletePost('${p.id}')" title="Xóa bài này">🗑️</button>
             </div>
           </div>
