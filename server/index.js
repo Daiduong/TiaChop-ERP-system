@@ -47,6 +47,7 @@ const tiers = require('./tiers');
 const portal = require('./portal');
 const autopilot = require('./autopilot');
 const fanpageAI = require('./fanpage_ai');
+const reorder = require('./reorder');
 
 // Cổng Web-to-Print cho khách hàng (sử dụng cookie phiên riêng tc_portal_session)
 app.use('/api/portal', portal.router);
@@ -60,6 +61,7 @@ app.use('/api/webhooks', autopilot.webhookRouter);
 // API Zero-Touch AI Print Autopilot (chỉ nội bộ đã đăng nhập)
 app.use('/api/autopilot', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR', 'ACCOUNTANT'), autopilot.apiRouter);
 app.use('/api/fanpage-ai', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR'), fanpageAI.router);
+app.use('/api/reorder', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR', 'ACCOUNTANT'), reorder.router);
 
 // Chỉ webhook của Meta là công khai (có xác thực verify token + chữ ký). Mọi API CSKH khác bắt buộc đăng nhập.
 app.use('/api/cskh/webhook', cskhRoutes.webhook);
@@ -113,6 +115,9 @@ const server = app.listen(PORT, () => {
   }
   if (typeof fanpageAI.startFanpageAIScheduler === 'function') {
     fanpageAI.startFanpageAIScheduler();
+  }
+  if (typeof reorder.startAutoReorderScheduler === 'function') {
+    reorder.startAutoReorderScheduler();
   }
 });
 

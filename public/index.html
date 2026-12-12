@@ -1054,6 +1054,27 @@
               <button class="btn btn-secondary btn-sm" onclick="App.bulkUpdateCustomerDebtReminder()">✓ Áp Dụng Nhanh</button>
             </div>
 
+            <!-- 🔄 AUTO-REORDER: NHẮC KHÁCH HÀNG ĐẾN CHU KỲ ĐẶT IN LẠI -->
+            <div id="auto-reorder-panel" style="margin-bottom:14px; padding:12px 14px; background:rgba(34,197,94,0.06); border:1px solid rgba(34,197,94,0.28); border-radius:var(--radius-md);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <strong style="font-size:13.5px; color:#4ade80;">🔄 Auto-Reorder — Khách Đến Chu Kỳ Đặt In Lại</strong>
+                  <span id="reorder-due-badge" class="badge" style="background:rgba(244,63,94,0.18); color:#fb7185; font-size:11px; padding:2px 8px;">0 khách</span>
+                  <span id="reorder-potential-rev" style="font-size:12px; color:var(--text-muted);"></span>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <label style="display:flex; align-items:center; gap:4px; font-size:11.5px; color:var(--text-muted); cursor:pointer;">
+                    <input type="checkbox" id="reorder-include-reminded" onchange="App.loadReorderCandidates()"> Hiện cả khách đã nhắc
+                  </label>
+                  <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="App.sendTelegramReorderDigest()" title="Gửi báo cáo khách đến kỳ đặt in lại về Telegram ngay">📲 Báo Telegram</button>
+                  <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="App.loadReorderCandidates()">🔄 Làm mới</button>
+                </div>
+              </div>
+              <div id="reorder-candidates-list" style="display:flex; flex-direction:column; gap:8px; max-height:320px; overflow-y:auto;">
+                <div style="font-size:12px; color:var(--text-muted);">Đang phân tích chu kỳ đặt hàng của khách...</div>
+              </div>
+            </div>
+
             <div class="table-responsive">
               <table class="data-table" id="customers-main-table">
                 <thead>
@@ -1195,6 +1216,24 @@
                       📨 Gửi Cho Khách
                     </button>
                   </div>
+
+                  <!-- AI Sales Agent: Tạo Báo Giá + Xuất & Gửi VietQR 1-click -->
+                  <div style="margin-top:9px; padding:8px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3); border-radius:8px;">
+                    <div style="font-size:11.5px; font-weight:700; color:#4ade80; margin-bottom:6px;">⚡ AI Sales Agent — Chốt Báo Giá &amp; Xuất VietQR:</div>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px; font-size:11.5px;">
+                      <select id="cskh-qr-deposit-pct" class="form-control form-control-sm" style="flex:1; font-size:11.5px; min-width:110px;">
+                        <option value="50">💳 Cọc 50% (VietQR)</option>
+                        <option value="100">💰 Thanh toán 100%</option>
+                      </select>
+                      <label style="display:flex; align-items:center; gap:4px; cursor:pointer; white-space:nowrap;">
+                        <input type="checkbox" id="cskh-qr-vat-chk" checked> VAT 8%
+                      </label>
+                    </div>
+                    <button type="button" id="btn-ai-quote-vietqr" class="btn btn-accent btn-sm" onclick="App.sendAIQuoteWithVietQR()" style="width:100%; font-size:11.5px; font-weight:700;">
+                      ⚡ Tạo Báo Giá &amp; Gửi Kèm Ảnh VietQR
+                    </button>
+                  </div>
+                  <div id="cskh-vietqr-preview" style="display:none; margin-top:8px; padding:8px; background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:8px; text-align:center;"></div>
                 </div>
 
                 <button id="btn-quick-create-order" class="btn btn-accent btn-sm" onclick="App.createOrderFromCSKH()" style="width:100%; margin-top:8px; display:none;">
@@ -1227,6 +1266,8 @@
               </div>
               <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                 <span id="fp-fb-status" class="badge" style="font-size:11.5px; padding:5px 10px;">⏳ Kiểm tra Fanpage...</span>
+                <span id="fp-tg-hitl-badge" class="badge" style="display:none; font-size:11px; padding:4px 9px; background:rgba(14,165,233,0.16); color:#38bdf8;" title="Khi AI soạn xong bài, bạn có thể bấm nút Duyệt / Đăng ngay trực tiếp trên Telegram!">📲 Duyệt 1-click Telegram: BẬT</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-sync-metrics" onclick="FanpageAI.syncMetricsNow()" title="Kéo Like / Bình luận / Chia sẻ thật từ Facebook để AI tự tối ưu tuyến bài hiệu quả nhất">📊 Kéo Tương Tác FB</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-reply-cmts" onclick="FanpageAI.autoReplyCommentsNow()" title="AI quét & tự trả lời bình luận mới trên các bài đã đăng để kéo tương tác & tăng view">💬 Trả Lời Bình Luận</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-fp-analyze" onclick="FanpageAI.analyzeDemand()">🔍 AI Phân Tích Nhu Cầu</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-fp-run-all" onclick="FanpageAI.generateNewPost()">⚡ AI Soạn Bài + Tạo Ảnh Ngay</button>
@@ -1343,6 +1384,14 @@
                 <div id="fp-demand-box" style="font-size:12px; color:var(--text-muted); line-height:1.55;">
                   Bấm <strong>🔍 AI Phân Tích Nhu Cầu</strong> để AI đọc đơn hàng bán chạy &amp; tin nhắn CSKH rồi đề xuất chủ đề ra đơn cao nhất.
                 </div>
+              </div>
+
+              <div class="card-panel" style="margin-bottom:0;">
+                <h3 style="font-size:13.5px; font-weight:800; color:#4ade80; margin-bottom:6px;">📈 Hiệu Quả Tuyến Bài (Closed-Loop FB)</h3>
+                <p style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">
+                  Tự động kéo Like/Comment/Share thật từ Facebook để AI ưu tiên tuyến bài kéo tương tác cao nhất:
+                </p>
+                <div id="fp-pillar-stats-box" style="font-size:11.5px; line-height:1.5;"></div>
               </div>
 
               <div class="card-panel" style="margin-bottom:0;">
@@ -4197,7 +4246,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261211_6';
+      var v = '20261211_9';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

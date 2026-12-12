@@ -34,6 +34,7 @@ Object.assign(App, {
       }
       this.state.tierSystemEnabled = tierEnabled;
       this.state.customers = customers;
+      this.loadReorderCandidates();
 
       // Đồng bộ dropdown chọn Khách hàng trong Bộ Tính Giá
       const calcCustSel = document.getElementById('calc-customer-select');
@@ -446,6 +447,164 @@ Object.assign(App, {
     if (select) {
       select.value = customerId;
       this.onCustomerSelected(customerId);
+    }
+  },
+
+  // ==========================================
+  // AUTO-REORDER: NHẮC KHÁCH HÀNG ĐẶT IN LẠI
+  // ==========================================
+  reorderCandidatesCache: [],
+
+  async loadReorderCandidates() {
+    const listEl = document.getElementById('reorder-candidates-list');
+    const badgeEl = document.getElementById('reorder-due-badge');
+    const revEl = document.getElementById('reorder-potential-rev');
+    if (!listEl) return;
+    try {
+      const inc = document.getElementById('reorder-include-reminded')?.checked ? '1' : '0';
+      const res = await fetch(`/api/reorder/candidates?include_reminded=${inc}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tải danh sách nhắc in lại');
+
+      const rows = data.candidates || [];
+      this.reorderCandidatesCache = rows;
+      if (badgeEl) {
+        badgeEl.textContent = `${data.total_due || 0} khách (${data.overdue_count || 0} quá kỳ)`;
+        badgeEl.style.background = (data.total_due || 0) > 0 ? 'rgba(244,63,94,0.18)' : 'rgba(34,197,94,0.16)';
+        badgeEl.style.color = (data.total_due || 0) > 0 ? '#fb7185' : '#4ade80';
+      }
+      if (revEl) {
+        revEl.innerHTML = (data.potential_revenue || 0) > 0
+          ? `Doanh thu tiềm năng: <strong style="color:#4ade80;">${this.formatCurrency(data.potential_revenue)}</strong>`
+          : '';
+      }
+
+      if (!rows.length) {
+        listEl.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:6px 0;">🎉 Hiện chưa có khách hàng nào đến chu kỳ cần nhắc in lại (hoặc đã được nhắc trong 14 ngày qua).</div>';
+        return;
+      }
+
+      const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      listEl.innerHTML = rows.map((c, idx) => {
+        const badge = c.urgency === 'OVERDUE'
+          ? `<span class="badge" style="background:rgba(244,63,94,0.18); color:#fb7185; font-size:10.5px;">🔴 Quá ${Math.max(1, c.overdue_days)} ngày</span>`
+          : `<span class="badge" style="background:rgba(245,158,11,0.18); color:#fbbf24; font-size:10.5px;">🟡 Sắp đến kỳ</span>`;
+        const remTag = c.recently_reminded
+          ? `<span class="badge" style="background:rgba(148,163,184,0.18); color:var(--text-muted); font-size:10.5px;">✓ Đã nhắc ${c.last_reminder_days_ago ?? 0} ngày trước</span>`
+          : '';
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding:9px 11px; background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:8px;">
+            <div style="flex:1; min-width:240px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <strong style="font-size:13px;">${esc(c.customer_name)}</strong>
+                ${c.customer_phone ? `<span style="font-size:11.5px; color:var(--text-muted);">(${esc(c.customer_phone)})</span>` : ''}
+                ${badge} ${remTag}
+              </div>
+              <div style="font-size:11.5px; color:var(--text-secondary); margin-top:3px;">
+                Đơn gần nhất <strong>${esc(c.last_order_code)}</strong> cách đây <strong>${c.days_since_last} ngày</strong> (chu kỳ ~${c.expected_cycle_days} ngày • ${c.orders_count} đơn) — <strong>${this.formatCurrency(c.last_order_total)}</strong>
+              </div>
+              <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">📦 ${esc(c.item_summary)}</div>
+            </div>
+            <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+              ${c.fb_conversation_id ? `<button type="button" class="btn btn-primary btn-sm" style="font-size:11px; padding:3px 8px;" onclick="App.sendReorderReminder(${idx}, 'FACEBOOK')">🔵 Nhắc Messenger</button>` : ''}
+              ${c.zalo_conversation_id ? `<button type="button" class="btn btn-primary btn-sm" style="font-size:11px; padding:3px 8px; background:#0284c7;" onclick="App.sendReorderReminder(${idx}, 'ZALO')">💬 Nhắc Zalo</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-sm" style="font-size:11px; padding:3px 8px;" onclick="App.copyReorderMessage(${idx})" title="Copy tin nhắn nhắc in lại để dán gửi Zalo/FB">📋 Copy Lời Nhắc</button>
+              <button type="button" class="btn btn-accent btn-sm" style="font-size:11px; padding:3px 8px;" onclick="App.quickReorderFromSuggestion(${idx})" title="Nhân bản nhanh đơn cũ thành đơn mới + VietQR">⚡ Tạo Đơn In Lại</button>
+              <button type="button" class="btn btn-secondary btn-sm" style="font-size:11px; padding:3px 7px; color:var(--text-muted);" onclick="App.dismissReorderCandidate(${idx})" title="Tạm hoãn nhắc khách này 30 ngày">🔕</button>
+            </div>
+          </div>`;
+      }).join('');
+    } catch (err) {
+      listEl.innerHTML = `<div style="font-size:12px; color:#fb7185;">❌ ${err.message}</div>`;
+    }
+  },
+
+  async sendReorderReminder(idx, channel) {
+    const c = this.reorderCandidatesCache[idx];
+    if (!c) return;
+    const msg = prompt(`Chỉnh sửa tin nhắn nhắc in lại gửi cho ${c.customer_name} qua ${channel}:`, c.suggested_message);
+    if (!msg || !msg.trim()) return;
+    try {
+      const res = await fetch('/api/reorder/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_id: c.customer_id, order_id: c.last_order_id, channel, message_text: msg.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gửi nhắc thất bại');
+      alert(data.warning ? `⚠ Đã ghi nhận nhắc nhưng gửi ${channel} báo lỗi: ${data.warning}` : `✅ Đã gửi lời nhắc đặt in lại cho ${c.customer_name} qua ${channel}!`);
+      this.loadReorderCandidates();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  async copyReorderMessage(idx) {
+    const c = this.reorderCandidatesCache[idx];
+    if (!c) return;
+    try {
+      await navigator.clipboard.writeText(c.suggested_message);
+      await fetch('/api/reorder/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_id: c.customer_id, order_id: c.last_order_id, channel: 'COPY', message_text: c.suggested_message })
+      }).catch(() => {});
+      alert(`📋 Đã copy lời nhắc đặt in lại cho ${c.customer_name}!\nBạn chỉ cần dán vào Zalo/Messenger gửi khách nhé.`);
+      this.loadReorderCandidates();
+    } catch (err) {
+      prompt('Copy đoạn lời nhắc bên dưới:', c.suggested_message);
+    }
+  },
+
+  async quickReorderFromSuggestion(idx) {
+    const c = this.reorderCandidatesCache[idx];
+    if (!c) return;
+    if (!confirm(`Nhân bản đơn ${c.last_order_code} (${c.item_summary} — ${this.formatCurrency(c.last_order_total)}) thành đơn hàng mới cho ${c.customer_name}?`)) return;
+    try {
+      const res = await fetch('/api/reorder/quick-reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_id: c.last_order_id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Tạo đơn in lại thất bại');
+      alert(`🚀 Đã tạo đơn in lại ${data.order_code} (${this.formatCurrency(data.total_selling)}) thành công!\nNội dung CK VietQR: ${data.vietqr?.transfer_content || ''}`);
+      this.loadReorderCandidates();
+      if (this.loadOrders) this.loadOrders();
+      if (this.loadDashboard) this.loadDashboard();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  async dismissReorderCandidate(idx) {
+    const c = this.reorderCandidatesCache[idx];
+    if (!c) return;
+    if (!confirm(`Tạm ẩn nhắc in lại cho ${c.customer_name} trong 30 ngày?`)) return;
+    try {
+      const res = await fetch('/api/reorder/dismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer_id: c.customer_id, order_id: c.last_order_id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tạm hoãn');
+      this.loadReorderCandidates();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
+  async sendTelegramReorderDigest() {
+    try {
+      const res = await fetch('/api/reorder/telegram-digest', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi gửi báo cáo Telegram');
+      alert(data.sent
+        ? `📲 Đã gửi báo cáo ${data.total_due} khách đến kỳ in lại (tiềm năng ${this.formatCurrency(data.potential_revenue)}) về Telegram!`
+        : (data.message || 'Hiện chưa có khách nào đến kỳ đặt in lại.'));
+    } catch (err) {
+      alert('❌ ' + err.message);
     }
   }
 });

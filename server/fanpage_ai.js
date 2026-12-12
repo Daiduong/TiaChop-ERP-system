@@ -77,7 +77,13 @@ db.exec(`
   "ALTER TABLE fanpage_ai_posts ADD COLUMN first_comment TEXT DEFAULT ''",
   "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_first_comment_id TEXT DEFAULT ''",
   "ALTER TABLE fanpage_ai_posts ADD COLUMN target_channel_ids TEXT DEFAULT '[]'",
-  "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_post_ids_json TEXT DEFAULT '{}'"
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN fb_post_ids_json TEXT DEFAULT '{}'",
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_likes INTEGER DEFAULT 0',
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_comments INTEGER DEFAULT 0',
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_shares INTEGER DEFAULT 0',
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_reach INTEGER DEFAULT 0',
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN engagement_score REAL DEFAULT 0',
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN metrics_synced_at DATETIME'
 ].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
@@ -155,16 +161,19 @@ function getVnNow() {
   return new Date(Date.now() + 7 * 3600000);
 }
 
-async function notifyFanpageTelegram(text) {
+async function notifyFanpageTelegram(text, extraBody = {}) {
   try {
     const cfg = getFanpageSettings();
-    if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
-    await fetch(`https://api.telegram.org/bot${cfg.telegram_bot_token}/sendMessage`, {
+    if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return null;
+    const r = await fetch(`https://api.telegram.org/bot${cfg.telegram_bot_token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: cfg.telegram_chat_id, text, parse_mode: 'HTML' })
+      body: JSON.stringify({ chat_id: cfg.telegram_chat_id, text, parse_mode: 'HTML', ...extraBody })
     });
-  } catch (_) {}
+    return await r.json().catch(() => null);
+  } catch (_) {
+    return null;
+  }
 }
 
 function getGeminiClient(apiVersion = null) {
@@ -297,15 +306,63 @@ const CONTENT_PILLARS = {
   }
 };
 
-// Tự động xoay vòng theo tỷ lệ kéo tương tác: TIPS -> BTS_VIDEO -> COMPARE -> CASE_STUDY -> SALES
+// ==========================================
+// 2C. #2 CLOSED-LOOP PERFORMANCE FEEDBACK (HỌC TỪ SỐ LIỆU TƯƠNG TÁC THẬT FACEBOOK)
+// ==========================================
+function getPillarPerformanceStats() {
+  const rows = db.prepare(`
+    SELECT COALESCE(NULLIF(content_pillar, ''), 'TIPS') AS pillar,
+           COUNT(*) AS post_count,
+           ROUND(AVG(COALESCE(fb_likes, 0)), 1) AS avg_likes,
+           ROUND(AVG(COALESCE(fb_comments, 0)), 1) AS avg_comments,
+           ROUND(AVG(COALESCE(fb_shares, 0)), 1) AS avg_shares,
+           ROUND(AVG(COALESCE(engagement_score, 0)), 1) AS avg_score
+    FROM fanpage_ai_posts
+    WHERE status = 'PUBLISHED' AND metrics_synced_at IS NOT NULL
+    GROUP BY pillar
+    ORDER BY avg_score DESC
+  `).all();
+  return rows.map(r => ({
+    ...r,
+    label: CONTENT_PILLARS[r.pillar]?.label || r.pillar
+  }));
+}
+
+function formatClosedLoopFeedbackBlock() {
+  const stats = getPillarPerformanceStats();
+  if (!stats.length) return '';
+  const topPosts = db.prepare(`
+    SELECT title, content_pillar, fb_likes, fb_comments, fb_shares, engagement_score
+    FROM fanpage_ai_posts
+    WHERE status = 'PUBLISHED' AND engagement_score > 0
+    ORDER BY engagement_score DESC
+    LIMIT 3
+  `).all();
+  let block = '\n📈 DỮ LIỆU HIỆU QUẢ THỰC TẾ TỪ FANPAGE (Closed-Loop — hãy học theo phong cách bài tương tác cao):\n';
+  stats.slice(0, 3).forEach(s => {
+    block += `- Tuyến ${s.label}: TB ${s.avg_likes} like, ${s.avg_comments} bình luận, ${s.avg_shares} chia sẻ (điểm ${s.avg_score})\n`;
+  });
+  if (topPosts.length) {
+    block += 'Bài viết từng kéo tương tác tốt nhất trên Page:\n' +
+      topPosts.map(p => `  • "${p.title}" (${p.fb_likes} like, ${p.fb_comments} cmt, ${p.fb_shares} share)`).join('\n');
+  }
+  return block;
+}
+
+// Tự động xoay vòng theo tỷ lệ kéo tương tác + ưu tiên tuyến bài có điểm Closed-Loop cao nhất
 function pickNextContentPillar(preferred = '') {
   if (preferred && CONTENT_PILLARS[preferred]) return CONTENT_PILLARS[preferred];
   const recent = db.prepare('SELECT content_pillar FROM fanpage_ai_posts ORDER BY created_at DESC LIMIT 5').all().map(r => r.content_pillar);
-  const rotation = ['TIPS', 'BTS_VIDEO', 'COMPARE', 'CASE_STUDY', 'SALES'];
-  for (const code of rotation) {
-    if (!recent.slice(0, 3).includes(code)) return CONTENT_PILLARS[code];
+  const stats = getPillarPerformanceStats();
+  const baseRotation = ['TIPS', 'BTS_VIDEO', 'COMPARE', 'CASE_STUDY', 'SALES'];
+  // Nếu đã có dữ liệu thật từ Facebook, đưa tuyến hiệu quả nhất lên đầu danh sách ưu tiên (nhưng vẫn tránh lặp 2 bài liên tiếp)
+  const ranked = stats.length
+    ? [...new Set([...stats.map(s => s.pillar).filter(k => CONTENT_PILLARS[k]), ...baseRotation])]
+    : baseRotation;
+  for (const code of ranked) {
+    if (!recent.slice(0, 2).includes(code)) return CONTENT_PILLARS[code];
   }
-  return CONTENT_PILLARS[rotation[recent.length % rotation.length]];
+  return CONTENT_PILLARS[ranked[recent.length % ranked.length]];
 }
 
 // ==========================================
@@ -329,12 +386,13 @@ async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', dema
   const hotline = cfg.company_hotline || '0917 667 937';
   const company = cfg.company_name || 'In Tia Chớp';
   const memoryBlock = harness.formatMemoryPromptBlock('FANPAGE');
+  const feedbackBlock = formatClosedLoopFeedbackBlock();
   const pillar = pickNextContentPillar(pillarCode);
   const useFirstComment = cfg.fanpage_ai_auto_first_comment !== '0';
 
   const prompt = `Bạn là Nhân viên AI Copywriter cao cấp phụ trách tăng tương tác (Like / Comment / Share / View) cho Fanpage Facebook của ${company}.
 Phong cách thương hiệu: ${cfg.fanpage_ai_brand_voice || ''}
-Hotline / Zalo đặt in: ${hotline}.${memoryBlock}
+Hotline / Zalo đặt in: ${hotline}.${memoryBlock}${feedbackBlock}
 
 Tuyến nội dung (Content Mix 50/30/20): ${pillar.label}
 Hướng dẫn tuyến bài: ${pillar.guide}
@@ -823,6 +881,177 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
 }
 
 // ==========================================
+// 6C. #2 CLOSED-LOOP METRICS SYNC (KÉO LIKE / COMMENT / SHARE / REACH THẬT TỪ FACEBOOK)
+// ==========================================
+async function syncPostMetricsFromFacebook({ force = false } = {}) {
+  const allChannels = getAllFacebookChannels();
+  if (!allChannels.length) {
+    if (force) throw new Error('Chưa kết nối Fanpage Facebook nào để kéo chỉ số tương tác.');
+    return { skipped: true, synced: 0 };
+  }
+  const channelById = new Map(allChannels.map(c => [c.id, c]));
+  const publishedPosts = db.prepare(`
+    SELECT id, title, fb_post_id, fb_post_ids_json
+    FROM fanpage_ai_posts
+    WHERE status = 'PUBLISHED' AND fb_post_id != ''
+    ORDER BY published_at DESC
+    LIMIT 15
+  `).all();
+  if (!publishedPosts.length) return { synced: 0, errors: [] };
+
+  let synced = 0;
+  const errors = [];
+  const updMetrics = db.prepare(`
+    UPDATE fanpage_ai_posts
+    SET fb_likes = ?, fb_comments = ?, fb_shares = ?, fb_reach = ?, engagement_score = ?, metrics_synced_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `);
+
+  for (const post of publishedPosts) {
+    const map = parseJsonSafe(post.fb_post_ids_json, {});
+    const targets = [];
+    for (const [cid, info] of Object.entries(map || {})) {
+      if (info && info.fb_post_id && channelById.has(cid)) {
+        targets.push({ ch: channelById.get(cid), fbPostId: info.fb_post_id });
+      }
+    }
+    if (!targets.length && post.fb_post_id) {
+      targets.push({ ch: allChannels[0], fbPostId: post.fb_post_id });
+    }
+
+    let totalLikes = 0;
+    let totalComments = 0;
+    let totalShares = 0;
+    let totalReach = 0;
+    let okAny = false;
+
+    for (const { ch, fbPostId } of targets) {
+      try {
+        const url = `https://graph.facebook.com/v20.0/${encodeURIComponent(fbPostId)}?fields=likes.summary(true),comments.summary(true),shares&access_token=${encodeURIComponent(ch.access_token)}`;
+        const r = await fetch(url);
+        const d = await r.json();
+        if (!r.ok || d.error) {
+          errors.push(`[${ch.name}] "${post.title}": ${d?.error?.message || `HTTP ${r.status}`}`);
+          continue;
+        }
+        totalLikes += Number(d?.likes?.summary?.total_count || 0);
+        totalComments += Number(d?.comments?.summary?.total_count || 0);
+        totalShares += Number(d?.shares?.count || 0);
+        okAny = true;
+
+        // Kéo thêm reach (post_impressions_unique) nếu token có quyền read_insights (không bắt buộc)
+        try {
+          const insRes = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(fbPostId)}/insights?metric=post_impressions_unique&access_token=${encodeURIComponent(ch.access_token)}`);
+          const insJson = await insRes.json();
+          const val = insJson?.data?.[0]?.values?.[0]?.value;
+          if (typeof val === 'number') totalReach += val;
+        } catch (_) {}
+      } catch (e) {
+        errors.push(`[${ch.name}] "${post.title}": ${e.message}`);
+      }
+    }
+
+    if (okAny) {
+      const score = totalLikes * 1 + totalComments * 4 + totalShares * 5 + Math.round(totalReach / 50);
+      updMetrics.run(totalLikes, totalComments, totalShares, totalReach, score, post.id);
+      synced++;
+    }
+  }
+
+  if (force || synced > 0) {
+    logAgent('ANALYST', `📊 Cập nhật chỉ số tương tác thật (${synced} bài)`, errors.length ? `Lưu ý: ${errors[0]}` : 'Đã nạp vào vòng Closed-Loop để AI tự tối ưu tuyến bài');
+  }
+  return { synced, checked: publishedPosts.length, errors, pillar_stats: getPillarPerformanceStats() };
+}
+
+// ==========================================
+// 6D. #5 TELEGRAM INTERACTIVE HITL (DUYỆT / ĐĂNG / TỪ CHỐI 1-CLICK NGAY TRÊN TELEGRAM)
+// ==========================================
+let tgUpdateOffset = 0;
+let tgPollingBusy = false;
+
+async function pollTelegramHitlCallbacks() {
+  if (tgPollingBusy) return;
+  const cfg = getFanpageSettings();
+  if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
+  tgPollingBusy = true;
+  try {
+    const token = cfg.telegram_bot_token;
+    const allowedChatId = String(cfg.telegram_chat_id).trim();
+    const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=0&limit=10&allowed_updates=${encodeURIComponent('["callback_query"]')}${tgUpdateOffset ? `&offset=${tgUpdateOffset}` : ''}`;
+    const r = await fetch(url);
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data?.ok || !Array.isArray(data.result)) return;
+
+    for (const upd of data.result) {
+      if (upd.update_id >= tgUpdateOffset) tgUpdateOffset = upd.update_id + 1;
+      const cb = upd.callback_query;
+      if (!cb || !cb.data) continue;
+      const chatId = String(cb.message?.chat?.id || '');
+      if (chatId !== allowedChatId) continue;
+
+      const m = String(cb.data).match(/^(fp_pub|fp_app|fp_rej):(.+)$/);
+      if (!m) continue;
+      const [, action, postId] = m;
+      const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+      const actor = cb.from?.first_name ? `Telegram (${cb.from.first_name})` : 'Telegram Admin';
+
+      let answerText = '';
+      let statusLine = '';
+      if (!post) {
+        answerText = 'Không tìm thấy bài viết (có thể đã bị xóa).';
+      } else if (action === 'fp_rej') {
+        db.prepare("UPDATE fanpage_ai_posts SET status = 'REJECTED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(post.id);
+        logAgent('PUBLISHER', '❌ Từ chối bài từ Telegram', `${post.title} (${actor})`);
+        answerText = 'Đã từ chối bài viết!';
+        statusLine = `\n\n❌ <b>ĐÃ TỪ CHỐI</b> bởi ${actor}`;
+      } else if (action === 'fp_app') {
+        const sched = post.scheduled_at || getVnNow().toISOString().slice(0, 16);
+        db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .run(sched, actor, post.id);
+        logAgent('PUBLISHER', '✅ Duyệt hẹn giờ từ Telegram', `${post.title} → ${sched} (${actor})`);
+        answerText = `Đã duyệt hẹn đăng lúc ${sched.replace('T', ' ')}!`;
+        statusLine = `\n\n✅ <b>ĐÃ DUYỆT HẸN ĐĂNG</b> lúc ${sched.replace('T', ' ')} (${actor})`;
+      } else if (action === 'fp_pub') {
+        db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .run(actor, post.id);
+        try {
+          const pub = await publishPostToFacebook(post.id);
+          answerText = `🚀 Đã đăng lên ${pub.published_pages || 1} Fanpage!`;
+          statusLine = `\n\n🚀 <b>ĐÃ DUYỆT & ĐĂNG THÀNH CÔNG</b> lên ${pub.published_pages || 1}/${pub.total_pages || 1} Fanpage (${actor})`;
+        } catch (pubErr) {
+          answerText = `Lỗi đăng FB: ${pubErr.message.slice(0, 120)}`;
+          statusLine = `\n\n⚠️ <b>ĐĂNG FB LỖI:</b> ${pubErr.message}`;
+        }
+      }
+
+      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_query_id: cb.id, text: answerText, show_alert: false })
+      }).catch(() => {});
+
+      if (statusLine && cb.message?.message_id) {
+        const baseText = cb.message.text || `Bài: ${post?.title || postId}`;
+        await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: allowedChatId,
+            message_id: cb.message.message_id,
+            text: `${baseText}${statusLine}`,
+            parse_mode: 'HTML'
+          })
+        }).catch(() => {});
+      }
+    }
+  } catch (_) {
+  } finally {
+    tgPollingBusy = false;
+  }
+}
+
+// ==========================================
 // 7. QUY TRÌNH DURABLE WORKFLOW TRỌN GÓI:
 //    ANALYZE -> COPYWRITE -> GUARDRAIL (tự sửa nếu <80đ) -> DESIGN -> WAITING_APPROVAL
 // ==========================================
@@ -996,6 +1225,38 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         draft.first_comment || '',
         JSON.stringify(normalizedTargets)
       );
+    } else {
+      // #5 Time-Travel Rewind: cập nhật lại bài viết đã có theo kết quả mới sau khi tua ngược
+      db.prepare(`
+        UPDATE fanpage_ai_posts
+        SET title = ?, topic = ?, content = ?, hashtags = ?,
+            media_type = CASE WHEN ? != '' THEN 'IMAGE' ELSE media_type END,
+            image_prompt = ?, video_prompt = ?,
+            media_url = CASE WHEN ? != '' THEN ? ELSE media_url END,
+            status = 'PENDING_APPROVAL', ai_demand_insight = ?,
+            guardrail_score = ?, guardrail_issues = ?, revision_count = ?,
+            ai_original_content = ?, content_pillar = ?, first_comment = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        draft.title || chosenTopic || 'Bài viết Fanpage AI',
+        chosenTopic,
+        draft.content || '',
+        draft.hashtags || '',
+        mediaUrl,
+        draft.image_prompt || '',
+        draft.video_prompt || '',
+        mediaUrl,
+        mediaUrl,
+        demandInsight,
+        guardrail.score || 0,
+        (guardrail.issues || []).join(' | '),
+        revisionCount,
+        draft.content || '',
+        draft.content_pillar || 'TIPS',
+        draft.first_comment || '',
+        postId
+      );
     }
 
     harness.checkpointWorkflowStep(runId, {
@@ -1008,13 +1269,28 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
 
     const created = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
     logAgent('AUTOPILOT', 'Hoàn tất soạn bài chờ duyệt', `${created.title} (Guardrail ${guardrail.score}/100)`);
+    const previewSnippet = String(created.content || '').slice(0, 260).replace(/</g, '&lt;').replace(/>/g, '&gt;');
     notifyFanpageTelegram(
       `📣 <b>NHÂN VIÊN AI ĐÃ SOẠN XONG BÀI FANPAGE CHỜ DUYỆT!</b>\n` +
       `📝 Tiêu đề: <b>${created.title}</b>\n` +
       `🛡️ AI Guardrail: <b>${guardrail.score}/100</b>${revisionCount ? ` (đã tự sửa ${revisionCount} vòng)` : ''}\n` +
       `🎨 Ảnh AI: ${mediaUrl ? '✅ Đã tạo xong' : '⚪ Chưa có ảnh'}\n` +
-      `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n` +
-      `👉 Mở ERP → tab <b>📣 AI Fanpage</b> để xem &amp; bấm <b>Duyệt</b> trong 1 click!`
+      `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n\n` +
+      `<i>${previewSnippet}${String(created.content || '').length > 260 ? '...' : ''}</i>\n\n` +
+      `👉 Bấm nút bên dưới để <b>Duyệt / Đăng ngay</b> trực tiếp trên Telegram!`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '🚀 Duyệt & Đăng Ngay', callback_data: `fp_pub:${created.id}` },
+              { text: '✅ Duyệt Hẹn Giờ', callback_data: `fp_app:${created.id}` }
+            ],
+            [
+              { text: '❌ Từ Chối', callback_data: `fp_rej:${created.id}` }
+            ]
+          ]
+        }
+      }
     ).catch(() => {});
 
     return { post: created, image_error: imageError, guardrail, workflow_run_id: runId };
@@ -1106,13 +1382,22 @@ function startFanpageAIScheduler() {
       if (cfg.fanpage_ai_auto_reply_comments === '1') {
         await syncAndAutoReplyComments({ force: false }).catch(() => {});
       }
+
+      // 4. #2 Closed-Loop: tự động kéo chỉ số Like/Comment/Share/Reach từ Facebook mỗi 30 phút (6 tick x 5 phút)
+      schedulerTickCount++;
+      if (schedulerTickCount === 1 || schedulerTickCount % 6 === 0) {
+        await syncPostMetricsFromFacebook({ force: false }).catch(() => {});
+      }
     } catch (err) {
       console.warn('⚠️ [Fanpage AI Scheduler]:', err.message);
     }
   };
 
+  let schedulerTickCount = 0;
   setTimeout(tick, 20000);
   setInterval(tick, 5 * 60 * 1000);
+  // #5 Telegram Interactive HITL: lắng nghe nút bấm Duyệt / Đăng ngay trên Telegram mỗi 6 giây
+  setInterval(() => { pollTelegramHitlCallbacks().catch(() => {}); }, 6000);
 
   // Tự phục hồi Durable Workflow & Video đang chạy dở nếu server vừa restart
   setTimeout(async () => {
@@ -1180,7 +1465,9 @@ router.get('/overview', (req, res) => {
       posts,
       logs,
       memory_rules: db.prepare("SELECT * FROM ai_memory_rules WHERE scope IN ('FANPAGE', 'GLOBAL') ORDER BY is_active DESC, created_at DESC LIMIT 30").all(),
-      workflow_runs: harness.listRecentWorkflowRuns(10)
+      workflow_runs: harness.listRecentWorkflowRuns(10),
+      pillar_stats: getPillarPerformanceStats(),
+      telegram_hitl_enabled: !!(cfg.telegram_bot_token && cfg.telegram_chat_id)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1506,6 +1793,32 @@ router.post('/workflows/:runId/replay', async (req, res) => {
   }
 });
 
+// #5 API Time-Travel Rewind: tua ngược workflow về bước bất kỳ (ANALYZE / COPYWRITE / GUARDRAIL / DESIGN) và chạy tiếp
+router.post('/workflows/:runId/rewind', async (req, res) => {
+  try {
+    const step = String(req.body?.step || 'COPYWRITE').toUpperCase();
+    const overrides = {};
+    if (req.body?.topic) overrides.customTopic = String(req.body.topic).trim();
+    if (req.body?.pillar_code) overrides.pillarCode = String(req.body.pillar_code).trim();
+    const rewound = harness.rewindWorkflowToStep(req.params.runId, step, overrides);
+    logAgent('AUTOPILOT', `⏪ Time-Travel tua ngược về bước ${step}`, rewound.id);
+    const result = await runFullAutopilotPipeline({ resumeRunId: rewound.id });
+    res.json({ success: true, rewound_to: step, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// #2 API Closed-Loop: kéo chỉ số Like/Comment/Share/Reach thật từ Facebook ngay lập tức
+router.post('/metrics/sync', async (req, res) => {
+  try {
+    const out = await syncPostMetricsFromFacebook({ force: true });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post('/posts/:id/reject', (req, res) => {
   try {
     db.prepare("UPDATE fanpage_ai_posts SET status = 'REJECTED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(req.params.id);
@@ -1589,5 +1902,7 @@ module.exports = {
   gatherRealBusinessDemandData,
   getFanpageSettings,
   pickNextContentPillar,
+  getPillarPerformanceStats,
+  syncPostMetricsFromFacebook,
   CONTENT_PILLARS
 };

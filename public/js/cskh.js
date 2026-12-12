@@ -435,6 +435,17 @@
           lastDay = dk;
           divider = `<div style="text-align:center; margin:6px 0;"><span style="font-size:10.5px; padding:2px 10px; border-radius:999px; background:rgba(148,163,184,0.16); color:var(--text-muted); font-weight:600;">${dayLabel(dk)}</span></div>`;
         }
+        let attHtml = '';
+        try {
+          const atts = typeof m.attachments === 'string' ? JSON.parse(m.attachments || '[]') : (Array.isArray(m.attachments) ? m.attachments : []);
+          const imgs = atts.filter(a => a && (a.payload?.url || a.url));
+          if (imgs.length) {
+            attHtml = imgs.map(a => {
+              const u = a.payload?.url || a.url;
+              return `<div style="margin-top:6px;"><a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="${esc(a.title || 'Ảnh đính kèm')}" style="max-width:220px; border-radius:8px; border:1px solid var(--border-subtle); background:#fff; padding:4px;"></a></div>`;
+            }).join('');
+          }
+        } catch (_) {}
         return `${divider}
           <div style="display:flex; justify-content:${agent ? 'flex-end' : 'flex-start'}; align-items:flex-end; gap:8px;">
             <div style="max-width:74%;">
@@ -443,7 +454,7 @@
               </div>
               <div style="padding:9px 13px; border-radius:${agent ? '14px 14px 3px 14px' : '14px 14px 14px 3px'}; font-size:13px; line-height:1.48; word-break:break-word; white-space:pre-wrap;
                           background:${agent ? 'var(--primary)' : 'var(--bg-card-secondary)'}; color:${agent ? '#fff' : 'var(--text-primary)'};
-                          border:1px solid ${agent ? 'transparent' : 'var(--border-subtle)'};">${linkifyEscaped(m.message_text)}</div>
+                          border:1px solid ${agent ? 'transparent' : 'var(--border-subtle)'};">${linkifyEscaped(m.message_text)}${attHtml}</div>
               ${failed ? '<div style="font-size:11px; color:#fb7185; text-align:right; margin-top:2px;">⚠ Chưa gửi được tới khách</div>' : ''}
             </div>
           </div>`;
@@ -593,6 +604,76 @@
         this.showCSKHToast('❌ Lỗi gửi báo giá: ' + err.message, 'err');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = `📨 Gửi Qua ${chName}`; }
+      }
+    },
+
+    async sendAIQuoteWithVietQR() {
+      const S = this.stateCSKH;
+      const d = S.latestAiExtracted;
+      if (!S.currentConvId) return;
+      if (!d || !(d.estimated_total > 0 || d.estimated_unit_price > 0)) {
+        this.showCSKHToast('⚠️ AI chưa tính được giá từ đoạn chat này — hãy bấm "AI Đọc Chat & Soạn Báo Giá" hoặc nhập đủ số lượng/quy cách trước!', 'warn');
+        return;
+      }
+      const chName = S.currentConv?.platform === 'ZALO' ? 'Zalo' : 'Messenger';
+      const depPct = Number(document.getElementById('cskh-qr-deposit-pct')?.value) || 50;
+      const vatRate = document.getElementById('cskh-qr-vat-chk')?.checked ? 8 : 0;
+      const draftText = document.getElementById('cskh-ai-draft-text')?.value?.trim() || '';
+      const estTotal = Number(d.estimated_total) || Math.round((Number(d.estimated_unit_price) || 0) * (Number(d.quantity) || 1));
+      const grand = Math.round(estTotal * (1 + vatRate / 100));
+      const qrAmt = Math.round(grand * depPct / 100);
+
+      if (!confirm(`Tạo phiếu Báo Giá ERP (${this.formatCurrency(grand)}) + xuất mã VietQR (${depPct}% = ${this.formatCurrency(qrAmt)}) và gửi ngay cho khách qua ${chName}?`)) return;
+
+      const btn = document.getElementById('btn-ai-quote-vietqr');
+      const preview = document.getElementById('cskh-vietqr-preview');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tạo phiếu & gửi VietQR...'; }
+      try {
+        const resp = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/ai-quote-vietqr`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            product_name: d.product_name || 'Ấn phẩm in ấn',
+            quantity: d.quantity || 100,
+            unit: d.unit || 'cái',
+            specs: d.calc_specs || d.specs || '',
+            unit_price: d.estimated_unit_price || 0,
+            unit_cost: d.estimated_unit_cost || 0,
+            total_selling: estTotal,
+            vat_rate: vatRate,
+            deposit_percent: depPct,
+            customer_phone: d.customer_phone || S.currentConv?.sender_phone || '',
+            customer_address: d.customer_address || '',
+            reply_text: draftText,
+            send_to_customer: true
+          })
+        });
+
+        if (preview && resp.vietqr?.qr_url) {
+          preview.style.display = 'block';
+          preview.innerHTML = `
+            <div style="font-size:11.5px; font-weight:700; color:#4ade80; margin-bottom:4px;">✅ Đã tạo phiếu ${esc(resp.order_code)} &amp; xuất VietQR</div>
+            <img src="${esc(resp.vietqr.qr_url)}" alt="VietQR" style="max-width:170px; border-radius:8px; background:#fff; padding:4px; margin:4px auto; display:block;">
+            <div style="font-size:11px; color:var(--text-muted);">
+              Số tiền QR (${resp.deposit_percent}%): <strong style="color:#38bdf8;">${this.formatCurrency(resp.qr_amount)}</strong><br>
+              Nội dung CK: <code>${esc(resp.vietqr.transfer_content)}</code>
+            </div>`;
+        }
+
+        if (resp.warning) {
+          this.showCSKHToast(`⚠ Đã tạo phiếu ${resp.order_code} nhưng gửi chat bị lỗi: ${resp.warning}`, 'warn');
+        } else {
+          this.showCSKHToast(`🚀 Đã tạo phiếu ${resp.order_code} & gửi Báo giá + VietQR cho khách trên ${chName}!`, 'ok');
+        }
+        S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/messages`);
+        this.renderCSKHMessages(true);
+        await this.loadCSKHConversations(true);
+        if (S.currentConv) this.renderCSKHCustomerProfile(S.currentConv);
+        if (this.loadOrders) this.loadOrders();
+      } catch (err) {
+        this.showCSKHToast('❌ ' + err.message, 'err');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo Báo Giá & Gửi Kèm Ảnh VietQR'; }
       }
     },
 

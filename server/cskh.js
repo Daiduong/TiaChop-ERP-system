@@ -541,6 +541,226 @@ router.post('/conversations/:id/ai-analyze', async (req, res) => {
   }
 });
 
+// =============================================================================
+// 3B. AI SALES AGENT: TỰ TẠO PHIẾU BÁO GIÁ + XUẤT VIETQR + GỬI NGAY TRONG CHAT CSKH
+// =============================================================================
+function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sales Agent') {
+  const { buildVietQrInfo } = require('./autopilot');
+  const productName = String(payload.product_name || 'Ấn phẩm in ấn').trim();
+  const quantity = Math.max(1, Math.round(Number(payload.quantity) || 100));
+  const unit = String(payload.unit || 'cái').trim();
+  const specs = String(payload.specs || '').trim();
+  const unitPrice = Math.max(0, Number(payload.unit_price) || 0);
+  const unitCost = Math.max(0, Number(payload.unit_cost) || 0);
+  const totalSellingRaw = payload.total_selling ? Math.round(Number(payload.total_selling)) : Math.round(unitPrice * quantity);
+  if (totalSellingRaw <= 0) {
+    throw new Error('Chưa có đơn giá / tổng tiền hợp lệ để tạo báo giá & mã VietQR.');
+  }
+
+  const vatRate = Number(payload.vat_rate) === 8 ? 8 : 0;
+  const vatAmount = Math.round((totalSellingRaw * vatRate) / 100);
+  const grandTotal = totalSellingRaw + vatAmount;
+  const totalCost = Math.round(unitCost * quantity);
+  const grossProfit = totalSellingRaw - totalCost;
+  const depositPercent = [50, 100].includes(Number(payload.deposit_percent)) ? Number(payload.deposit_percent) : 50;
+  const qrAmount = Math.max(1000, Math.round((grandTotal * depositPercent) / 100));
+
+  const docType = payload.doc_type === 'ORDER' ? 'ORDER' : 'QUOTE';
+  const prefix = docType === 'ORDER' ? 'DH' : 'BG';
+  const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const orderCode = `${prefix}_${String(Date.now()).slice(-8)}`;
+  const initialStatus = docType === 'ORDER' ? 'ORDER_CONFIRMED' : 'QUOTE_SENT';
+
+  let customerId = conv.customer_id || null;
+  db.transaction(() => {
+    // Tự liên kết hoặc tạo nhanh khách hàng nếu hội thoại chưa gắn khách ERP
+    if (!customerId) {
+      const phone = String(payload.customer_phone || conv.sender_phone || '').replace(/\s+/g, '');
+      if (phone) {
+        const byPhone = db.prepare('SELECT id FROM customers WHERE phone = ? LIMIT 1').get(phone);
+        if (byPhone) customerId = byPhone.id;
+      }
+      if (!customerId) {
+        customerId = `cust_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const custCode = `KH_${String(Date.now()).slice(-6)}`;
+        db.prepare(`
+          INSERT INTO customers (id, code, name, phone, address, customer_group, notes)
+          VALUES (?, ?, ?, ?, ?, 'RETAIL', ?)
+        `).run(
+          customerId,
+          custCode,
+          String(conv.sender_name || 'Khách chat CSKH').trim(),
+          phone,
+          String(payload.customer_address || '').trim(),
+          `Tạo tự động bởi AI Sales Agent từ ${conv.platform}`
+        );
+      }
+      db.prepare('UPDATE chat_conversations SET customer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(customerId, conv.id);
+    }
+
+    db.prepare(`
+      INSERT INTO orders (
+        id, code, type, customer_id, status,
+        vat_rate, vat_amount, discount_amount, shipping_fee, shipping_payer,
+        total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
+        payment_status, recipient_name, recipient_phone, shipping_address, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'CUSTOMER', ?, ?, ?, 0, ?, 'UNPAID', ?, ?, ?, ?)
+    `).run(
+      orderId, orderCode, docType, customerId, initialStatus,
+      vatRate, vatAmount,
+      grandTotal, totalCost, grossProfit, grandTotal,
+      String(conv.sender_name || '').trim(),
+      String(payload.customer_phone || conv.sender_phone || '').trim(),
+      String(payload.customer_address || '').trim(),
+      `Tạo nhanh bởi AI Sales Agent (${actor}) từ chat ${conv.platform}`
+    );
+
+    const itemId = `oi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    db.prepare(`
+      INSERT INTO order_items (
+        id, order_id, item_name, specs, quantity, unit,
+        unit_cost, total_cost, unit_price, total_price, profit
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      itemId, orderId, productName, specs, quantity, unit,
+      unitCost, totalCost,
+      unitPrice > 0 ? unitPrice : Math.round(totalSellingRaw / quantity),
+      totalSellingRaw, grossProfit
+    );
+  })();
+
+  const vietqr = buildVietQrInfo({
+    code: orderCode,
+    total_selling: grandTotal,
+    deposit_amount: 0,
+    remaining_amount: qrAmount
+  });
+
+  const fmt = n => Math.round(Number(n) || 0).toLocaleString('vi-VN') + ' đ';
+  const payLabel = depositPercent === 100 ? 'Thanh toán 100%' : `Đặt cọc ${depositPercent}%`;
+  const customDraft = String(payload.reply_text || '').trim();
+  const baseBody = customDraft || (
+    `⚡ BÁO GIÁ IN ẤN — MÃ PHIẾU ${orderCode}\n` +
+    `📦 Sản phẩm: ${productName}${specs ? `\n✨ Quy cách: ${specs}` : ''}\n` +
+    `🔢 Số lượng: ${quantity.toLocaleString('vi-VN')} ${unit}\n` +
+    `💵 Thành tiền (chưa VAT): ${fmt(totalSellingRaw)}` +
+    (vatRate > 0 ? `\n🧾 Thuế VAT (${vatRate}%): ${fmt(vatAmount)}\n💰 TỔNG CỘNG (gồm VAT): ${fmt(grandTotal)}` : `\n💰 TỔNG CỘNG: ${fmt(grandTotal)}`)
+  );
+
+  const qrBlock = vietqr.qr_url
+    ? `\n\n💳 THÔNG TIN CHUYỂN KHOẢN (${payLabel}: ${fmt(qrAmount)}):\n` +
+      `• Ngân hàng: ${vietqr.bank_name}\n` +
+      `• Số TK: ${vietqr.account_no}\n` +
+      `• Chủ TK: ${vietqr.account_name}\n` +
+      `• Nội dung CK: ${vietqr.transfer_content}\n` +
+      `👉 Anh/chị quét mã VietQR bên dưới để chốt đơn, hệ thống tự động xác nhận ngay khi nhận được tiền ạ!`
+    : '';
+
+  return {
+    order_id: orderId,
+    order_code: orderCode,
+    doc_type: docType,
+    customer_id: customerId,
+    total_selling: totalSellingRaw,
+    vat_rate: vatRate,
+    vat_amount: vatAmount,
+    grand_total: grandTotal,
+    deposit_percent: depositPercent,
+    qr_amount: qrAmount,
+    vietqr,
+    message_text: `${baseBody}${qrBlock}`.trim()
+  };
+}
+
+router.post('/conversations/:id/ai-quote-vietqr', async (req, res) => {
+  try {
+    const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Không tìm thấy cuộc hội thoại' });
+
+    const actor = req.user?.full_name || req.user?.username || 'AI Sales Agent';
+    const sendToCustomer = req.body?.send_to_customer !== false;
+    const result = createQuoteAndVietQrForConversation(conv, req.body || {}, actor);
+
+    let sendStatus = 'SENT';
+    let warning = null;
+
+    if (sendToCustomer) {
+      const qrUrl = result.vietqr?.qr_url || '';
+      const textToSend = conv.platform === 'ZALO' && qrUrl
+        ? `${result.message_text}\n🔗 Link mã VietQR: ${qrUrl}`
+        : result.message_text;
+
+      if (conv.sender_id.startsWith('sim_')) {
+        sendStatus = 'SENT';
+      } else if (conv.platform === 'FACEBOOK') {
+        const channel = (conv.channel_id ? getFbChannelById(conv.channel_id) : null) || getFbChannel();
+        if (!channel?.access_token) {
+          sendStatus = 'FAILED';
+          warning = 'Đã tạo phiếu báo giá & mã VietQR nhưng chưa cấu hình Page Access Token để gửi Messenger.';
+        } else {
+          try {
+            const payloadText = { recipient: { id: conv.sender_id }, messaging_type: 'RESPONSE', message: { text: textToSend } };
+            let r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payloadText });
+            if (r.error && (r.error.code === 10 || /thread|kiểm soát/i.test(r.error.message || ''))) {
+              await graph('/me/take_thread_control', channel.access_token, {
+                method: 'POST',
+                body: { recipient: { id: conv.sender_id }, metadata: 'ERP Tia Chop AI Sales takeover' }
+              }).catch(() => null);
+              r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payloadText });
+            }
+            if (r.error) {
+              sendStatus = 'FAILED';
+              warning = r.error.message;
+            } else if (qrUrl) {
+              // Gửi tiếp ảnh mã VietQR trực tiếp vào khung chat Messenger của khách
+              await graph('/me/messages', channel.access_token, {
+                method: 'POST',
+                body: {
+                  recipient: { id: conv.sender_id },
+                  messaging_type: 'RESPONSE',
+                  message: { attachment: { type: 'image', payload: { url: qrUrl, is_reusable: true } } }
+                }
+              }).catch(() => null);
+            }
+          } catch (e) {
+            sendStatus = 'FAILED';
+            warning = 'Không gửi được Messenger: ' + e.message;
+          }
+        }
+      } else if (conv.platform === 'ZALO') {
+        try {
+          await zaloPersonal.sendTextMessage(conv.sender_id, textToSend);
+        } catch (e) {
+          sendStatus = 'FAILED';
+          warning = 'Gửi Zalo thất bại: ' + e.message;
+        }
+      }
+
+      const attachments = result.vietqr?.qr_url
+        ? JSON.stringify([{ type: 'image', payload: { url: result.vietqr.qr_url }, title: `VietQR ${result.order_code}` }])
+        : '[]';
+
+      const msgId = generateId('msg');
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, status)
+          VALUES (?, ?, 'AGENT', ?, ?, ?, ?)
+        `).run(msgId, conv.id, actor, result.message_text, attachments, sendStatus);
+        db.prepare(`
+          UPDATE chat_conversations
+          SET last_message = ?, last_message_at = CURRENT_TIMESTAMP, unread_count = 0, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(`⚡ Đã gửi Báo giá & VietQR (${result.order_code})`, conv.id);
+      })();
+    }
+
+    res.json({ success: true, ...result, status: sendStatus, warning });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // ---- Cấu hình kênh ----
 const maskToken = t => (t ? `••••••${String(t).slice(-6)}` : '');
 
@@ -875,4 +1095,5 @@ setTimeout(() => zaloPersonal.initAutoReconnect(), 1500);
 module.exports = router;
 module.exports.webhook = webhook;
 module.exports.analyzeMessageForPrintingOrder = analyzeMessageForPrintingOrder;
+module.exports.createQuoteAndVietQrForConversation = createQuoteAndVietQrForConversation;
 module.exports.syncFacebookConversations = syncFacebookConversations;

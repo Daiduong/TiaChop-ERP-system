@@ -318,6 +318,61 @@ function listRecentWorkflowRuns(limit = 12) {
   });
 }
 
+const WORKFLOW_STEP_ORDER = ['ANALYZE', 'COPYWRITE', 'GUARDRAIL', 'DESIGN', 'WAITING_APPROVAL', 'APPROVAL', 'PUBLISH'];
+
+// #5 Time-Travel Replay: tua ngược workflow về bất kỳ bước nào để chạy lại từ đó (không tốn lại các bước trước)
+function rewindWorkflowToStep(runId, targetStep = 'COPYWRITE', stateOverrides = {}) {
+  const row = db.prepare('SELECT * FROM ai_workflow_runs WHERE id = ?').get(runId);
+  if (!row) throw new Error('Không tìm thấy phiên workflow để tua ngược');
+  const step = String(targetStep || 'COPYWRITE').toUpperCase();
+  const idx = WORKFLOW_STEP_ORDER.indexOf(step);
+  if (idx < 0 || idx > 3) {
+    throw new Error(`Bước tua ngược không hợp lệ (${step}). Chỉ hỗ trợ: ANALYZE, COPYWRITE, GUARDRAIL, DESIGN.`);
+  }
+
+  let steps = [];
+  let state = {};
+  try { steps = JSON.parse(row.steps_json || '[]'); } catch (_) {}
+  try { state = JSON.parse(row.state_json || '{}'); } catch (_) {}
+
+  const keptSteps = steps.filter(s => {
+    const si = WORKFLOW_STEP_ORDER.indexOf(s.step);
+    return si >= 0 && si < idx;
+  });
+
+  const nextState = { ...state };
+  if (idx <= 0) {
+    delete nextState.chosenTopic;
+    delete nextState.chosenAngle;
+    delete nextState.demandInsight;
+    delete nextState.bestSlot;
+  }
+  if (idx <= 1) {
+    delete nextState.draft;
+    delete nextState.guardrail;
+    delete nextState.revisionCount;
+  }
+  if (idx <= 2) {
+    delete nextState.guardrail;
+    delete nextState.revisionCount;
+  }
+  if (idx <= 3) {
+    delete nextState.mediaUrl;
+  }
+  if (stateOverrides && typeof stateOverrides === 'object') {
+    Object.assign(nextState, stateOverrides);
+  }
+
+  db.prepare(`
+    UPDATE ai_workflow_runs
+    SET status = 'RUNNING', current_step = ?, steps_json = ?, state_json = ?,
+        retry_count = retry_count + 1, error_message = '', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(step, JSON.stringify(keptSteps), JSON.stringify(nextState), runId);
+
+  return getWorkflowRun(runId);
+}
+
 module.exports = {
   // Memory (#4)
   getActiveMemoryRules,
@@ -329,9 +384,11 @@ module.exports = {
   // Guardrail (#2)
   runDeterministicGuardrails,
   evaluatePostGuardrail,
-  // Durable Workflow (#1)
+  // Durable Workflow (#1) & Time-Travel (#5)
+  WORKFLOW_STEP_ORDER,
   createWorkflowRun,
   checkpointWorkflowStep,
+  rewindWorkflowToStep,
   getWorkflowRun,
   listRecentWorkflowRuns
 };

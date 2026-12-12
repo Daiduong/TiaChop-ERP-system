@@ -86,7 +86,11 @@ window.FanpageAI = {
         this.contactFooterCache = data.config.contact_footer || '';
       }
 
+      const tgBadge = document.getElementById('fp-tg-hitl-badge');
+      if (tgBadge) tgBadge.style.display = data.telegram_hitl_enabled ? 'inline-block' : 'none';
+
       this.renderDemandAnalysis(data.last_analysis);
+      this.renderPillarStats(data.pillar_stats || []);
       this.renderPosts(this.postsCache);
       this.renderMemoryRules(data.memory_rules || []);
       this.renderWorkflowRuns(data.workflow_runs || []);
@@ -194,6 +198,7 @@ window.FanpageAI = {
               <span class="badge" style="background:${st.bg}; color:${st.color}; font-size:11px; padding:3px 9px;">${st.label}</span>
               ${pillarTag ? `<span class="badge" style="background:rgba(168,85,247,0.16); color:#c084fc; font-size:11px; padding:3px 8px; margin-left:4px;">${pillarTag}</span>` : ''}
               ${p.guardrail_score > 0 ? `<span class="badge" style="background:${p.guardrail_score >= 85 ? 'rgba(34,197,94,0.18)' : 'rgba(245,158,11,0.18)'}; color:${p.guardrail_score >= 85 ? '#4ade80' : '#fbbf24'}; font-size:11px; padding:3px 8px; margin-left:4px;" title="${this.esc(p.guardrail_issues || 'Đạt chuẩn kiểm duyệt AI Guardrail')}">🛡️ QA ${p.guardrail_score}/100${p.revision_count > 0 ? ` • Tự sửa ${p.revision_count}x` : ''}</span>` : ''}
+              ${p.status === 'PUBLISHED' && p.metrics_synced_at ? `<span class="badge" style="background:rgba(56,189,248,0.14); color:#38bdf8; font-size:11px; padding:3px 8px; margin-left:4px;" title="Số liệu tương tác thật kéo từ Facebook">👍 ${p.fb_likes || 0} • 💬 ${p.fb_comments || 0} • 🔁 ${p.fb_shares || 0}${p.fb_reach ? ` • 👁️ ${p.fb_reach}` : ''}</span>` : ''}
               ${p.video_status === 'GENERATING' ? '<span class="badge" style="background:rgba(168,85,247,0.2); color:#c084fc; font-size:11px; margin-left:4px;">🎬 Đang render video AI...</span>' : ''}
               <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">
                 Tạo bởi: ${this.esc(p.created_by || 'AI')} • Lịch đăng: <strong>${this.esc((p.scheduled_at || '').replace('T', ' '))}</strong>
@@ -270,6 +275,23 @@ window.FanpageAI = {
       </div>`).join('');
   },
 
+  renderPillarStats(stats) {
+    const el = document.getElementById('fp-pillar-stats-box');
+    if (!el) return;
+    if (!stats || !stats.length) {
+      el.innerHTML = '<div style="color:var(--text-muted);">Chưa có dữ liệu tương tác. Bấm <strong>📊 Kéo Tương Tác FB</strong> sau khi đăng bài để AI bắt đầu tự học!</div>';
+      return;
+    }
+    el.innerHTML = stats.map((s, idx) => `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:5px 0; border-bottom:1px dashed var(--border-subtle);">
+        <div>
+          <strong style="color:${idx === 0 ? '#4ade80' : 'var(--text-main)'};">${idx === 0 ? '🏆 ' : ''}${this.esc(s.label)}</strong>
+          <div style="font-size:10.5px; color:var(--text-muted);">${s.post_count} bài • TB 👍 ${s.avg_likes} • 💬 ${s.avg_comments} • 🔁 ${s.avg_shares}</div>
+        </div>
+        <span class="badge" style="background:rgba(34,197,94,0.16); color:#4ade80; font-size:10.5px; padding:2px 7px;">${s.avg_score} đ</span>
+      </div>`).join('');
+  },
+
   renderWorkflowRuns(runs) {
     const el = document.getElementById('fp-workflows-box');
     if (!el) return;
@@ -284,11 +306,16 @@ window.FanpageAI = {
         return `<span style="font-size:10px; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.14); margin-right:3px;">${ico} ${this.esc(s.step)}</span>`;
       }).join('');
       const canReplay = w.status === 'FAILED' || w.status === 'RUNNING';
+      const canRewind = w.status === 'WAITING_APPROVAL' || w.status === 'FAILED';
       return `
         <div style="padding:6px 0; border-bottom:1px dashed var(--border-subtle);">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap;">
             <strong style="color:${stColor[w.status] || '#94a3b8'}; font-size:11.5px;">${this.esc(w.status)} • ${this.esc(w.current_step)}</strong>
-            ${canReplay ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="FanpageAI.replayWorkflow('${w.id}')">↻ Chạy tiếp</button>` : ''}
+            <div style="display:flex; gap:4px;">
+              ${canReplay ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="FanpageAI.replayWorkflow('${w.id}')">↻ Chạy tiếp</button>` : ''}
+              ${canRewind ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px; color:#38bdf8;" onclick="FanpageAI.rewindWorkflow('${w.id}', 'COPYWRITE')" title="Time-Travel: tua ngược về bước viết bài (giữ nguyên kết quả phân tích)">⏪ Viết lại</button>` : ''}
+              ${canRewind ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px; color:#c084fc;" onclick="FanpageAI.rewindWorkflow('${w.id}', 'DESIGN')" title="Time-Travel: tua ngược về bước tạo ảnh (giữ nguyên nội dung bài)">⏪ Đổi ảnh</button>` : ''}
+            </div>
           </div>
           <div style="margin-top:3px; line-height:1.7;">${pills || '<span style="color:var(--text-dim);">Đang khởi tạo...</span>'}</div>
           ${w.error_message ? `<div style="font-size:10.5px; color:#fb7185; margin-top:2px;">${this.esc(w.error_message)}</div>` : ''}
@@ -341,6 +368,47 @@ window.FanpageAI = {
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
       await this.loadOverview(true);
+    }
+  },
+
+  async rewindWorkflow(runId, step = 'COPYWRITE') {
+    const label = step === 'DESIGN' ? 'tạo lại ảnh AI' : 'viết lại bài từ bước COPYWRITE';
+    if (!confirm(`Tua ngược (Time-Travel) phiên workflow này để ${label}?`)) return;
+    this.setBanner(`⏪ Time-Travel: đang tua ngược về bước ${step} và chạy lại...`, 'info');
+    try {
+      const res = await fetch(`/api/fanpage-ai/workflows/${encodeURIComponent(runId)}/rewind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Tua ngược thất bại');
+      this.setBanner(`✅ Time-Travel hoàn tất từ bước ${step} — mời bạn xem phiên bản mới trong danh sách Chờ Duyệt!`, 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+      await this.loadOverview(true);
+    }
+  },
+
+  async syncMetricsNow() {
+    const btn = document.getElementById('btn-fp-sync-metrics');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang kéo số liệu...'; }
+    this.setBanner('📊 Đang kéo chỉ số Like / Comment / Share thật từ các Fanpage Facebook...', 'info');
+    try {
+      const res = await fetch('/api/fanpage-ai/metrics/sync', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi kéo chỉ số tương tác');
+      if (data.errors && data.errors.length && !data.synced) {
+        this.setBanner(`⚠️ Không kéo được chỉ số: ${this.esc(data.errors[0])}`, 'warn');
+      } else {
+        this.setBanner(`✅ Đã cập nhật chỉ số tương tác thật cho ${data.synced || 0}/${data.checked || 0} bài viết — AI đã nạp vào vòng Closed-Loop!`, 'ok');
+      }
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ ' + this.esc(err.message), 'err');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '📊 Kéo Tương Tác FB'; }
     }
   },
 

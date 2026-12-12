@@ -461,3 +461,148 @@ test('Supplier Reconcile Sync: tự động cập nhật giá vốn & lợi nhu�
     db.prepare('DELETE FROM orders WHERE id = ?').run(ordId);
   }
 });
+
+// ==========================================
+// 11. KIỂM THỬ AI HARNESS #2 CLOSED-LOOP METRICS & #5 TIME-TRAVEL REWIND
+// ==========================================
+test('AI Harness #5 Time-Travel Rewind: tua ngược về COPYWRITE giữ nguyên ANALYZE và xóa state phía sau', () => {
+  const runId = aiHarness.createWorkflowRun('FANPAGE_POST', { customTopic: 'In Menu' }, 'Test');
+  try {
+    aiHarness.checkpointWorkflowStep(runId, {
+      step: 'ANALYZE', stepStatus: 'DONE', note: 'Done',
+      statePatch: { chosenTopic: 'In Menu', demandInsight: 'Nhu cầu cao' }, nextStep: 'COPYWRITE'
+    });
+    aiHarness.checkpointWorkflowStep(runId, {
+      step: 'COPYWRITE', stepStatus: 'DONE', note: 'Draft 1',
+      statePatch: { draft: { title: 'Bản 1' } }, nextStep: 'DESIGN'
+    });
+    aiHarness.checkpointWorkflowStep(runId, {
+      step: 'DESIGN', stepStatus: 'DONE', note: 'Img 1',
+      statePatch: { mediaUrl: '/uploads/old.png' }, runStatus: 'WAITING_APPROVAL'
+    });
+
+    const rewound = aiHarness.rewindWorkflowToStep(runId, 'COPYWRITE', { pillarCode: 'COMPARE' });
+    assert.equal(rewound.status, 'RUNNING');
+    assert.equal(rewound.current_step, 'COPYWRITE');
+    assert.equal(rewound.steps.length, 1);
+    assert.equal(rewound.steps[0].step, 'ANALYZE');
+    assert.equal(rewound.state.chosenTopic, 'In Menu');
+    assert.equal(rewound.state.pillarCode, 'COMPARE');
+    assert.equal(rewound.state.draft, undefined);
+    assert.equal(rewound.state.mediaUrl, undefined);
+  } finally {
+    db.prepare('DELETE FROM ai_workflow_runs WHERE id = ?').run(runId);
+  }
+});
+
+test('AI Harness #2 Closed-Loop Metrics: đầy đủ cột tương tác FB và hàm thống kê tuyến bài hoạt động', () => {
+  const cols = db.prepare('PRAGMA table_info(fanpage_ai_posts)').all().map(c => c.name);
+  ['fb_likes', 'fb_comments', 'fb_shares', 'fb_reach', 'engagement_score', 'metrics_synced_at'].forEach(c => {
+    assert.ok(cols.includes(c), `Thiếu cột ${c}`);
+  });
+  const stats = fanpageAI.getPillarPerformanceStats();
+  assert.ok(Array.isArray(stats));
+});
+
+// ==========================================
+// 12. KIỂM THỬ AI SALES AGENT (TỰ BÁO GIÁ + TẠO PHIẾU ERP + XUẤT VIETQR TRONG CSKH)
+// ==========================================
+const cskhModule = require('../server/cskh');
+
+test('AI Sales Agent CSKH: tự tạo phiếu báo giá ERP, tính VAT 8% và sinh VietQR cọc 50% khớp mã phiếu', () => {
+  const convId = `conv_test_qr_${Date.now()}`;
+  const cust = db.prepare('SELECT id FROM customers LIMIT 1').get();
+  db.prepare(`
+    INSERT INTO chat_conversations (id, platform, sender_id, sender_name, customer_id)
+    VALUES (?, 'FACEBOOK', 'sim_test_qr', 'Khách Test QR', ?)
+  `).run(convId, cust ? cust.id : null);
+
+  let createdOrderId = null;
+  let createdCustId = null;
+  try {
+    const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(convId);
+    const out = cskhModule.createQuoteAndVietQrForConversation(conv, {
+      product_name: 'Tem Decal Nhựa 5x5cm',
+      quantity: 2000,
+      unit: 'con',
+      specs: 'Decal nhựa sữa, cán màng bóng, bế demi',
+      unit_price: 500,
+      unit_cost: 280,
+      total_selling: 1000000,
+      vat_rate: 8,
+      deposit_percent: 50
+    }, 'Test Agent');
+
+    createdOrderId = out.order_id;
+    if (!cust) createdCustId = out.customer_id;
+
+    assert.ok(out.order_code.startsWith('BG_'));
+    assert.equal(out.grand_total, 1080000);
+    assert.equal(out.qr_amount, 540000);
+    assert.ok(out.vietqr.qr_url.includes('amount=540000'));
+    assert.ok(out.vietqr.transfer_content.includes(out.order_code));
+    assert.ok(out.message_text.includes(out.order_code));
+
+    const ord = db.prepare('SELECT id, code, total_selling, gross_profit FROM orders WHERE id = ?').get(out.order_id);
+    assert.equal(ord.code, out.order_code);
+    assert.equal(ord.total_selling, 1080000);
+    assert.equal(ord.gross_profit, 440000);
+  } finally {
+    if (createdOrderId) {
+      db.prepare('DELETE FROM order_items WHERE order_id = ?').run(createdOrderId);
+      db.prepare('DELETE FROM orders WHERE id = ?').run(createdOrderId);
+    }
+    db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(convId);
+    if (createdCustId) db.prepare('DELETE FROM customers WHERE id = ?').run(createdCustId);
+  }
+});
+
+// ==========================================
+// 13. KIỂM THỬ AUTO-REORDER ENGINE (NHẮC KHÁCH IN LẠI + TẠO ĐƠN IN LẠI 1-CLICK)
+// ==========================================
+const reorderMod = require('../server/reorder');
+
+test('Auto-Reorder: phát hiện khách quá chu kỳ đặt in lại & nhân bản nhanh đơn cũ kèm VietQR', () => {
+  const custId = `cust_test_reo_${Date.now()}`;
+  const ordId = `ord_test_reo_${Date.now()}`;
+  const itemId = `oi_test_reo_${Date.now()}`;
+  const oldDate = new Date(Date.now() - 45 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+
+  db.prepare(`
+    INSERT INTO customers (id, code, name, phone, customer_group)
+    VALUES (?, 'KH_TEST_REO', 'Quán Cafe Test Reorder', '0909888777', 'B2B_CHAIN')
+  `).run(custId);
+  db.prepare(`
+    INSERT INTO orders (id, code, type, customer_id, status, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount, created_at)
+    VALUES (?, 'DH_TEST_REO', 'ORDER', ?, 'COMPLETED', 1500000, 900000, 600000, 1500000, 0, ?)
+  `).run(ordId, custId, oldDate);
+  db.prepare(`
+    INSERT INTO order_items (id, order_id, item_name, specs, quantity, unit, unit_cost, total_cost, unit_price, total_price, profit)
+    VALUES (?, ?, 'Tem Decal Trà Sữa 5x5cm', 'Decal nhựa chống nước', 3000, 'con', 300, 900000, 500, 1500000, 600000)
+  `).run(itemId, ordId);
+
+  let newOrdId = null;
+  try {
+    const res = reorderMod.getReorderCandidates({ includeReminded: true });
+    const hit = res.candidates.find(c => c.customer_id === custId);
+    assert.ok(hit, 'Phải phát hiện được khách quá chu kỳ 45 ngày');
+    assert.equal(hit.urgency, 'OVERDUE');
+    assert.equal(hit.expected_cycle_days, 30);
+    assert.ok(hit.suggested_message.includes('DH_TEST_REO'));
+
+    const cloned = reorderMod.createQuickReorderFromOrder(ordId, 'Test');
+    newOrdId = cloned.order_id;
+    assert.ok(cloned.order_code.startsWith('DH_'));
+    assert.equal(cloned.total_selling, 1500000);
+    assert.ok(cloned.vietqr.transfer_content.includes(cloned.order_code));
+  } finally {
+    db.prepare('DELETE FROM reorder_reminders WHERE customer_id = ?').run(custId);
+    if (newOrdId) {
+      db.prepare('DELETE FROM order_items WHERE order_id = ?').run(newOrdId);
+      db.prepare('DELETE FROM orders WHERE id = ?').run(newOrdId);
+    }
+    db.prepare('DELETE FROM order_items WHERE id = ?').run(itemId);
+    db.prepare('DELETE FROM orders WHERE id = ?').run(ordId);
+    db.prepare('DELETE FROM customers WHERE id = ?').run(custId);
+  }
+});
