@@ -546,13 +546,44 @@ router.post('/conversations/:id/ai-analyze', async (req, res) => {
 // =============================================================================
 function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sales Agent') {
   const { buildVietQrInfo } = require('./autopilot');
-  const productName = String(payload.product_name || 'Ấn phẩm in ấn').trim();
-  const quantity = Math.max(1, Math.round(Number(payload.quantity) || 100));
-  const unit = String(payload.unit || 'cái').trim();
-  const specs = String(payload.specs || '').trim();
-  const unitPrice = Math.max(0, Number(payload.unit_price) || 0);
-  const unitCost = Math.max(0, Number(payload.unit_cost) || 0);
-  const totalSellingRaw = payload.total_selling ? Math.round(Number(payload.total_selling)) : Math.round(unitPrice * quantity);
+
+  // Chuẩn hóa danh sách nhiều hạng mục (hoặc fallback 1 món nếu truyền dạng cũ)
+  const rawList = (Array.isArray(payload.items) && payload.items.length > 0)
+    ? payload.items
+    : [{
+        product_name: payload.product_name || 'Ấn phẩm in ấn',
+        quantity: payload.quantity || 100,
+        unit: payload.unit || 'cái',
+        specs: payload.specs || '',
+        unit_price: payload.unit_price || 0,
+        unit_cost: payload.unit_cost || 0,
+        total_selling: payload.total_selling || 0
+      }];
+
+  const normalizedItems = rawList.map(it => {
+    const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+    const uPrice = Math.max(0, Number(it.unit_price ?? it.estimated_unit_price) || 0);
+    const uCost = Math.max(0, Number(it.unit_cost ?? it.estimated_unit_cost) || 0);
+    const lineSelling = (it.total_selling || it.estimated_total)
+      ? Math.round(Number(it.total_selling ?? it.estimated_total))
+      : Math.round(uPrice * qty);
+    const finalUnitPrice = uPrice > 0 ? uPrice : (lineSelling > 0 ? Math.round(lineSelling / qty) : 0);
+    const lineCost = Math.round(uCost * qty);
+    return {
+      item_name: String(it.item_name || it.product_name || 'Ấn phẩm in ấn').trim(),
+      specs: String(it.calc_specs || it.specs || '').trim(),
+      quantity: qty,
+      unit: String(it.unit || 'cái').trim(),
+      unit_price: finalUnitPrice,
+      unit_cost: uCost,
+      total_price: lineSelling,
+      total_cost: lineCost,
+      profit: lineSelling - lineCost
+    };
+  });
+
+  const totalSellingRaw = normalizedItems.reduce((s, it) => s + it.total_price, 0)
+    || Math.round(Number(payload.total_selling) || 0);
   if (totalSellingRaw <= 0) {
     throw new Error('Chưa có đơn giá / tổng tiền hợp lệ để tạo báo giá & mã VietQR.');
   }
@@ -560,7 +591,7 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
   const vatRate = Number(payload.vat_rate) === 8 ? 8 : 0;
   const vatAmount = Math.round((totalSellingRaw * vatRate) / 100);
   const grandTotal = totalSellingRaw + vatAmount;
-  const totalCost = Math.round(unitCost * quantity);
+  const totalCost = normalizedItems.reduce((s, it) => s + it.total_cost, 0);
   const grossProfit = totalSellingRaw - totalCost;
   const depositPercent = [50, 100].includes(Number(payload.deposit_percent)) ? Number(payload.deposit_percent) : 50;
   const qrAmount = Math.max(1000, Math.round((grandTotal * depositPercent) / 100));
@@ -616,18 +647,19 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
       `Tạo nhanh bởi AI Sales Agent (${actor}) từ chat ${conv.platform}`
     );
 
-    const itemId = `oi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    db.prepare(`
+    const insItem = db.prepare(`
       INSERT INTO order_items (
         id, order_id, item_name, specs, quantity, unit,
         unit_cost, total_cost, unit_price, total_price, profit
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      itemId, orderId, productName, specs, quantity, unit,
-      unitCost, totalCost,
-      unitPrice > 0 ? unitPrice : Math.round(totalSellingRaw / quantity),
-      totalSellingRaw, grossProfit
-    );
+    `);
+    normalizedItems.forEach((it, idx) => {
+      const itemId = `oi_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+      insItem.run(
+        itemId, orderId, it.item_name, it.specs, it.quantity, it.unit,
+        it.unit_cost, it.total_cost, it.unit_price, it.total_price, it.profit
+      );
+    });
   })();
 
   const vietqr = buildVietQrInfo({
@@ -640,10 +672,13 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
   const fmt = n => Math.round(Number(n) || 0).toLocaleString('vi-VN') + ' đ';
   const payLabel = depositPercent === 100 ? 'Thanh toán 100%' : `Đặt cọc ${depositPercent}%`;
   const customDraft = String(payload.reply_text || '').trim();
+  const itemsText = normalizedItems.length > 1
+    ? normalizedItems.map((it, i) => `${i + 1}. ${it.item_name} (${it.quantity.toLocaleString('vi-VN')} ${it.unit}${it.specs ? ` — ${it.specs}` : ''}): ${fmt(it.total_price)}`).join('\n')
+    : `📦 Sản phẩm: ${normalizedItems[0].item_name}${normalizedItems[0].specs ? `\n✨ Quy cách: ${normalizedItems[0].specs}` : ''}\n🔢 Số lượng: ${normalizedItems[0].quantity.toLocaleString('vi-VN')} ${normalizedItems[0].unit}`;
+
   const baseBody = customDraft || (
     `⚡ BÁO GIÁ IN ẤN — MÃ PHIẾU ${orderCode}\n` +
-    `📦 Sản phẩm: ${productName}${specs ? `\n✨ Quy cách: ${specs}` : ''}\n` +
-    `🔢 Số lượng: ${quantity.toLocaleString('vi-VN')} ${unit}\n` +
+    `${itemsText}\n` +
     `💵 Thành tiền (chưa VAT): ${fmt(totalSellingRaw)}` +
     (vatRate > 0 ? `\n🧾 Thuế VAT (${vatRate}%): ${fmt(vatAmount)}\n💰 TỔNG CỘNG (gồm VAT): ${fmt(grandTotal)}` : `\n💰 TỔNG CỘNG: ${fmt(grandTotal)}`)
   );
@@ -662,6 +697,7 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
     order_code: orderCode,
     doc_type: docType,
     customer_id: customerId,
+    items_count: normalizedItems.length,
     total_selling: totalSellingRaw,
     vat_rate: vatRate,
     vat_amount: vatAmount,

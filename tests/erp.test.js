@@ -522,13 +522,11 @@ test('AI Sales Agent CSKH: tự tạo phiếu báo giá ERP, tính VAT 8% và si
   try {
     const conv = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(convId);
     const out = cskhModule.createQuoteAndVietQrForConversation(conv, {
-      product_name: 'Tem Decal Nhựa 5x5cm',
-      quantity: 2000,
-      unit: 'con',
-      specs: 'Decal nhựa sữa, cán màng bóng, bế demi',
-      unit_price: 500,
-      unit_cost: 280,
-      total_selling: 1000000,
+      items: [
+        { product_name: 'Menu Card 5 món', quantity: 30, unit: 'tờ', specs: '8,5x12cm, 2 mặt', unit_price: 10000, unit_cost: 5000 },
+        { product_name: 'Menu Card 12 món', quantity: 5, unit: 'tờ', specs: '8,5x12cm, 2 mặt', unit_price: 20000, unit_cost: 10000 },
+        { product_name: 'Tentcard A5', quantity: 20, unit: 'cái', specs: 'C300 cán mờ', unit_price: 30000, unit_cost: 18000 }
+      ],
       vat_rate: 8,
       deposit_percent: 50
     }, 'Test Agent');
@@ -537,15 +535,21 @@ test('AI Sales Agent CSKH: tự tạo phiếu báo giá ERP, tính VAT 8% và si
     if (!cust) createdCustId = out.customer_id;
 
     assert.ok(out.order_code.startsWith('BG_'));
+    assert.equal(out.items_count, 3);
+    // 30*10k + 5*20k + 20*30k = 300k + 100k + 600k = 1,000,000 -> +8% VAT = 1,080,000
     assert.equal(out.grand_total, 1080000);
     assert.equal(out.qr_amount, 540000);
     assert.ok(out.vietqr.qr_url.includes('amount=540000'));
     assert.ok(out.vietqr.transfer_content.includes(out.order_code));
-    assert.ok(out.message_text.includes(out.order_code));
+    assert.ok(out.message_text.includes('Menu Card 5 món'));
+    assert.ok(out.message_text.includes('Tentcard A5'));
 
     const ord = db.prepare('SELECT id, code, total_selling, gross_profit FROM orders WHERE id = ?').get(out.order_id);
+    const ordItems = db.prepare('SELECT item_name, quantity, total_price FROM order_items WHERE order_id = ?').all(out.order_id);
+    assert.equal(ordItems.length, 3);
     assert.equal(ord.code, out.order_code);
     assert.equal(ord.total_selling, 1080000);
+    // cost = 150k + 50k + 360k = 560k -> gross_profit = 1,000,000 - 560,000 = 440,000
     assert.equal(ord.gross_profit, 440000);
   } finally {
     if (createdOrderId) {

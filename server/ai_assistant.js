@@ -155,9 +155,30 @@ const QUOTE_EXTRACTION_SCHEMA = {
     reply_draft: {
       type: 'string',
       description: 'Tin nhắn tư vấn / báo giá soạn sẵn bằng tiếng Việt tự nhiên, lịch sự để gửi cho khách trên Messenger'
+    },
+    items: {
+      type: 'array',
+      description: 'Danh sách TỪNG hạng mục ấn phẩm khách đặt (BẮT BUỘC tách riêng từng món / từng file in thành 1 phần tử riêng nếu khách đặt nhiều món)',
+      items: {
+        type: 'object',
+        properties: {
+          product_name: { type: 'string', description: 'Tên ấn phẩm cụ thể (VD: Menu Card 5 món, Tag giáng sinh, Tentcard A5...)' },
+          width_mm: { type: 'number', description: 'Chiều rộng thành phẩm tính bằng mm (0 nếu chưa rõ)' },
+          height_mm: { type: 'number', description: 'Chiều cao thành phẩm tính bằng mm (0 nếu chưa rõ)' },
+          quantity: { type: 'integer', description: 'Số lượng đặt in của riêng món này (0 nếu chưa rõ)' },
+          unit: { type: 'string', description: 'Đơn vị tính của riêng món này (tờ, bộ, cái, con, hộp, cuốn...)' },
+          paper_code: { type: 'string', description: 'Mã giấy (C150, C200, C250, C300, F80, DECAL... hoặc rỗng)' },
+          sides: { type: 'integer', description: 'Số mặt in: 1 hoặc 2' },
+          lamination: { type: 'string', enum: ['NONE', 'MATTE_1S', 'MATTE_2S', 'GLOSS_1S', 'GLOSS_2S'] },
+          die_cut: { type: 'boolean' },
+          is_rush: { type: 'boolean' },
+          specs: { type: 'string', description: 'Mô tả quy cách kỹ thuật riêng của món này' }
+        },
+        required: ['product_name', 'quantity', 'unit', 'specs']
+      }
     }
   },
-  required: ['detected', 'product_name', 'specs', 'reply_draft']
+  required: ['detected', 'product_name', 'specs', 'reply_draft', 'items']
 };
 
 function detectOffsetTableProduct(extracted, w, h, paper) {
@@ -348,7 +369,8 @@ Nội dung đoạn chat gần nhất với khách hàng:
 ${transcript}
 """
 
-Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu cầu.`;
+Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu cầu.
+QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file in khác nhau (VD: Menu Card 5 món 30 tờ, Menu Card 12 món 5 tờ, Tag giáng sinh, Thiệp, Tentcard...), BẮT BUỘC tách từng món thành 1 phần tử riêng biệt trong mảng "items" (mỗi món có tên, kích thước, số lượng, đơn vị, quy cách riêng — KHÔNG gộp chung nhiều món vào 1 dòng!). Nếu khách chỉ đặt 1 món thì mảng "items" chứa đúng 1 phần tử đó.`;
 
   try {
     const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
@@ -367,31 +389,98 @@ Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu 
     const rawText = (interaction.output_text || '').trim();
     const parsed = JSON.parse(rawText);
 
-    // Tự động tính giá thực tế bằng hệ thống bảng giá ERP (so sánh KTS vs Offset + bảng giá riêng KH + mức lời từng hạng mục)
-    const pricing = parsed.detected ? computeAutoPrice(parsed, options.customerId || null) : null;
-    if (pricing) {
-      const { getPortalDeliveryConfig } = require('./tiers');
-      const pdCfg = getPortalDeliveryConfig();
-      const leadText = pricing.is_rush ? pdCfg.rush_text : pdCfg.standard_text;
-      const methodLabel = pricing.calc_group === 'OFFSET' ? 'In Offset công nghiệp' : (pricing.calc_group === 'DIGITAL' ? 'In Nhanh KTS' : 'In Quảng Cáo');
-      const u = pricing.unit || parsed.unit || 'cái';
+    // Tự động tính giá thực tế cho TỪNG hạng mục bằng hệ thống bảng giá ERP
+    const rawItems = (Array.isArray(parsed.items) && parsed.items.length > 0)
+      ? parsed.items
+      : (parsed.detected ? [{
+          product_name: parsed.product_name || 'Ấn phẩm in ấn',
+          width_mm: parsed.width_mm || 0,
+          height_mm: parsed.height_mm || 0,
+          quantity: parsed.quantity || 0,
+          unit: parsed.unit || 'cái',
+          paper_code: parsed.paper_code || '',
+          sides: parsed.sides || 2,
+          lamination: parsed.lamination || 'NONE',
+          die_cut: !!parsed.die_cut,
+          is_rush: !!parsed.is_rush,
+          specs: parsed.specs || ''
+        }] : []);
 
-      parsed.estimated_total = pricing.total_selling;
-      parsed.estimated_vat = pricing.vat_amount;
-      parsed.estimated_total_with_vat = pricing.final_total_with_vat;
-      parsed.estimated_unit_price = pricing.unit_price;
-      parsed.estimated_unit_cost = pricing.unit_cost;
-      parsed.calc_group = pricing.calc_group;
-      parsed.calc_specs = pricing.calc_specs;
-      parsed.price_list_name = pricing.price_list_name;
-      parsed.unit = u;
+    const { getPortalDeliveryConfig } = require('./tiers');
+    const pdCfg = getPortalDeliveryConfig();
+    let sumSelling = 0;
+    let sumVat = 0;
+    let anyRush = !!parsed.is_rush;
+    let firstCalcGroup = '';
+    let firstPriceList = '';
 
-      // Bổ sung bảng giá chính xác từ hệ thống ERP vào tin nhắn báo giá soạn sẵn
+    const enrichedItems = rawItems.map(it => {
+      const itemObj = {
+        ...it,
+        product_name: String(it.product_name || parsed.product_name || 'Ấn phẩm in ấn').trim(),
+        quantity: Math.max(0, Math.round(Number(it.quantity) || 0)),
+        unit: String(it.unit || 'cái').trim(),
+        specs: String(it.specs || '').trim()
+      };
+      const pr = parsed.detected ? computeAutoPrice(itemObj, options.customerId || null) : null;
+      if (pr) {
+        itemObj.estimated_total = pr.total_selling;
+        itemObj.estimated_vat = pr.vat_amount;
+        itemObj.estimated_total_with_vat = pr.final_total_with_vat;
+        itemObj.estimated_unit_price = pr.unit_price;
+        itemObj.estimated_unit_cost = pr.unit_cost;
+        itemObj.calc_group = pr.calc_group;
+        itemObj.calc_specs = pr.calc_specs;
+        itemObj.price_list_name = pr.price_list_name;
+        itemObj.unit = pr.unit || itemObj.unit;
+        itemObj.billed_qty = pr.billed_qty;
+        sumSelling += pr.total_selling;
+        sumVat += pr.vat_amount;
+        if (pr.is_rush) anyRush = true;
+        if (!firstCalcGroup) firstCalcGroup = pr.calc_group;
+        if (!firstPriceList) firstPriceList = pr.price_list_name;
+      }
+      return itemObj;
+    });
+
+    parsed.items = enrichedItems;
+
+    if (sumSelling > 0) {
+      const leadText = anyRush ? pdCfg.rush_text : pdCfg.standard_text;
+      parsed.estimated_total = sumSelling;
+      parsed.estimated_vat = sumVat;
+      parsed.estimated_total_with_vat = sumSelling + sumVat;
+      parsed.calc_group = firstCalcGroup;
+      parsed.price_list_name = firstPriceList;
+
+      if (enrichedItems.length === 1) {
+        const one = enrichedItems[0];
+        parsed.estimated_unit_price = one.estimated_unit_price || 0;
+        parsed.estimated_unit_cost = one.estimated_unit_cost || 0;
+        parsed.calc_specs = one.calc_specs || one.specs || '';
+        parsed.unit = one.unit || parsed.unit || 'cái';
+      } else {
+        parsed.estimated_unit_price = 0;
+        parsed.estimated_unit_cost = 0;
+      }
+
       if (parsed.reply_draft && !/\d[.,]\d{3}/.test(parsed.reply_draft)) {
-        const tierNote = (pricing.billed_qty && pricing.billed_qty > parsed.quantity)
-          ? ` (tối ưu theo nấc ${pricing.billed_qty.toLocaleString('vi-VN')} ${u})`
-          : '';
-        parsed.reply_draft += `\n\n💰 Báo giá theo hệ thống In Tia Chớp (${methodLabel}${tierNote}):\n• ${parsed.product_name} — ${pricing.calc_specs || parsed.specs || ''}\n• Số lượng: ${Number(parsed.quantity).toLocaleString('vi-VN')} ${u}\n• Đơn giá: ${formatVnd(pricing.unit_price)} / ${u}\n• Thành tiền (chưa VAT): ${formatVnd(pricing.total_selling)}\n• Thuế VAT (8%): ${formatVnd(pricing.vat_amount)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(pricing.final_total_with_vat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
+        if (enrichedItems.length > 1) {
+          const itemLines = enrichedItems.map((it, idx) => {
+            const pTxt = it.estimated_total > 0
+              ? `${formatVnd(it.estimated_unit_price)}/${it.unit} → ${formatVnd(it.estimated_total)}`
+              : '(đang kiểm tra giá)';
+            return `${idx + 1}. ${it.product_name} (${Number(it.quantity || 0).toLocaleString('vi-VN')} ${it.unit}${it.calc_specs || it.specs ? ` — ${it.calc_specs || it.specs}` : ''}): ${pTxt}`;
+          }).join('\n');
+          parsed.reply_draft += `\n\n💰 Báo giá chi tiết theo hệ thống In Tia Chớp (${enrichedItems.length} hạng mục):\n${itemLines}\n• Tổng tiền hàng (chưa VAT): ${formatVnd(sumSelling)}\n• Thuế VAT (8%): ${formatVnd(sumVat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(sumSelling + sumVat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
+        } else {
+          const one = enrichedItems[0];
+          const methodLabel = one.calc_group === 'OFFSET' ? 'In Offset công nghiệp' : (one.calc_group === 'DIGITAL' ? 'In Nhanh KTS' : 'In Quảng Cáo');
+          const tierNote = (one.billed_qty && one.billed_qty > one.quantity)
+            ? ` (tối ưu theo nấc ${one.billed_qty.toLocaleString('vi-VN')} ${one.unit})`
+            : '';
+          parsed.reply_draft += `\n\n💰 Báo giá theo hệ thống In Tia Chớp (${methodLabel}${tierNote}):\n• ${one.product_name} — ${one.calc_specs || one.specs || ''}\n• Số lượng: ${Number(one.quantity).toLocaleString('vi-VN')} ${one.unit}\n• Đơn giá: ${formatVnd(one.estimated_unit_price)} / ${one.unit}\n• Thành tiền (chưa VAT): ${formatVnd(one.estimated_total)}\n• Thuế VAT (8%): ${formatVnd(one.estimated_vat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(one.estimated_total_with_vat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
+        }
       }
     }
 

@@ -506,6 +506,7 @@
       }
 
       if (data && data.detected) {
+        const itemsList = (Array.isArray(data.items) && data.items.length > 0) ? data.items : null;
         const sizeStr = (data.width_mm > 0 && data.height_mm > 0) ? `${data.width_mm} × ${data.height_mm} mm` : '';
         const missing = Array.isArray(data.missing_info) && data.missing_info.length
           ? `<div style="margin-top:4px; color:#fbbf24;"><strong>Cần hỏi thêm:</strong> ${esc(data.missing_info.join(', '))}</div>`
@@ -516,22 +517,42 @@
         const priceHtml = data.estimated_total > 0
           ? `<div style="margin-top:6px; padding:7px 9px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
               <div style="font-size:11px; color:#86efac; margin-bottom:2px;">${methodTag}${data.price_list_name ? ` • ${esc(data.price_list_name)}` : ''}</div>
-              💰 Giá ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
-              <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span><br>
-              <span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>
+              💰 Tổng Giá ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
+              <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span>
+              ${(!itemsList || itemsList.length <= 1) && data.estimated_unit_price > 0 ? `<br><span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>` : ''}
             </div>`
           : '';
 
         if (box) {
-          box.innerHTML = `
-            <strong>Sản phẩm:</strong> ${esc(data.product_name)}<br>
-            ${sizeStr ? `<strong>Kích thước:</strong> ${esc(sizeStr)}<br>` : ''}
-            ${data.quantity > 0 ? `<strong>Số lượng:</strong> ${this.formatNumber(data.quantity)} ${esc(data.unit || 'cái')}<br>` : ''}
-            <strong>Quy cách:</strong> ${esc(data.specs || 'Chưa rõ — hỏi thêm khách')}<br>
-            ${data.customer_phone ? `<strong>SĐT:</strong> ${esc(data.customer_phone)}<br>` : ''}
-            ${data.customer_address ? `<strong>Địa chỉ:</strong> ${esc(data.customer_address)}<br>` : ''}
-            ${priceHtml}
-            ${missing}`;
+          if (itemsList && itemsList.length > 1) {
+            const rowsHtml = itemsList.map((it, idx) => {
+              const sz = (it.width_mm > 0 && it.height_mm > 0) ? ` (${it.width_mm}×${it.height_mm}mm)` : '';
+              const pStr = it.estimated_total > 0
+                ? `<span style="color:#4ade80; font-weight:700;"> • ${this.formatCurrency(it.estimated_total)}</span>`
+                : '';
+              return `<div style="padding:4px 6px; margin-top:4px; background:rgba(15,23,42,0.35); border-radius:5px; font-size:11.5px;">
+                <strong>${idx + 1}. ${esc(it.product_name)}</strong>${esc(sz)} — <strong>${this.formatNumber(it.quantity || 0)} ${esc(it.unit || 'cái')}</strong>${pStr}
+                ${it.specs ? `<div style="font-size:10.5px; color:var(--text-muted);">${esc(it.calc_specs || it.specs)}</div>` : ''}
+              </div>`;
+            }).join('');
+            box.innerHTML = `
+              <div style="font-weight:700; color:#38bdf8; margin-bottom:2px;">📦 Phát hiện ${itemsList.length} hạng mục (sẽ tách thành ${itemsList.length} dòng khi tạo đơn):</div>
+              ${rowsHtml}
+              ${data.customer_phone ? `<div style="margin-top:4px;"><strong>SĐT:</strong> ${esc(data.customer_phone)}</div>` : ''}
+              ${data.customer_address ? `<div><strong>Địa chỉ:</strong> ${esc(data.customer_address)}</div>` : ''}
+              ${priceHtml}
+              ${missing}`;
+          } else {
+            box.innerHTML = `
+              <strong>Sản phẩm:</strong> ${esc(data.product_name)}<br>
+              ${sizeStr ? `<strong>Kích thước:</strong> ${esc(sizeStr)}<br>` : ''}
+              ${data.quantity > 0 ? `<strong>Số lượng:</strong> ${this.formatNumber(data.quantity)} ${esc(data.unit || 'cái')}<br>` : ''}
+              <strong>Quy cách:</strong> ${esc(data.specs || 'Chưa rõ — hỏi thêm khách')}<br>
+              ${data.customer_phone ? `<strong>SĐT:</strong> ${esc(data.customer_phone)}<br>` : ''}
+              ${data.customer_address ? `<strong>Địa chỉ:</strong> ${esc(data.customer_address)}<br>` : ''}
+              ${priceHtml}
+              ${missing}`;
+          }
         }
         if (draftBox && draftText && data.reply_draft) {
           draftText.value = data.reply_draft;
@@ -633,6 +654,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            items: (Array.isArray(d.items) && d.items.length > 0) ? d.items : undefined,
             product_name: d.product_name || 'Ấn phẩm in ấn',
             quantity: d.quantity || 100,
             unit: d.unit || 'cái',
@@ -683,17 +705,30 @@
       const conv = S.currentConv;
       if (!d) return;
 
+      const orderItems = (Array.isArray(d.items) && d.items.length > 0)
+        ? d.items.map(it => {
+            const sz = (it.width_mm > 0 && it.height_mm > 0) ? `${it.width_mm}×${it.height_mm}mm` : '';
+            const sp = [sz, it.calc_specs || it.specs || ''].filter(Boolean).join(' • ');
+            return {
+              item_name: it.product_name || 'Ấn phẩm in',
+              quantity: Math.max(1, Number(it.quantity) || 1),
+              unit: it.unit || 'cái',
+              specs: sp,
+              unit_price: it.estimated_unit_price || 0,
+              unit_cost: it.estimated_unit_cost || 0
+            };
+          })
+        : [{
+            item_name: d.product_name || 'Ấn phẩm in',
+            quantity: d.quantity || 100,
+            unit: d.unit || 'cái',
+            specs: d.specs || '',
+            unit_price: d.estimated_unit_price || 0,
+            unit_cost: d.estimated_unit_cost || 0
+          }];
+
       this.switchTab('orders');
-      this.openNewOrderModal({
-        items: [{
-          item_name: d.product_name || 'Ấn phẩm in',
-          quantity: d.quantity || 100,
-          unit: d.unit || 'cái',
-          specs: d.specs || '',
-          unit_price: d.estimated_unit_price || 0,
-          unit_cost: d.estimated_unit_cost || 0
-        }]
-      });
+      this.openNewOrderModal({ items: orderItems });
 
       if (conv?.customer_id) {
         const sel = document.getElementById('form-order-customer');
