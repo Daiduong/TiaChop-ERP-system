@@ -70,9 +70,9 @@ window.FanpageAI = {
         const en = document.getElementById('fp-cfg-enabled');
         if (en) en.checked = !!data.config.autopilot_enabled;
         const dh = document.getElementById('fp-cfg-daily-hour');
-        if (dh) dh.value = data.config.daily_hour || '08:00';
+        if (dh) dh.value = data.config.daily_hour || '16:00';
         const ph = document.getElementById('fp-cfg-publish-hour');
-        if (ph) ph.value = data.config.publish_hour || '10:30';
+        if (ph) ph.value = data.config.publish_hour || '09:00';
         const ppd = document.getElementById('fp-cfg-posts-per-day');
         if (ppd) ppd.value = String(data.config.posts_per_day || 1);
         const bv = document.getElementById('fp-cfg-brand-voice');
@@ -228,6 +228,32 @@ window.FanpageAI = {
           </div>
 
           ${this.renderPostTargetsHtml(p, canEdit)}
+
+          <!-- Gợi ý hình ảnh / video đính kèm & Ô Prompt Ảnh / Video AI -->
+          <div style="margin-top:8px; padding:9px 10px; background:rgba(245,158,11,0.06); border:1px solid rgba(251,191,36,0.28); border-radius:8px; display:flex; flex-direction:column; gap:7px;">
+            <div>
+              <label class="form-label" style="font-size:11px; margin-bottom:3px; color:#fbbf24;">
+                💡 Gợi ý hình ảnh / video thực tế nên đính kèm (chụp/quay tại xưởng):
+              </label>
+              <textarea id="fp-media-sug-${p.id}" class="form-control" rows="2" ${canEdit ? '' : 'readonly'} style="font-size:12px; line-height:1.4;" placeholder="VD: Chụp cận cảnh thành phẩm dưới ánh sáng tự nhiên hoặc quay clip 10s máy in đang chạy...">${this.esc(p.media_suggestion || '')}</textarea>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px;">
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
+                  <label class="form-label" style="font-size:11px; margin:0; color:#c084fc;">🎨 Prompt Hình Ảnh (AI Image):</label>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="FanpageAI.copyPrompt('fp-img-prompt-${p.id}', 'Prompt Ảnh')">📋 Copy</button>
+                </div>
+                <textarea id="fp-img-prompt-${p.id}" class="form-control" rows="2" ${canEdit ? '' : 'readonly'} style="font-size:11.5px; line-height:1.38;" placeholder="Prompt tạo ảnh AI (có thể chỉnh sửa rồi bấm Tạo/Đổi Ảnh AI hoặc Copy sang Midjourney/Gemini)...">${this.esc(p.image_prompt || '')}</textarea>
+              </div>
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
+                  <label class="form-label" style="font-size:11px; margin:0; color:#38bdf8;">🎬 Prompt Video (AI Video):</label>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="FanpageAI.copyPrompt('fp-vid-prompt-${p.id}', 'Prompt Video')">📋 Copy</button>
+                </div>
+                <textarea id="fp-vid-prompt-${p.id}" class="form-control" rows="2" ${canEdit ? '' : 'readonly'} style="font-size:11.5px; line-height:1.38;" placeholder="Prompt tạo video AI 8s (có thể chỉnh sửa rồi bấm Tạo Video AI hoặc Copy sang Veo/Kling/Runway)...">${this.esc(p.video_prompt || '')}</textarea>
+              </div>
+            </div>
+          </div>
 
           ${mediaHtml}
 
@@ -438,8 +464,8 @@ window.FanpageAI = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           autopilot_enabled: !!document.getElementById('fp-cfg-enabled')?.checked,
-          daily_hour: document.getElementById('fp-cfg-daily-hour')?.value || '08:00',
-          publish_hour: document.getElementById('fp-cfg-publish-hour')?.value || '10:30',
+          daily_hour: document.getElementById('fp-cfg-daily-hour')?.value || '16:00',
+          publish_hour: document.getElementById('fp-cfg-publish-hour')?.value || '09:00',
           posts_per_day: Number(document.getElementById('fp-cfg-posts-per-day')?.value) || 1,
           brand_voice: document.getElementById('fp-cfg-brand-voice')?.value || '',
           contact_footer: document.getElementById('fp-cfg-contact-footer')?.value || '',
@@ -545,6 +571,20 @@ window.FanpageAI = {
     return Array.from(boxes).filter(b => b.checked).map(b => b.value);
   },
 
+  async copyPrompt(elId, label = 'Prompt') {
+    const val = document.getElementById(elId)?.value?.trim() || '';
+    if (!val) {
+      this.setBanner(`⚠️ ${label} đang trống.`, 'warn');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(val);
+      this.setBanner(`📋 Đã copy ${label} vào bộ nhớ tạm!`, 'ok');
+    } catch (_) {
+      prompt(`Copy ${label}:`, val);
+    }
+  },
+
   async savePostEdits(id) {
     try {
       const targetChannelIds = this.getSelectedTargetChannelIds(id);
@@ -556,6 +596,9 @@ window.FanpageAI = {
           content: document.getElementById(`fp-content-${id}`)?.value || '',
           hashtags: document.getElementById(`fp-tags-${id}`)?.value || '',
           first_comment: document.getElementById(`fp-fc-${id}`)?.value ?? '',
+          media_suggestion: document.getElementById(`fp-media-sug-${id}`)?.value ?? '',
+          image_prompt: document.getElementById(`fp-img-prompt-${id}`)?.value ?? '',
+          video_prompt: document.getElementById(`fp-vid-prompt-${id}`)?.value ?? '',
           scheduled_at: document.getElementById(`fp-sched-${id}`)?.value || '',
           target_channel_ids: targetChannelIds
         })
@@ -614,9 +657,14 @@ window.FanpageAI = {
   },
 
   async regenerateImage(id) {
-    this.setBanner('🎨 AI Designer đang vẽ lại ảnh quảng cáo mới (10–20 giây)...', 'info');
+    const customPrompt = document.getElementById(`fp-img-prompt-${id}`)?.value?.trim() || '';
+    this.setBanner('🎨 AI Designer đang vẽ lại ảnh quảng cáo mới theo Prompt (10–20 giây)...', 'info');
     try {
-      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/regenerate-image`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/regenerate-image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_prompt: customPrompt })
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi tạo ảnh AI');
       this.setBanner('✅ AI Designer đã tạo xong ảnh mới!', 'ok');
@@ -628,12 +676,13 @@ window.FanpageAI = {
 
   async generateVideo(id) {
     if (!confirm('Giao AI Video Producer (Gemini Omni Flash) tạo video quảng cáo 8 giây cho bài viết này? (Quá trình chạy nền khoảng 1–3 phút)')) return;
-    this.setBanner('🎬 AI Video Producer đã nhận lệnh tạo video 8s — hệ thống sẽ tự cập nhật video lên bài viết khi hoàn tất!', 'info');
+    const customPrompt = document.getElementById(`fp-vid-prompt-${id}`)?.value?.trim() || '';
+    this.setBanner('🎬 AI Video Producer đã nhận lệnh tạo video 8s theo Prompt — hệ thống sẽ tự cập nhật video lên bài viết khi hoàn tất!', 'info');
     try {
       const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/generate-video`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ aspect_ratio: '16:9', duration_seconds: 8 })
+        body: JSON.stringify({ video_prompt: customPrompt, aspect_ratio: '16:9', duration_seconds: 8 })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi khởi tạo video AI');

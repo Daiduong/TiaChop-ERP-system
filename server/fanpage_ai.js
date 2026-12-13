@@ -83,14 +83,18 @@ db.exec(`
   'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_shares INTEGER DEFAULT 0',
   'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_reach INTEGER DEFAULT 0',
   'ALTER TABLE fanpage_ai_posts ADD COLUMN engagement_score REAL DEFAULT 0',
-  'ALTER TABLE fanpage_ai_posts ADD COLUMN metrics_synced_at DATETIME'
+  'ALTER TABLE fanpage_ai_posts ADD COLUMN metrics_synced_at DATETIME',
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN media_suggestion TEXT DEFAULT ''"
 ].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   ins.run('fanpage_ai_autopilot_enabled', '0');
-  ins.run('fanpage_ai_daily_hour', '08:00');
-  ins.run('fanpage_ai_publish_hour', '10:30');
+  ins.run('fanpage_ai_daily_hour', '16:00');
+  ins.run('fanpage_ai_publish_hour', '09:00');
+  // Chuyển lịch mặc định cũ (08:00 / 10:30) sang lịch mới: chiều 16:00 viết bài -> tối duyệt -> 09:00 sáng hôm sau đăng
+  db.prepare("UPDATE settings SET value = '16:00' WHERE key = 'fanpage_ai_daily_hour' AND value = '08:00'").run();
+  db.prepare("UPDATE settings SET value = '09:00' WHERE key = 'fanpage_ai_publish_hour' AND value = '10:30'").run();
   ins.run('fanpage_ai_posts_per_day', '1');
   ins.run('fanpage_ai_auto_image', '1');
   ins.run('fanpage_ai_auto_first_comment', '1');
@@ -159,6 +163,17 @@ function resolveTargetChannelsForPost(post) {
 
 function getVnNow() {
   return new Date(Date.now() + 7 * 3600000);
+}
+
+// Tính lịch tự đăng thông minh: nếu giờ viết bài chiều (VD: 16:00) đã qua giờ đăng buổi sáng (VD: 09:00) -> tự hẹn sang sáng NGÀY HÔM SAU!
+function computeNextPublishSlot(publishHour = '09:00') {
+  const slotHM = /^\d{2}:\d{2}$/.test(String(publishHour || '')) ? String(publishHour) : '09:00';
+  const vnNow = getVnNow();
+  const nowHM = vnNow.toISOString().slice(11, 16);
+  const targetDate = nowHM >= slotHM
+    ? new Date(vnNow.getTime() + 86400000).toISOString().slice(0, 10)
+    : vnNow.toISOString().slice(0, 10);
+  return `${targetDate}T${slotHM}`;
 }
 
 async function notifyFanpageTelegram(text, extraBody = {}) {
@@ -374,10 +389,11 @@ const POST_DRAFT_SCHEMA = {
     title: { type: 'string', description: 'Tiêu đề bài viết ngắn gọn (tối đa 12 từ)' },
     content: { type: 'string', description: 'Nội dung bài đăng Facebook hoàn chỉnh bằng tiếng Việt, có hook thu hút, bullet dễ đọc, emoji tinh tế, CTA rõ ràng kèm hotline' },
     hashtags: { type: 'string', description: 'Chuỗi 5-7 hashtag ngành in cách nhau bằng dấu cách' },
+    media_suggestion: { type: 'string', description: 'Gợi ý cụ thể bằng tiếng Việt về hình ảnh hoặc video thực tế nên chụp/quay tại xưởng hoặc đính kèm cho bài viết này (góc chụp, ánh sáng, đạo cụ, kịch bản quay 5-15 giây)' },
     image_prompt: { type: 'string', description: 'Detailed English commercial studio photography prompt (no garbled text, high-end lighting, clean composition) illustrating this printing product for Facebook ad' },
     video_prompt: { type: 'string', description: 'Detailed English 8-second cinematic promotional commercial video prompt showing printing craftsmanship, crisp motion, warm studio lighting' }
   },
-  required: ['title', 'content', 'hashtags', 'image_prompt', 'video_prompt']
+  required: ['title', 'content', 'hashtags', 'media_suggestion', 'image_prompt', 'video_prompt']
 };
 
 async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', demandInsight = '', revisionHint = '', pillarCode = '' } = {}) {
@@ -405,7 +421,8 @@ Yêu cầu tối ưu thuật toán Facebook để TĂNG VIEW & TĂNG LIKE:
 2. Độ dài vừa đẹp (120–220 từ), chia đoạn thoáng, dùng emoji tinh tế, kết bài bằng 1 câu hỏi mở ngắn để kích khách bình luận.
 3. ${useFirstComment ? 'TUYỆT ĐỐI KHÔNG chèn link website (https://...) hay khối địa chỉ dài vào thân bài chính (vì hệ thống sẽ tự thả thông tin liên hệ & link đặt in ở Bình Luận Đầu Tiên để Facebook không bóp reach!).' : 'KHÔNG cần tự viết khối địa chỉ/hotline cuối bài (hệ thống sẽ tự gắn khối cố định ở cuối).'}
 4. Viết 4–5 hashtag ngành in sát chủ đề nhất.
-5. Viết image_prompt và video_prompt bằng tiếng Anh sắc nét (phong cách studio thương mại ngành in).`;
+5. Viết media_suggestion bằng tiếng Việt thật cụ thể, dễ làm ngay tại xưởng (VD: nên chụp ảnh thành phẩm góc 45 độ trên bàn gỗ hay quay clip cận cảnh máy bế/máy in 10 giây, cần giữ điểm nhấn gì để hút mắt người lướt Facebook).
+6. Viết image_prompt và video_prompt bằng tiếng Anh sắc nét (phong cách studio thương mại ngành in) để dùng trực tiếp với AI tạo ảnh/video.`;
 
   const interaction = await ai.interactions.create({
     model,
@@ -1189,8 +1206,9 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
     });
 
     // BƯỚC 5: LƯU HÀNG CHỜ DUYỆT (HUMAN-IN-THE-LOOP)
-    const vnToday = getVnNow().toISOString().slice(0, 10);
-    const scheduledAt = `${vnToday}T${bestSlot}`;
+    // Ưu tiên giờ vàng đăng sáng hôm sau theo cấu hình (mặc định 09:00); nếu hiện tại đã qua giờ đó (VD chiều 16:00) thì tự động hẹn sang sáng NGÀY HÔM SAU!
+    const targetPublishHM = /^\d{2}:\d{2}$/.test(cfg.fanpage_ai_publish_hour || '') ? cfg.fanpage_ai_publish_hour : (bestSlot || '09:00');
+    const scheduledAt = computeNextPublishSlot(targetPublishHM);
     const existingPost = db.prepare('SELECT id FROM fanpage_ai_posts WHERE id = ?').get(postId);
     if (!existingPost) {
       const normalizedTargets = Array.isArray(targetChannelIds) && targetChannelIds.length > 0
@@ -1198,11 +1216,11 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         : getAllFacebookChannels().map(c => c.id);
       db.prepare(`
         INSERT INTO fanpage_ai_posts (
-          id, title, topic, content, hashtags, media_type, image_prompt, video_prompt,
+          id, title, topic, content, hashtags, media_type, media_suggestion, image_prompt, video_prompt,
           media_url, status, scheduled_at, ai_demand_insight, created_by,
           guardrail_score, guardrail_issues, revision_count, ai_original_content, workflow_run_id,
           content_pillar, first_comment, target_channel_ids
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         postId,
         draft.title || chosenTopic || 'Bài viết Fanpage AI',
@@ -1210,6 +1228,7 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         draft.content || '',
         draft.hashtags || '',
         mediaUrl ? 'IMAGE' : (mediaType === 'VIDEO' ? 'VIDEO' : 'NONE'),
+        draft.media_suggestion || '',
         draft.image_prompt || '',
         draft.video_prompt || '',
         mediaUrl,
@@ -1231,7 +1250,7 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         UPDATE fanpage_ai_posts
         SET title = ?, topic = ?, content = ?, hashtags = ?,
             media_type = CASE WHEN ? != '' THEN 'IMAGE' ELSE media_type END,
-            image_prompt = ?, video_prompt = ?,
+            media_suggestion = ?, image_prompt = ?, video_prompt = ?,
             media_url = CASE WHEN ? != '' THEN ? ELSE media_url END,
             status = 'PENDING_APPROVAL', ai_demand_insight = ?,
             guardrail_score = ?, guardrail_issues = ?, revision_count = ?,
@@ -1244,6 +1263,7 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
         draft.content || '',
         draft.hashtags || '',
         mediaUrl,
+        draft.media_suggestion || '',
         draft.image_prompt || '',
         draft.video_prompt || '',
         mediaUrl,
@@ -1275,7 +1295,7 @@ async function runFullAutopilotPipeline({ customTopic = '', generateImage = true
       `📝 Tiêu đề: <b>${created.title}</b>\n` +
       `🛡️ AI Guardrail: <b>${guardrail.score}/100</b>${revisionCount ? ` (đã tự sửa ${revisionCount} vòng)` : ''}\n` +
       `🎨 Ảnh AI: ${mediaUrl ? '✅ Đã tạo xong' : '⚪ Chưa có ảnh'}\n` +
-      `⏰ Giờ vàng đề xuất: <b>${bestSlot}</b>\n\n` +
+      `⏰ Hẹn tự đăng: <b>${scheduledAt.replace('T', ' ngày ').replace(/(\d{4})-(\d{2})-(\d{2})/, '$3/$2/$1')}</b>\n\n` +
       `<i>${previewSnippet}${String(created.content || '').length > 260 ? '...' : ''}</i>\n\n` +
       `👉 Bấm nút bên dưới để <b>Duyệt / Đăng ngay</b> trực tiếp trên Telegram!`,
       {
@@ -1324,7 +1344,7 @@ function startFanpageAIScheduler() {
 
       // 1. Tự động chạy đội ngũ AI soạn bài hàng ngày nếu đã bật Autopilot
       if (cfg.fanpage_ai_autopilot_enabled === '1') {
-        const targetHM = /^\d{2}:\d{2}$/.test(cfg.fanpage_ai_daily_hour) ? cfg.fanpage_ai_daily_hour : '08:00';
+        const targetHM = /^\d{2}:\d{2}$/.test(cfg.fanpage_ai_daily_hour) ? cfg.fanpage_ai_daily_hour : '16:00';
         if (nowHM >= targetHM && cfg.fanpage_ai_last_run_date !== todayStr) {
           db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('fanpage_ai_last_run_date', todayStr);
           const count = Math.min(3, Math.max(1, parseInt(cfg.fanpage_ai_posts_per_day, 10) || 1));
@@ -1446,8 +1466,8 @@ router.get('/overview', (req, res) => {
       fb_pages: fbPages.map(p => ({ id: p.id, name: p.name, page_id: p.page_id })),
       config: {
         autopilot_enabled: cfg.fanpage_ai_autopilot_enabled === '1',
-        daily_hour: cfg.fanpage_ai_daily_hour || '08:00',
-        publish_hour: cfg.fanpage_ai_publish_hour || '10:30',
+        daily_hour: cfg.fanpage_ai_daily_hour || '16:00',
+        publish_hour: cfg.fanpage_ai_publish_hour || '09:00',
         posts_per_day: parseInt(cfg.fanpage_ai_posts_per_day, 10) || 1,
         auto_image: cfg.fanpage_ai_auto_image !== '0',
         auto_first_comment: cfg.fanpage_ai_auto_first_comment !== '0',
@@ -1527,19 +1547,20 @@ router.put('/posts/:id', (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
-    const { title, content, hashtags, first_comment, image_prompt, video_prompt, scheduled_at, target_channel_ids } = req.body || {};
+    const { title, content, hashtags, first_comment, media_suggestion, image_prompt, video_prompt, scheduled_at, target_channel_ids } = req.body || {};
     const nextTargets = Array.isArray(target_channel_ids)
       ? JSON.stringify(target_channel_ids)
       : (post.target_channel_ids || '[]');
     db.prepare(`
       UPDATE fanpage_ai_posts
-      SET title = ?, content = ?, hashtags = ?, first_comment = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, target_channel_ids = ?, updated_at = CURRENT_TIMESTAMP
+      SET title = ?, content = ?, hashtags = ?, first_comment = ?, media_suggestion = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, target_channel_ids = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
       title !== undefined ? String(title).trim() : post.title,
       content !== undefined ? String(content) : post.content,
       hashtags !== undefined ? String(hashtags) : post.hashtags,
       first_comment !== undefined ? String(first_comment) : (post.first_comment || ''),
+      media_suggestion !== undefined ? String(media_suggestion) : (post.media_suggestion || ''),
       image_prompt !== undefined ? String(image_prompt) : post.image_prompt,
       video_prompt !== undefined ? String(video_prompt) : post.video_prompt,
       scheduled_at !== undefined ? String(scheduled_at) : post.scheduled_at,

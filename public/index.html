@@ -1323,12 +1323,12 @@
               </div>
               <div class="form-row" style="margin-bottom:8px;">
                 <div class="form-group" style="margin-bottom:0;">
-                  <label class="form-label">Giờ AI tự soạn bài hằng ngày</label>
-                  <input type="time" id="fp-cfg-daily-hour" class="form-control form-control-sm" value="08:00">
+                  <label class="form-label">Giờ AI tự soạn bài (buổi chiều để tối duyệt)</label>
+                  <input type="time" id="fp-cfg-daily-hour" class="form-control form-control-sm" value="16:00">
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
-                  <label class="form-label">Giờ vàng tự đăng bài đã duyệt</label>
-                  <input type="time" id="fp-cfg-publish-hour" class="form-control form-control-sm" value="10:30">
+                  <label class="form-label">Giờ vàng tự đăng (sáng hôm sau)</label>
+                  <input type="time" id="fp-cfg-publish-hour" class="form-control form-control-sm" value="09:00">
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
                   <label class="form-label">Số bài AI tự soạn / ngày</label>
@@ -4246,7 +4246,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261212_1';
+      var v = '20261213_2';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',
