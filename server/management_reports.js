@@ -44,7 +44,7 @@ router.get('/analytics', (req, res) => {
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' THEN o.vat_amount ELSE 0 END), 0) as total_vat,
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' AND o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) as total_debt
       FROM orders o
-      WHERE 1=1 ${dateFilter}
+      WHERE COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
     `).get(...dateParams);
 
     const conversionRate = (kpi.total_quotes + kpi.total_orders) > 0 
@@ -66,7 +66,7 @@ router.get('/analytics', (req, res) => {
         COALESCE(SUM(o.total_cost), 0) as cost,
         COALESCE(SUM(o.gross_profit), 0) as profit
       FROM orders o
-      WHERE o.type = 'ORDER' ${dateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY STRFTIME('${timeGroupFormat}', o.created_at)
       ORDER BY timeline_key ASC
     `).all(...dateParams);
@@ -84,7 +84,7 @@ router.get('/analytics', (req, res) => {
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' AND o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) as debt_amount
       FROM orders o
       LEFT JOIN users u ON o.created_by_user_id = u.id
-      WHERE 1=1 ${dateFilter}
+      WHERE COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY COALESCE(u.id, o.created_by)
       ORDER BY total_revenue DESC
     `).all(...dateParams);
@@ -99,7 +99,7 @@ router.get('/analytics', (req, res) => {
         COALESCE(SUM(o.remaining_amount), 0) as current_debt
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
-      WHERE o.type = 'ORDER' ${dateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY c.id
       ORDER BY total_revenue DESC
       LIMIT 15
@@ -115,7 +115,7 @@ router.get('/analytics', (req, res) => {
         COALESCE(SUM(o.gross_profit), 0) as total_profit
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
-      WHERE o.type = 'ORDER' ${dateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY COALESCE(c.customer_group, 'RETAIL')
       ORDER BY total_revenue DESC
     `).all(...dateParams);
@@ -144,7 +144,7 @@ router.get('/analytics', (req, res) => {
       FROM order_items oi
       JOIN orders o ON oi.order_id = o.id
       LEFT JOIN suppliers s ON oi.supplier_id = s.id
-      WHERE o.type = 'ORDER' ${supDateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${supDateFilter}
       GROUP BY COALESCE(s.id, 'unknown')
       ORDER BY total_cost DESC
     `).all(...supParams);
@@ -267,7 +267,7 @@ router.get('/export/excel', async (req, res) => {
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' AND o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) as debt
       FROM orders o
       LEFT JOIN users u ON o.created_by_user_id = u.id
-      WHERE 1=1 ${dateFilter}
+      WHERE COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY COALESCE(u.id, o.created_by)
       ORDER BY rev DESC
     `).all(...dateParams);
@@ -314,7 +314,7 @@ router.get('/export/excel', async (req, res) => {
         COALESCE(SUM(o.remaining_amount), 0) as debt
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
-      WHERE o.type = 'ORDER' ${dateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY c.id
       ORDER BY rev DESC
     `).all(...dateParams);
@@ -417,7 +417,7 @@ router.get('/print', (req, res) => {
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' THEN o.gross_profit ELSE 0 END), 0) as total_profit,
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' AND o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) as total_debt
       FROM orders o
-      WHERE 1=1 ${dateFilter}
+      WHERE COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
     `).get(...dateParams);
 
     const margin = kpi.total_revenue > 0 ? Math.round((kpi.total_profit / kpi.total_revenue) * 100) : 0;
@@ -431,7 +431,7 @@ router.get('/print', (req, res) => {
         COALESCE(SUM(CASE WHEN o.type = 'ORDER' AND o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) as debt
       FROM orders o
       LEFT JOIN users u ON o.created_by_user_id = u.id
-      WHERE 1=1 ${dateFilter}
+      WHERE COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY COALESCE(u.id, o.created_by)
       ORDER BY rev DESC
     `).all(...dateParams);
@@ -445,7 +445,7 @@ router.get('/print', (req, res) => {
         COALESCE(SUM(o.remaining_amount), 0) as debt
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
-      WHERE o.type = 'ORDER' ${dateFilter}
+      WHERE o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' ${dateFilter}
       GROUP BY c.id
       ORDER BY rev DESC
       LIMIT 10
