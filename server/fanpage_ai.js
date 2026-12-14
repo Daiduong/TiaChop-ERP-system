@@ -12,6 +12,7 @@ const { db } = require('./db');
 const { getAIConfig } = require('./ai_assistant');
 const harness = require('./ai_harness');
 const gdrive = require('./gdrive');
+const wordpress = require('./wordpress');
 
 const router = express.Router();
 const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
@@ -84,7 +85,9 @@ db.exec(`
   'ALTER TABLE fanpage_ai_posts ADD COLUMN fb_reach INTEGER DEFAULT 0',
   'ALTER TABLE fanpage_ai_posts ADD COLUMN engagement_score REAL DEFAULT 0',
   'ALTER TABLE fanpage_ai_posts ADD COLUMN metrics_synced_at DATETIME',
-  "ALTER TABLE fanpage_ai_posts ADD COLUMN media_suggestion TEXT DEFAULT ''"
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN media_suggestion TEXT DEFAULT ''",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_post_id TEXT DEFAULT ''",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_post_url TEXT DEFAULT ''"
 ].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
@@ -713,18 +716,37 @@ async function publishPostToFacebook(postId) {
   const fcErrors = okList.filter(x => x.first_comment_error).map(x => `${x.page_name}: First Comment lỗi: ${x.first_comment_error}`);
   const finalErrorNote = [...errList, ...fcErrors].join(' | ');
 
+  // Tự động đăng bài chuẩn SEO lên Website WordPress (nếu đã bật trong cài đặt)
+  let wpPostId = post.wp_post_id || '';
+  let wpPostUrl = post.wp_post_url || '';
+  let wpError = '';
+  const wpCfg = wordpress.getWordPressConfig();
+  if (wpCfg.enabled && !wpPostId && wpCfg.username && wpCfg.app_password) {
+    try {
+      const wpRes = await wordpress.publishPostToWordPress(post);
+      wpPostId = wpRes.wp_post_id;
+      wpPostUrl = wpRes.wp_post_url;
+      logAgent('PUBLISHER', '🌐 Đã tự động đăng bài chuẩn SEO lên Website WordPress', `${post.title} → ${wpPostUrl}`);
+    } catch (wpErr) {
+      wpError = wpErr.message;
+      logAgent('PUBLISHER', '❌ Lỗi đăng bài lên Website WordPress', `${post.title}: ${wpErr.message}`, 'ERROR');
+    }
+  }
+
   db.prepare(`
     UPDATE fanpage_ai_posts
     SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP,
         fb_post_id = ?, first_comment = ?, fb_first_comment_id = ?,
-        fb_post_ids_json = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP
+        fb_post_ids_json = ?, wp_post_id = ?, wp_post_url = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(
     primary.fb_post_id,
     savedFirstComment,
     primary.fb_first_comment_id || '',
     JSON.stringify(resultsMap),
-    finalErrorNote,
+    wpPostId,
+    wpPostUrl,
+    [finalErrorNote, wpError ? `WordPress lỗi: ${wpError}` : ''].filter(Boolean).join(' | '),
     post.id
   );
 
@@ -734,6 +756,7 @@ async function publishPostToFacebook(postId) {
     `📝 <b>${post.title}</b>\n` +
     `📌 Fanpage: <b>${pagesSummary}</b>` +
     (okList.some(x => x.fb_first_comment_id) ? '\n💬 Đã tự thả Bình luận đầu tiên!' : '') +
+    (wpPostUrl ? `\n🌐 Đã tự đăng chuẩn SEO lên Website: ${wpPostUrl}` : '') +
     (finalErrorNote ? `\n⚠️ Lưu ý: ${finalErrorNote}` : '')
   ).catch(() => {});
 
@@ -741,6 +764,8 @@ async function publishPostToFacebook(postId) {
     success: true,
     fb_post_id: primary.fb_post_id,
     fb_first_comment_id: primary.fb_first_comment_id,
+    wp_post_id: wpPostId,
+    wp_post_url: wpPostUrl,
     published_pages: okList.length,
     total_pages: targets.length,
     results: resultsMap,
@@ -1487,7 +1512,18 @@ router.get('/overview', (req, res) => {
       memory_rules: db.prepare("SELECT * FROM ai_memory_rules WHERE scope IN ('FANPAGE', 'GLOBAL') ORDER BY is_active DESC, created_at DESC LIMIT 30").all(),
       workflow_runs: harness.listRecentWorkflowRuns(10),
       pillar_stats: getPillarPerformanceStats(),
-      telegram_hitl_enabled: !!(cfg.telegram_bot_token && cfg.telegram_chat_id)
+      telegram_hitl_enabled: !!(cfg.telegram_bot_token && cfg.telegram_chat_id),
+      wordpress: (() => {
+        const w = wordpress.getWordPressConfig();
+        return {
+          enabled: w.enabled,
+          site_url: w.site_url,
+          username: w.username,
+          has_app_password: !!w.app_password,
+          default_category_id: w.default_category_id,
+          default_status: w.default_status
+        };
+      })()
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1509,6 +1545,16 @@ router.put('/config', (req, res) => {
       if (b.brand_voice !== undefined) up.run('fanpage_ai_brand_voice', String(b.brand_voice || '').trim());
       if (b.contact_footer !== undefined) up.run('fanpage_ai_contact_footer', String(b.contact_footer || '').trim());
     })();
+    if (b.wp_enabled !== undefined || b.wp_site_url !== undefined || b.wp_username !== undefined || b.wp_app_password !== undefined || b.wp_default_category_id !== undefined || b.wp_default_status !== undefined) {
+      wordpress.saveWordPressConfig({
+        enabled: b.wp_enabled,
+        site_url: b.wp_site_url,
+        username: b.wp_username,
+        app_password: b.wp_app_password,
+        default_category_id: b.wp_default_category_id,
+        default_status: b.wp_default_status
+      });
+    }
     logAgent('AUTOPILOT', 'Cập nhật cấu hình vận hành AI', `Tự chạy: ${b.autopilot_enabled ? 'BẬT' : 'TẮT'}`);
     res.json({ success: true });
   } catch (err) {
@@ -1927,6 +1973,35 @@ router.post('/posts/:id/first-comment', async (req, res) => {
     db.prepare("UPDATE fanpage_ai_posts SET first_comment = ?, fb_first_comment_id = ?, fb_post_ids_json = ?, fb_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .run(savedMsg, firstSuccessId, JSON.stringify(resultsMap), errs.join(' | '), post.id);
     res.json({ success: true, fb_first_comment_id: firstSuccessId, first_comment: savedMsg, warnings: errs });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Kiểm tra kết nối WordPress & lấy danh sách chuyên mục
+router.post('/wordpress/test', async (req, res) => {
+  try {
+    const out = await wordpress.testWordPressConnection({
+      site_url: req.body?.wp_site_url,
+      username: req.body?.wp_username,
+      app_password: req.body?.wp_app_password
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Đăng bài thủ công / chạy bù lên Website WordPress
+router.post('/posts/:id/publish-wordpress', async (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết.' });
+    const wpRes = await wordpress.publishPostToWordPress(post);
+    db.prepare('UPDATE fanpage_ai_posts SET wp_post_id = ?, wp_post_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(wpRes.wp_post_id, wpRes.wp_post_url, post.id);
+    logAgent('PUBLISHER', '🌐 Đã đăng bài chuẩn SEO lên Website WordPress', `${post.title} → ${wpRes.wp_post_url}`);
+    res.json({ success: true, ...wpRes });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

@@ -1353,9 +1353,48 @@
                 <label class="form-label">Giọng văn &amp; Định vị thương hiệu Fanpage</label>
                 <input type="text" id="fp-cfg-brand-voice" class="form-control form-control-sm" placeholder="VD: Chuyên nghiệp, thực chiến ngành in, nhấn mạnh giá tận xưởng & giao nhanh...">
               </div>
-              <div class="form-group" style="margin-bottom:0;">
+              <div class="form-group" style="margin-bottom:10px;">
                 <label class="form-label">📌 Thông Tin Liên Hệ Cố Định (tự động gắn cuối mỗi bài viết AI tạo ra)</label>
-                <textarea id="fp-cfg-contact-footer" class="form-control" rows="4" style="font-size:12.5px; line-height:1.45;" placeholder="VD:&#10;────────────────────&#10;⚡ CÔNG TY TNHH TM DV IN TIA CHỚP&#10;📞 Hotline / Zalo: 0917 667 937&#10;🌐 Website: https://tiachop.com"></textarea>
+                <textarea id="fp-cfg-contact-footer" class="form-control" rows="4" style="font-size:12.5px; line-height:1.45;" placeholder="VD:&#10;────────────────────&#10;⚡ CÔNG TY TNHH TM DV IN TIA CHỚP&#10;📞 Hotline / Zalo: 0917 667 937&#10;🌐 Website: https://www.intiachop.com"></textarea>
+              </div>
+
+              <!-- Tự động đồng bộ đăng bài chuẩn SEO lên Website WordPress -->
+              <div style="padding-top:10px; border-top:1px dashed rgba(56,189,248,0.35);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                  <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:700; cursor:pointer; color:#38bdf8;">
+                    <input type="checkbox" id="fp-wp-enabled" style="width:16px; height:16px;">
+                    <span>🌐 Tự động đăng bài chuẩn SEO lên Website WordPress ngay khi đăng Fanpage</span>
+                  </label>
+                  <button type="button" class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="FanpageAI.testWordPressConnection()">🔍 Kiểm Tra Kết Nối WordPress</button>
+                </div>
+                <div class="form-row" style="margin-bottom:6px;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">URL Website WordPress</label>
+                    <input type="text" id="fp-wp-url" class="form-control form-control-sm" value="https://www.intiachop.com" placeholder="https://www.intiachop.com">
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">Tên đăng nhập WordPress (Username)</label>
+                    <input type="text" id="fp-wp-user" class="form-control form-control-sm" placeholder="VD: admin">
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">Application Password (WP → Thành viên → Hồ sơ)</label>
+                    <input type="password" id="fp-wp-pass" class="form-control form-control-sm" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx xxxx xxxx">
+                  </div>
+                </div>
+                <div class="form-row" style="margin-bottom:0;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">ID Chuyên mục Blog (để trống = mặc định)</label>
+                    <input type="text" id="fp-wp-cat" class="form-control form-control-sm" placeholder="VD: 1 (bấm Kiểm Tra để xem danh sách ID)">
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">Trạng thái khi đăng lên Website</label>
+                    <select id="fp-wp-status" class="form-control form-control-sm">
+                      <option value="publish">🌐 Đăng công khai ngay (Publish)</option>
+                      <option value="draft">📝 Lưu bản nháp (Draft)</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="fp-wp-test-result" style="font-size:11.5px; margin-top:6px;"></div>
               </div>
             </div>
             <div id="fp-status-banner" style="margin-top:8px; font-size:12.5px;"></div>
@@ -4246,7 +4285,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261214_1';
+      var v = '20261214_2';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

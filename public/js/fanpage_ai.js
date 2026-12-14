@@ -131,6 +131,24 @@ window.FanpageAI = {
         const cf = document.getElementById('fp-cfg-contact-footer');
         if (cf) cf.value = data.config.contact_footer || '';
         this.contactFooterCache = data.config.contact_footer || '';
+        if (data.wordpress) {
+          const w = data.wordpress;
+          const wEn = document.getElementById('fp-wp-enabled');
+          if (wEn) wEn.checked = !!w.enabled;
+          const wUrl = document.getElementById('fp-wp-url');
+          if (wUrl) wUrl.value = w.site_url || 'https://www.intiachop.com';
+          const wUser = document.getElementById('fp-wp-user');
+          if (wUser) wUser.value = w.username || '';
+          const wPass = document.getElementById('fp-wp-pass');
+          if (wPass) {
+            wPass.value = '';
+            wPass.placeholder = w.has_app_password ? 'Đã lưu — để trống nếu giữ nguyên' : 'xxxx xxxx xxxx xxxx xxxx xxxx';
+          }
+          const wCat = document.getElementById('fp-wp-cat');
+          if (wCat) wCat.value = w.default_category_id || '';
+          const wSt = document.getElementById('fp-wp-status');
+          if (wSt) wSt.value = w.default_status || 'publish';
+        }
       }
 
       const tgBadge = document.getElementById('fp-tg-hitl-badge');
@@ -256,6 +274,7 @@ window.FanpageAI = {
               ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px;" onclick="FanpageAI.savePostEdits('${p.id}')">💾 Lưu Sửa</button>` : ''}
               ${p.status === 'PUBLISHED' && p.fb_post_id && !p.fb_first_comment_id ? `<button type="button" class="btn btn-primary btn-sm" style="padding:3px 9px; font-size:11px;" onclick="FanpageAI.postFirstCommentNow('${p.id}')">💬 Thả First Comment</button>` : ''}
               ${p.status === 'PUBLISHED' && p.fb_first_comment_id ? `<span class="badge" style="background:rgba(34,197,94,0.16); color:#4ade80; font-size:11px; padding:4px 8px;">💬 Đã thả First Comment</span>` : ''}
+              ${p.wp_post_url ? `<a href="${this.esc(p.wp_post_url)}" target="_blank" rel="noopener" class="badge" style="background:rgba(14,165,233,0.16); color:#38bdf8; font-size:11px; padding:4px 8px; text-decoration:none;">🌐 Đã đăng Website ↗</a>` : `<button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px; color:#38bdf8;" onclick="FanpageAI.publishToWordPressNow('${p.id}')" title="Đăng bài này chuẩn SEO lên Website WordPress">🌐 Đăng Website</button>`}
               <button type="button" class="btn btn-secondary btn-sm" style="padding:3px 8px; font-size:11px; color:var(--accent-rose);" onclick="FanpageAI.deletePost('${p.id}')" title="Xóa bài này">🗑️</button>
             </div>
           </div>
@@ -529,16 +548,62 @@ window.FanpageAI = {
           brand_voice: document.getElementById('fp-cfg-brand-voice')?.value || '',
           contact_footer: document.getElementById('fp-cfg-contact-footer')?.value || '',
           auto_first_comment: !!document.getElementById('fp-cfg-first-comment')?.checked,
-          auto_reply_comments: !!document.getElementById('fp-cfg-auto-reply')?.checked
+          auto_reply_comments: !!document.getElementById('fp-cfg-auto-reply')?.checked,
+          wp_enabled: !!document.getElementById('fp-wp-enabled')?.checked,
+          wp_site_url: document.getElementById('fp-wp-url')?.value?.trim() || '',
+          wp_username: document.getElementById('fp-wp-user')?.value?.trim() || '',
+          wp_app_password: document.getElementById('fp-wp-pass')?.value?.trim() || '',
+          wp_default_category_id: document.getElementById('fp-wp-cat')?.value?.trim() || '',
+          wp_default_status: document.getElementById('fp-wp-status')?.value || 'publish'
         })
       });
-      const data = await res.json();
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Lỗi lưu cấu hình');
       this.contactFooterCache = document.getElementById('fp-cfg-contact-footer')?.value || '';
-      this.setBanner('✅ Đã lưu cấu hình vận hành &amp; thông tin liên hệ cố định!', 'ok');
+      const wpPassEl = document.getElementById('fp-wp-pass');
+      if (wpPassEl) wpPassEl.value = '';
+      this.setBanner('✅ Đã lưu cấu hình vận hành, liên hệ cố định &amp; kết nối WordPress!', 'ok');
       this.loadOverview(true);
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
+    }
+  },
+
+  async testWordPressConnection() {
+    const out = document.getElementById('fp-wp-test-result');
+    if (out) out.innerHTML = '<span style="color:#38bdf8;">⏳ Đang kiểm tra kết nối WordPress REST API...</span>';
+    try {
+      const res = await fetch('/api/fanpage-ai/wordpress/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wp_site_url: document.getElementById('fp-wp-url')?.value?.trim() || '',
+          wp_username: document.getElementById('fp-wp-user')?.value?.trim() || '',
+          wp_app_password: document.getElementById('fp-wp-pass')?.value?.trim() || ''
+        })
+      });
+      const data = await this.parseJsonSafe(res);
+      if (!res.ok) throw new Error(data.error || 'Kết nối WordPress thất bại');
+      const catsHtml = (data.categories || []).length
+        ? `<div style="margin-top:3px; color:var(--text-muted);">Chuyên mục hiện có: ${data.categories.slice(0, 12).map(c => `<code>${c.id}</code>: ${this.esc(c.name)}`).join(' • ')}</div>`
+        : '';
+      if (out) out.innerHTML = `<span style="color:#4ade80; font-weight:600;">✅ Kết nối WordPress thành công! Tài khoản: ${this.esc(data.user_name)}</span>${catsHtml}`;
+    } catch (err) {
+      if (out) out.innerHTML = `<span style="color:#fb7185; font-weight:600;">❌ ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  async publishToWordPressNow(id) {
+    if (!confirm('Đăng bài viết này chuẩn SEO lên Website WordPress ngay?')) return;
+    this.setBanner('🌐 Đang đăng bài viết chuẩn SEO & ảnh đại diện lên Website WordPress...', 'info');
+    try {
+      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/publish-wordpress`, { method: 'POST' });
+      const data = await this.parseJsonSafe(res);
+      if (!res.ok) throw new Error(data.error || 'Đăng bài WordPress thất bại');
+      this.setBanner(`✅ Đã đăng bài chuẩn SEO lên Website thành công! <a href="${this.esc(data.wp_post_url)}" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Xem bài viết ↗</a>`, 'ok');
+      await this.loadOverview(true);
+    } catch (err) {
+      this.setBanner('❌ WordPress: ' + this.esc(err.message), 'err');
     }
   },
 

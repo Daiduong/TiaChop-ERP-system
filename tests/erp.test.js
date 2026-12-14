@@ -610,3 +610,26 @@ test('Auto-Reorder: phát hiện khách quá chu kỳ đặt in lại & nhân b�
     db.prepare('DELETE FROM customers WHERE id = ?').run(custId);
   }
 });
+
+// ==========================================
+// 14. KIỂM THỬ WORDPRESS AUTO-PUBLISH & SEO FORMATTER
+// ==========================================
+const wordpressMod = require('../server/wordpress');
+
+test('WordPress SEO Formatter: sinh slug tiếng Việt sạch, cấu trúc HTML chuẩn SEO & cột wp_post_url', () => {
+  const slug = wordpressMod.toVietnameseSlug('Bí Quyết Chọn Tem Nhãn & Bế Demi Đẹp Tại TP.HCM');
+  assert.equal(slug, 'bi-quyet-chon-tem-nhan-be-demi-dep-tai-tp-hcm');
+
+  const seo = wordpressMod.buildSeoHtmlFromFanpagePost({
+    title: 'In Tem Nhãn Decal Chống Nước Lấy Liền',
+    content: 'Bạn đang tìm xưởng in tem nhãn bền đẹp?\n• Chống nước 100%\n• Cắt bế demi sắc nét\nLiên hệ ngay hôm nay!'
+  });
+  assert.ok(seo.html.includes('<ul>') && seo.html.includes('<li>Chống nước 100%</li>'));
+  assert.ok(seo.html.includes('<h2>Liên hệ đặt in nhanh'));
+  assert.ok(seo.html.includes('0917 667 937'));
+  assert.ok(seo.excerpt.length > 20 && seo.excerpt.length <= 160);
+
+  const cols = db.prepare('PRAGMA table_info(fanpage_ai_posts)').all().map(c => c.name);
+  assert.ok(cols.includes('wp_post_id'));
+  assert.ok(cols.includes('wp_post_url'));
+});
