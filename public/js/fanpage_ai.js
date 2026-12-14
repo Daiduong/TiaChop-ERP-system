@@ -3,6 +3,7 @@ window.FanpageAI = {
   currentFilter: 'PENDING_APPROVAL',
   postsCache: [],
   fbPages: [],
+  wpConfig: {},
   pollVideoTimer: null,
 
   esc(s) {
@@ -89,6 +90,7 @@ window.FanpageAI = {
 
       this.postsCache = data.posts || [];
       this.fbPages = data.fb_pages || [];
+      this.wpConfig = data.wordpress || {};
 
       // Cập nhật badge Fanpage & số bài chờ duyệt trên sidebar
       const fbEl = document.getElementById('fp-fb-status');
@@ -588,6 +590,10 @@ window.FanpageAI = {
         ? `<div style="margin-top:3px; color:var(--text-muted);">Chuyên mục hiện có: ${data.categories.slice(0, 12).map(c => `<code>${c.id}</code>: ${this.esc(c.name)}`).join(' • ')}</div>`
         : '';
       if (out) out.innerHTML = `<span style="color:#4ade80; font-weight:600;">✅ Kết nối WordPress thành công! Tài khoản: ${this.esc(data.user_name)}</span>${catsHtml}`;
+      if (Array.isArray(data.categories)) {
+        this.wpConfig = { ...(this.wpConfig || {}), categories: data.categories };
+        this.renderPosts(this.postsCache);
+      }
     } catch (err) {
       if (out) out.innerHTML = `<span style="color:#fb7185; font-weight:600;">❌ ${this.esc(err.message)}</span>`;
     }
@@ -595,9 +601,14 @@ window.FanpageAI = {
 
   async publishToWordPressNow(id) {
     if (!confirm('Đăng bài viết này chuẩn SEO lên Website WordPress ngay?')) return;
+    const wpCat = document.getElementById(`fp-wp-cat-${id}`)?.value?.trim() || '';
     this.setBanner('🌐 Đang đăng bài viết chuẩn SEO & ảnh đại diện lên Website WordPress...', 'info');
     try {
-      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/publish-wordpress`, { method: 'POST' });
+      const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/publish-wordpress`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wp_category_id: wpCat })
+      });
       const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Đăng bài WordPress thất bại');
       this.setBanner(`✅ Đã đăng bài chuẩn SEO lên Website thành công! <a href="${this.esc(data.wp_post_url)}" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Xem bài viết ↗</a>`, 'ok');
@@ -662,9 +673,30 @@ window.FanpageAI = {
     }
   },
 
+  renderWpCategorySelectorHtml(p, canEdit) {
+    if (p.wp_post_url) return '';
+    if (!canEdit && p.status !== 'PUBLISHED') return '';
+    const wp = this.wpConfig || {};
+    const curCat = String(p.wp_category_id || wp.default_category_id || '').trim();
+    const cats = Array.isArray(wp.categories) ? wp.categories : [];
+    const control = cats.length
+      ? `<select id="fp-wp-cat-${p.id}" class="form-control form-control-sm" style="width:auto; min-width:190px; font-size:11.5px; padding:2px 6px;">
+          <option value="">-- Mặc định (${this.esc(wp.default_category_id || 'Uncategorized')}) --</option>
+          ${cats.map(c => `<option value="${this.esc(c.id)}" ${curCat === String(c.id) ? 'selected' : ''}>[${c.id}] ${this.esc(c.name)}</option>`).join('')}
+        </select>`
+      : `<input type="text" id="fp-wp-cat-${p.id}" class="form-control form-control-sm" value="${this.esc(curCat)}" placeholder="Nhập ID mục (VD: 1)" style="width:155px; font-size:11.5px; padding:2px 7px;">`;
+    return `
+      <div style="margin-top:6px; padding:6px 10px; background:rgba(14,165,233,0.07); border:1px solid rgba(56,189,248,0.25); border-radius:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span style="font-size:11.5px; font-weight:600; color:#38bdf8;">🌐 Chuyên mục Website WordPress:</span>
+        ${control}
+        ${!cats.length ? `<button type="button" class="btn btn-secondary btn-sm" style="padding:1px 7px; font-size:10.5px;" onclick="FanpageAI.testWordPressConnection()" title="Tải danh sách chuyên mục từ WordPress">↻ Tải danh sách mục</button>` : ''}
+      </div>`;
+  },
+
   renderPostTargetsHtml(p, canEdit) {
+    const wpCatHtml = this.renderWpCategorySelectorHtml(p, canEdit);
     if (canEdit) {
-      if (!this.fbPages || !this.fbPages.length) return '';
+      if (!this.fbPages || !this.fbPages.length) return wpCatHtml;
       let savedIds = [];
       try { savedIds = JSON.parse(p.target_channel_ids || '[]'); } catch (_) { savedIds = []; }
       const useAll = !Array.isArray(savedIds) || savedIds.length === 0;
@@ -680,19 +712,19 @@ window.FanpageAI = {
         <div style="margin-top:8px; padding:7px 10px; background:rgba(99,102,241,0.07); border:1px solid rgba(99,102,241,0.25); border-radius:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <span style="font-size:11.5px; font-weight:600; color:#a5b4fc;">📌 Đăng lên Fanpage (${this.fbPages.length} Page):</span>
           ${checks}
-        </div>`;
+        </div>${wpCatHtml}`;
     }
     let map = {};
     try { map = JSON.parse(p.fb_post_ids_json || '{}'); } catch (_) { map = {}; }
     const entries = Object.values(map || {});
-    if (!entries.length) return '';
+    if (!entries.length) return wpCatHtml;
     return `
       <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
         ${entries.map(e => e.fb_post_id
           ? `<span class="badge" style="background:rgba(34,197,94,0.14); color:#4ade80; font-size:11px; padding:3px 8px;">📘 ${this.esc(e.page_name || e.page_id)}: Đã đăng${e.fb_first_comment_id ? ' • 💬 First Comment' : ''}</span>`
           : `<span class="badge" style="background:rgba(244,63,94,0.14); color:#fb7185; font-size:11px; padding:3px 8px;">📘 ${this.esc(e.page_name || e.page_id)}: Lỗi (${this.esc(e.error || 'không rõ')})</span>`
         ).join('')}
-      </div>`;
+      </div>${wpCatHtml}`;
   },
 
   getSelectedTargetChannelIds(postId) {
@@ -730,7 +762,8 @@ window.FanpageAI = {
           image_prompt: document.getElementById(`fp-img-prompt-${id}`)?.value ?? '',
           video_prompt: document.getElementById(`fp-vid-prompt-${id}`)?.value ?? '',
           scheduled_at: document.getElementById(`fp-sched-${id}`)?.value || '',
-          target_channel_ids: targetChannelIds
+          target_channel_ids: targetChannelIds,
+          wp_category_id: document.getElementById(`fp-wp-cat-${id}`)?.value?.trim() || ''
         })
       });
       const data = await res.json();
@@ -829,10 +862,11 @@ window.FanpageAI = {
     this.setBanner(publishNow ? '🚀 AI Publisher đang đăng bài lên Fanpage Facebook...' : '⏳ Đang duyệt & lên lịch tự đăng...', 'info');
     try {
       const targetChannelIds = this.getSelectedTargetChannelIds(id);
+      const wpCat = document.getElementById(`fp-wp-cat-${id}`)?.value?.trim() || '';
       const res = await fetch(`/api/fanpage-ai/posts/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ publish_now: publishNow, scheduled_at: sched, target_channel_ids: targetChannelIds })
+        body: JSON.stringify({ publish_now: publishNow, scheduled_at: sched, target_channel_ids: targetChannelIds, wp_category_id: wpCat })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi duyệt bài');

@@ -87,7 +87,8 @@ db.exec(`
   'ALTER TABLE fanpage_ai_posts ADD COLUMN metrics_synced_at DATETIME',
   "ALTER TABLE fanpage_ai_posts ADD COLUMN media_suggestion TEXT DEFAULT ''",
   "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_post_id TEXT DEFAULT ''",
-  "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_post_url TEXT DEFAULT ''"
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_post_url TEXT DEFAULT ''",
+  "ALTER TABLE fanpage_ai_posts ADD COLUMN wp_category_id TEXT DEFAULT ''"
 ].forEach(sql => { try { db.exec(sql); } catch (_) {} });
 
 (function initFanpageSettings() {
@@ -1521,7 +1522,8 @@ router.get('/overview', (req, res) => {
           username: w.username,
           has_app_password: !!w.app_password,
           default_category_id: w.default_category_id,
-          default_status: w.default_status
+          default_status: w.default_status,
+          categories: w.categories || []
         };
       })()
     });
@@ -1610,13 +1612,14 @@ router.put('/posts/:id', (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
-    const { title, content, hashtags, first_comment, media_suggestion, image_prompt, video_prompt, scheduled_at, target_channel_ids } = req.body || {};
+    const { title, content, hashtags, first_comment, media_suggestion, image_prompt, video_prompt, scheduled_at, target_channel_ids, wp_category_id } = req.body || {};
     const nextTargets = Array.isArray(target_channel_ids)
       ? JSON.stringify(target_channel_ids)
       : (post.target_channel_ids || '[]');
+    const nextWpCat = wp_category_id !== undefined ? String(wp_category_id || '').trim() : (post.wp_category_id || '');
     db.prepare(`
       UPDATE fanpage_ai_posts
-      SET title = ?, content = ?, hashtags = ?, first_comment = ?, media_suggestion = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, target_channel_ids = ?, updated_at = CURRENT_TIMESTAMP
+      SET title = ?, content = ?, hashtags = ?, first_comment = ?, media_suggestion = ?, image_prompt = ?, video_prompt = ?, scheduled_at = ?, target_channel_ids = ?, wp_category_id = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
       title !== undefined ? String(title).trim() : post.title,
@@ -1628,6 +1631,7 @@ router.put('/posts/:id', (req, res) => {
       video_prompt !== undefined ? String(video_prompt) : post.video_prompt,
       scheduled_at !== undefined ? String(scheduled_at) : post.scheduled_at,
       nextTargets,
+      nextWpCat,
       post.id
     );
     res.json({ success: true });
@@ -1786,9 +1790,12 @@ router.post('/posts/:id/approve', async (req, res) => {
     const nextTargets = Array.isArray(req.body?.target_channel_ids)
       ? JSON.stringify(req.body.target_channel_ids)
       : (post.target_channel_ids || '[]');
+    const nextWpCat = req.body?.wp_category_id !== undefined
+      ? String(req.body.wp_category_id || '').trim()
+      : (post.wp_category_id || '');
 
-    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, target_channel_ids = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(sched, nextTargets, actor, post.id);
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, target_channel_ids = ?, wp_category_id = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(sched, nextTargets, nextWpCat, actor, post.id);
     logAgent('PUBLISHER', publishNow ? 'Duyệt & đăng ngay' : 'Duyệt & lên lịch tự đăng', `${post.title} (${actor})`);
 
     // #4 Self-Learning: nếu người vận hành có chỉnh sửa bài viết so với bản AI gốc -> tự học quy tắc mới!
@@ -1997,9 +2004,10 @@ router.post('/posts/:id/publish-wordpress', async (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết.' });
-    const wpRes = await wordpress.publishPostToWordPress(post);
-    db.prepare('UPDATE fanpage_ai_posts SET wp_post_id = ?, wp_post_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-      .run(wpRes.wp_post_id, wpRes.wp_post_url, post.id);
+    const overrideCat = req.body?.wp_category_id !== undefined ? String(req.body.wp_category_id || '').trim() : (post.wp_category_id || '');
+    const wpRes = await wordpress.publishPostToWordPress(post, overrideCat);
+    db.prepare('UPDATE fanpage_ai_posts SET wp_post_id = ?, wp_post_url = ?, wp_category_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(wpRes.wp_post_id, wpRes.wp_post_url, overrideCat, post.id);
     logAgent('PUBLISHER', '🌐 Đã đăng bài chuẩn SEO lên Website WordPress', `${post.title} → ${wpRes.wp_post_url}`);
     res.json({ success: true, ...wpRes });
   } catch (err) {

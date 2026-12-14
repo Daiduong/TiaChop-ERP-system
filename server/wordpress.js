@@ -29,6 +29,9 @@ function getWordPressConfig() {
     app_password: String(cfg.wp_app_password || '').trim(),
     default_category_id: String(cfg.wp_default_category_id || '').trim(),
     default_status: cfg.wp_default_status === 'draft' ? 'draft' : 'publish',
+    categories: (() => {
+      try { return JSON.parse(cfg.wp_categories_cache_json || '[]'); } catch (_) { return []; }
+    })(),
     company_name: cfg.company_name || 'Công ty TNHH TM DV In Tia Chớp',
     company_hotline: cfg.company_hotline || '0917 667 937',
     company_email: cfg.company_email || 'in@intiachop.com',
@@ -177,6 +180,7 @@ async function testWordPressConnection(override = {}) {
     const catJson = await catRes.json().catch(() => []);
     if (catRes.ok && Array.isArray(catJson)) {
       categories = catJson.map(c => ({ id: c.id, name: c.name, count: c.count || 0 }));
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('wp_categories_cache_json', ?)").run(JSON.stringify(categories));
     }
   } catch (_) {}
 
@@ -242,7 +246,7 @@ async function uploadFeaturedImageToWordPress(mediaUrl, title, cfg) {
   }
 }
 
-async function publishPostToWordPress(post) {
+async function publishPostToWordPress(post, overrideCategoryId = '') {
   const cfg = getWordPressConfig();
   if (!cfg.site_url || !cfg.username || !cfg.app_password) {
     throw new Error('Chưa cấu hình kết nối WordPress (Website URL, Username, Application Password) trong cài đặt AI Fanpage.');
@@ -262,8 +266,9 @@ async function publishPostToWordPress(post) {
     status: cfg.default_status || 'publish'
   };
   if (featuredMediaId > 0) body.featured_media = featuredMediaId;
-  const catId = parseInt(cfg.default_category_id, 10);
-  if (catId > 0) body.categories = [catId];
+  const rawCat = String(overrideCategoryId || post.wp_category_id || cfg.default_category_id || '').trim();
+  const catIds = rawCat.split(/[,\s]+/).map(x => parseInt(x, 10)).filter(n => n > 0);
+  if (catIds.length > 0) body.categories = catIds;
 
   const res = await wpFetch(`${cfg.site_url}/wp-json/wp/v2/posts`, {
     method: 'POST',
