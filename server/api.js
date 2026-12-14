@@ -69,7 +69,7 @@ router.get('/stats', (req, res) => {
     const ownParams = salesOnly ? [req.user.id] : [];
     const ordersSummary = db.prepare(`
       SELECT 
-        COUNT(CASE WHEN type = 'ORDER' THEN 1 END) as total_orders,
+        COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' THEN 1 END) as total_orders,
         COUNT(CASE WHEN type = 'QUOTE' THEN 1 END) as total_quotes,
         COUNT(CASE WHEN status = 'ORDER_CONFIRMED' THEN 1 END) as confirmed_count,
         COUNT(CASE WHEN status = 'IN_PRODUCTION' THEN 1 END) as in_production_count,
@@ -79,11 +79,11 @@ router.get('/stats', (req, res) => {
         -- Cảnh báo đặc biệt
         COUNT(CASE WHEN type = 'ORDER' AND status NOT IN ('COMPLETED', 'CANCELLED') THEN 1 END) as uncompleted_orders_count,
         COUNT(CASE WHEN type = 'ORDER' AND status IN ('PRODUCED', 'DELIVERING') THEN 1 END) as undelivered_orders_count,
-        COUNT(CASE WHEN type = 'ORDER' AND payment_status != 'PAID' AND remaining_amount > 0 THEN 1 END) as unpaid_orders_count,
-        COALESCE(SUM(CASE WHEN type = 'ORDER' THEN total_selling ELSE 0 END), 0) as total_revenue,
-        COALESCE(SUM(CASE WHEN type = 'ORDER' THEN total_cost ELSE 0 END), 0) as total_cost,
-        COALESCE(SUM(CASE WHEN type = 'ORDER' THEN gross_profit ELSE 0 END), 0) as total_profit,
-        COALESCE(SUM(CASE WHEN type = 'ORDER' AND payment_status != 'PAID' THEN remaining_amount ELSE 0 END), 0) as total_receivable_debt,
+        COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND payment_status != 'PAID' AND remaining_amount > 0 THEN 1 END) as unpaid_orders_count,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' THEN total_selling ELSE 0 END), 0) as total_revenue,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' THEN total_cost ELSE 0 END), 0) as total_cost,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' THEN gross_profit ELSE 0 END), 0) as total_profit,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND payment_status != 'PAID' THEN remaining_amount ELSE 0 END), 0) as total_receivable_debt,
         -- Doanh thu & số đơn theo Ngày / Tháng / Năm (giờ Việt Nam UTC+7, loại đơn hủy)
         COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND date(datetime(created_at, '+7 hours')) = date('now', '+7 hours') THEN total_selling ELSE 0 END), 0) as revenue_today,
         COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND date(datetime(created_at, '+7 hours')) = date('now', '+7 hours') THEN 1 END) as orders_today,
