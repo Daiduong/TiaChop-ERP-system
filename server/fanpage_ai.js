@@ -1527,16 +1527,33 @@ router.post('/analyze-demand', async (req, res) => {
 
 router.post('/generate-post', async (req, res) => {
   try {
-    const { topic, generate_image = true, media_type = 'IMAGE', pillar_code = '', target_channel_ids = [] } = req.body || {};
+    const { topic, generate_image = true, media_type = 'IMAGE', pillar_code = '', target_channel_ids = [], async: runAsync = false } = req.body || {};
     const actor = req.user?.full_name || req.user?.username || 'Admin';
-    const result = await runFullAutopilotPipeline({
+    const createdBy = `AI Team (yêu cầu bởi ${actor})`;
+    const opts = {
       customTopic: topic || '',
       generateImage: !!generate_image,
       mediaType: media_type,
       pillarCode: pillar_code || '',
       targetChannelIds: Array.isArray(target_channel_ids) ? target_channel_ids : [],
-      createdBy: `AI Team (yêu cầu bởi ${actor})`
-    });
+      createdBy
+    };
+
+    if (runAsync) {
+      // Chạy nền ngay lập tức để tránh lỗi 504 Gateway Timeout của Nginx khi Gemini + tạo ảnh mất > 60 giây
+      const runId = harness.createWorkflowRun('FANPAGE_POST', {
+        customTopic: opts.customTopic,
+        generateImage: opts.generateImage,
+        mediaType: opts.mediaType,
+        pillarCode: opts.pillarCode
+      }, createdBy);
+      runFullAutopilotPipeline({ ...opts, resumeRunId: runId }).catch(err => {
+        logAgent('AUTOPILOT', 'Lỗi soạn bài chạy nền', err.message, 'ERROR');
+      });
+      return res.status(202).json({ success: true, async: true, workflow_run_id: runId });
+    }
+
+    const result = await runFullAutopilotPipeline(opts);
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1807,6 +1824,10 @@ router.post('/workflows/:runId/replay', async (req, res) => {
     const run = harness.getWorkflowRun(req.params.runId);
     if (!run) return res.status(404).json({ error: 'Không tìm thấy phiên workflow' });
     db.prepare("UPDATE ai_workflow_runs SET status = 'RUNNING', retry_count = retry_count + 1, error_message = '' WHERE id = ?").run(run.id);
+    if (req.body?.async) {
+      runFullAutopilotPipeline({ resumeRunId: run.id }).catch(err => logAgent('AUTOPILOT', 'Lỗi replay chạy nền', err.message, 'ERROR'));
+      return res.status(202).json({ success: true, async: true, workflow_run_id: run.id });
+    }
     const result = await runFullAutopilotPipeline({ resumeRunId: run.id });
     res.json({ success: true, ...result });
   } catch (err) {
@@ -1823,6 +1844,10 @@ router.post('/workflows/:runId/rewind', async (req, res) => {
     if (req.body?.pillar_code) overrides.pillarCode = String(req.body.pillar_code).trim();
     const rewound = harness.rewindWorkflowToStep(req.params.runId, step, overrides);
     logAgent('AUTOPILOT', `⏪ Time-Travel tua ngược về bước ${step}`, rewound.id);
+    if (req.body?.async) {
+      runFullAutopilotPipeline({ resumeRunId: rewound.id }).catch(err => logAgent('AUTOPILOT', 'Lỗi rewind chạy nền', err.message, 'ERROR'));
+      return res.status(202).json({ success: true, async: true, rewound_to: step, workflow_run_id: rewound.id });
+    }
     const result = await runFullAutopilotPipeline({ resumeRunId: rewound.id });
     res.json({ success: true, rewound_to: step, ...result });
   } catch (err) {

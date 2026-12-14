@@ -9,6 +9,53 @@ window.FanpageAI = {
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   },
 
+  async parseJsonSafe(res) {
+    const raw = await res.text();
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      if (res.status === 504 || res.status === 502) {
+        throw new Error(`Máy chủ đang xử lý lâu hơn giới hạn proxy (HTTP ${res.status}). Đợi vài giây rồi bấm "🔄 Làm mới" để xem kết quả nhé!`);
+      }
+      throw new Error(`Máy chủ trả về phản hồi không hợp lệ (HTTP ${res.status}). Hãy tải lại trang hoặc kiểm tra server.`);
+    }
+  },
+
+  watchWorkflowTimer: null,
+  watchWorkflowRun(runId, onDoneMsg = '✅ Đội ngũ AI đã soạn xong bài mới — mời bạn xem & bấm Duyệt!') {
+    if (this.watchWorkflowTimer) clearInterval(this.watchWorkflowTimer);
+    let ticks = 0;
+    this.watchWorkflowTimer = setInterval(async () => {
+      ticks++;
+      try {
+        const res = await fetch(`/api/fanpage-ai/overview?status=${encodeURIComponent(this.currentFilter)}`);
+        const data = await this.parseJsonSafe(res);
+        const run = (data.workflow_runs || []).find(w => w.id === runId);
+        if (!run) {
+          if (ticks >= 30) { clearInterval(this.watchWorkflowTimer); this.watchWorkflowTimer = null; }
+          return;
+        }
+        if (run.status === 'RUNNING') {
+          this.setBanner(`⏳ Đội ngũ AI đang chạy nền — bước hiện tại: <strong>${this.esc(run.current_step)}</strong> (${ticks * 4}s)...`, 'info');
+          this.renderWorkflowRuns(data.workflow_runs || []);
+          this.renderLogs(data.logs || []);
+        } else {
+          clearInterval(this.watchWorkflowTimer);
+          this.watchWorkflowTimer = null;
+          if (run.status === 'FAILED') {
+            this.setBanner(`❌ Đội ngũ AI gặp lỗi ở bước ${this.esc(run.current_step)}: ${this.esc(run.error_message || 'Không rõ lỗi')}`, 'err');
+          } else {
+            this.currentFilter = 'PENDING_APPROVAL';
+            this.setBanner(onDoneMsg, 'ok');
+          }
+          await this.loadOverview(true);
+        }
+      } catch (_) {
+        if (ticks >= 30) { clearInterval(this.watchWorkflowTimer); this.watchWorkflowTimer = null; }
+      }
+    }, 4000);
+  },
+
   setBanner(html, type = 'info') {
     const el = document.getElementById('fp-status-banner');
     if (!el) return;
@@ -384,12 +431,20 @@ window.FanpageAI = {
   },
 
   async replayWorkflow(runId) {
-    this.setBanner('🔁 Đang khôi phục & chạy tiếp Durable Workflow từ checkpoint gần nhất...', 'info');
+    this.setBanner('🔁 Đang khôi phục & chạy tiếp Durable Workflow chạy nền từ checkpoint gần nhất...', 'info');
     try {
-      const res = await fetch(`/api/fanpage-ai/workflows/${encodeURIComponent(runId)}/replay`, { method: 'POST' });
-      const data = await res.json();
+      const res = await fetch(`/api/fanpage-ai/workflows/${encodeURIComponent(runId)}/replay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ async: true })
+      });
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Replay thất bại');
-      this.setBanner('✅ Đã chạy tiếp workflow thành công!', 'ok');
+      if (data.async && data.workflow_run_id) {
+        this.watchWorkflowRun(data.workflow_run_id, '✅ Đã chạy tiếp workflow thành công!');
+      } else {
+        this.setBanner('✅ Đã chạy tiếp workflow thành công!', 'ok');
+      }
       await this.loadOverview(true);
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
@@ -400,16 +455,20 @@ window.FanpageAI = {
   async rewindWorkflow(runId, step = 'COPYWRITE') {
     const label = step === 'DESIGN' ? 'tạo lại ảnh AI' : 'viết lại bài từ bước COPYWRITE';
     if (!confirm(`Tua ngược (Time-Travel) phiên workflow này để ${label}?`)) return;
-    this.setBanner(`⏪ Time-Travel: đang tua ngược về bước ${step} và chạy lại...`, 'info');
+    this.setBanner(`⏪ Time-Travel: đang tua ngược về bước ${step} và chạy nền...`, 'info');
     try {
       const res = await fetch(`/api/fanpage-ai/workflows/${encodeURIComponent(runId)}/rewind`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ step })
+        body: JSON.stringify({ step, async: true })
       });
-      const data = await res.json();
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Tua ngược thất bại');
-      this.setBanner(`✅ Time-Travel hoàn tất từ bước ${step} — mời bạn xem phiên bản mới trong danh sách Chờ Duyệt!`, 'ok');
+      if (data.async && data.workflow_run_id) {
+        this.watchWorkflowRun(data.workflow_run_id, `✅ Time-Travel hoàn tất từ bước ${step} — mời bạn xem phiên bản mới!`);
+      } else {
+        this.setBanner(`✅ Time-Travel hoàn tất từ bước ${step} — mời bạn xem phiên bản mới trong danh sách Chờ Duyệt!`, 'ok');
+      }
       await this.loadOverview(true);
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
@@ -489,7 +548,7 @@ window.FanpageAI = {
     this.setBanner('⏳ AI Analyst đang đọc đơn hàng bán chạy &amp; tin nhắn CSKH...', 'info');
     try {
       const res = await fetch('/api/fanpage-ai/analyze-demand', { method: 'POST' });
-      const data = await res.json();
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Phân tích thất bại');
       this.setBanner('✅ AI Analyst đã hoàn tất phân tích nhu cầu &amp; đề xuất 4 chủ đề mới!', 'ok');
       await this.loadOverview(true);
@@ -505,26 +564,32 @@ window.FanpageAI = {
     const topic = overrideTopic !== null ? overrideTopic : (document.getElementById('fp-custom-topic')?.value?.trim() || '');
     const pillarCode = document.getElementById('fp-pillar-select')?.value || '';
     const genImg = !!document.getElementById('fp-gen-img-chk')?.checked;
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đội AI đang làm việc...'; }
-    this.setBanner(`⏳ Đội ngũ AI đang phân tích nhu cầu → viết bài${genImg ? ' → tạo ảnh quảng cáo' : ''} (mất khoảng 10–25 giây)...`, 'info');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang giao việc cho AI...'; }
+    this.setBanner(`⏳ Đang khởi chạy đội ngũ AI chạy nền (Phân tích → Viết bài → Kiểm duyệt${genImg ? ' → Tạo ảnh' : ''})...`, 'info');
     try {
       const res = await fetch('/api/fanpage-ai/generate-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, pillar_code: pillarCode, generate_image: genImg })
+        body: JSON.stringify({ topic, pillar_code: pillarCode, generate_image: genImg, async: true })
       });
-      const data = await res.json();
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Không thể tạo bài AI');
       const inp = document.getElementById('fp-custom-topic');
       if (inp && overrideTopic === null) inp.value = '';
-      this.setBanner(
-        data.image_error
-          ? `✅ AI đã soạn xong bài "${this.esc(data.post.title)}" (lưu ý tạo ảnh: ${this.esc(data.image_error)})`
-          : `✅ AI đã soạn xong bài "${this.esc(data.post.title)}" + ảnh quảng cáo — mời bạn xem &amp; bấm Duyệt!`,
-        data.image_error ? 'warn' : 'ok'
-      );
-      this.currentFilter = 'PENDING_APPROVAL';
-      await this.loadOverview(true);
+      if (data.async && data.workflow_run_id) {
+        this.setBanner('⏳ Đội ngũ AI đã nhận việc và đang chạy nền (không bị timeout) — kết quả sẽ tự hiện sau ~15–40 giây...', 'info');
+        await this.loadOverview(true);
+        this.watchWorkflowRun(data.workflow_run_id);
+      } else {
+        this.setBanner(
+          data.image_error
+            ? `✅ AI đã soạn xong bài "${this.esc(data.post.title)}" (lưu ý tạo ảnh: ${this.esc(data.image_error)})`
+            : `✅ AI đã soạn xong bài "${this.esc(data.post.title)}" + ảnh quảng cáo — mời bạn xem &amp; bấm Duyệt!`,
+          data.image_error ? 'warn' : 'ok'
+        );
+        this.currentFilter = 'PENDING_APPROVAL';
+        await this.loadOverview(true);
+      }
     } catch (err) {
       this.setBanner('❌ ' + this.esc(err.message), 'err');
     } finally {
@@ -665,7 +730,7 @@ window.FanpageAI = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image_prompt: customPrompt })
       });
-      const data = await res.json();
+      const data = await this.parseJsonSafe(res);
       if (!res.ok) throw new Error(data.error || 'Lỗi tạo ảnh AI');
       this.setBanner('✅ AI Designer đã tạo xong ảnh mới!', 'ok');
       await this.loadOverview(true);
