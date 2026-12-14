@@ -95,18 +95,21 @@ Object.assign(App, {
         }
       });
 
-      // Render lại danh sách preset cho nhóm hiện tại
+      // Render lại danh sách preset cho nhóm hiện tại mà KHÔNG ghi đè thông số/đơn vị của thẻ đang chọn
       const group = this.state.pricingGroup;
       const presets = this.pricingPresets[group] || [];
       const sel = document.getElementById('calc-preset');
       if (sel) {
         const curVal = sel.value;
+        const activeCard = this.state.erpCalcCard ? this.ERP_PRODUCT_CARDS[this.state.erpCalcCard] : null;
         sel.innerHTML = presets.map(p => `<option value="${p.key}">${p.name}</option>`).join('');
         if (presets.some(p => p.key === curVal)) {
           sel.value = curVal;
-        } else if (presets.length) {
-          this.applyPricingPreset(presets[0]);
-          this.triggerPricingCalculation();
+        } else if (activeCard && activeCard.group === group) {
+          const matched = this.findPresetForCard(group, activeCard);
+          sel.value = matched ? matched.key : 'CUSTOM';
+        } else if (presets.some(p => p.key === 'CUSTOM')) {
+          sel.value = 'CUSTOM';
         }
       }
     } catch (e) {
@@ -391,8 +394,8 @@ Object.assign(App, {
       paper: 'C300', sides: 2, lam: 'MATTE_2S', fin: [], autoCompare: true, qtys: [2, 5, 10, 20, 50]
     },
     sticker: {
-      group: 'DIGITAL', presetKey: 'STICKER', name: 'Tem / Sticker Decal', w: 50, h: 50, qty: 500, unit: 'cái', pcs: 1,
-      paper: 'DECAL', sides: 1, lam: 'GLOSS_1S', fin: ['DIE_CUT_DEMI'], autoCompare: false, qtys: [100, 300, 500, 1000, 2000]
+      group: 'DIGITAL', presetKey: 'DECAL_LABEL', name: 'Tem / Sticker Decal', w: 50, h: 50, qty: 500, unit: 'con', pcs: 1,
+      paper: 'DECAL_GIAY', sides: 1, lam: 'GLOSS_1S', fin: ['DIE_CUT_DEMI'], autoCompare: false, qtys: [100, 300, 500, 1000, 2000]
     },
     flyer_a4: {
       group: 'DIGITAL', presetKey: 'FLYER_A4', name: 'Tờ rơi A4', w: 210, h: 297, qty: 500, unit: 'tờ', pcs: 1,
@@ -414,6 +417,29 @@ Object.assign(App, {
       group: 'DIGITAL', presetKey: 'CUSTOM', name: 'Ấn phẩm theo yêu cầu', w: 148, h: 210, qty: 500, unit: 'tờ', pcs: 1,
       paper: 'C150', sides: 2, lam: 'NONE', fin: [], autoCompare: true, qtys: [100, 500, 1000, 2000], openAdvanced: true
     }
+  },
+
+  // Tìm preset khớp nhất trong danh sách (kể cả khi /api/presets nạp mã DIG_*, OFF_*, DOC_*) — KHÔNG rơi nhầm về presets[0] (Namecard hộp)
+  findPresetForCard(group, cfg) {
+    const presets = this.pricingPresets[group] || [];
+    if (!presets.length || !cfg) return null;
+    if (cfg.presetKey === 'CUSTOM') return presets.find(p => p.key === 'CUSTOM') || null;
+    let matched = presets.find(p => p.key === cfg.presetKey);
+    if (matched) return matched;
+    const keyUp = String(cfg.presetKey || '').toUpperCase();
+    // Khớp theo mã mở rộng từ DB (VD: DIG_FLYER_A5_C150, DIG_NAMECARD_C300, DIG_DECAL_TRON_5CM, OFF_FOLDER_22X31...)
+    const aliases = {
+      FLYER_A5: ['FLYER_A5'],
+      FLYER_A4: ['FLYER_A4'],
+      NAMECARD: ['NAMECARD'],
+      DECAL_LABEL: ['DECAL_TRON', 'DECAL'],
+      BANNER: ['BANNER', 'HIFLEX'],
+      FOLDER: ['FOLDER'],
+      A4_BIA_CUNG_LOXO_KINH: ['A4_BIA_CUNG_KINH', 'A4_BIA_CUNG']
+    };
+    const pats = aliases[keyUp] || [keyUp];
+    matched = presets.find(p => !p.custom && pats.some(pat => String(p.key || '').toUpperCase().includes(pat)));
+    return matched || presets.find(p => p.key === 'CUSTOM') || null;
   },
 
   selectErpProductCard(cardKey) {
@@ -444,10 +470,10 @@ Object.assign(App, {
     const presetSel = document.getElementById('calc-preset');
     if (presetSel) {
       presetSel.innerHTML = presets.map(p => `<option value="${p.key}">${p.name}</option>`).join('');
-      const matched = presets.find(p => p.key === cfg.presetKey) || presets[0];
+      const matched = this.findPresetForCard(cfg.group, cfg);
       if (matched) {
         presetSel.value = matched.key;
-        this.applyPricingPreset(matched);
+        if (!matched.custom) this.applyPricingPreset(matched);
       }
     }
 
@@ -554,6 +580,7 @@ Object.assign(App, {
       const checkedLabels = fields ? [...fields.querySelectorAll('input[type="checkbox"]:checked')].map(c => c.parentElement.textContent.trim()) : [];
       el.innerHTML = `<strong>Quy cách:</strong> ${w}×${h}mm • ${paperTxt} • ${sidesTxt} • ${lamTxt}${checkedLabels.length ? ' • ' + checkedLabels.join(', ') : ''}`;
     }
+    this.syncQuickSpecsFromForm();
   },
 
   collectPricingInput() {
@@ -562,11 +589,17 @@ Object.assign(App, {
     const fields = document.querySelector(`.pricing-group-fields[data-group="${g}"]`);
     const finishing = [...fields.querySelectorAll('input[type="checkbox"][value]:checked')].map(c => c.value);
     const presetSel = document.getElementById('calc-preset');
-    const preset = this.pricingPresets[g].find(x => x.key === presetSel.value);
+    const preset = (this.pricingPresets[g] || []).find(x => x.key === presetSel?.value);
+    const resolvedUnit = this.state.pricingUnit
+      || (preset && !preset.custom ? preset.unit : null)
+      || (g === 'LARGE_FORMAT' ? 'tấm' : (g === 'DOCUMENT_SPIRAL' ? 'cuốn' : 'tờ'));
+    const resolvedName = (preset && !preset.custom ? preset.name : null)
+      || this.state.pricingProductName
+      || `Sản phẩm ${v('calc-width')}x${v('calc-height')}mm`;
     const input = {
       group: g,
-      productName: preset && !preset.custom ? preset.name : `Sản phẩm ${v('calc-width')}x${v('calc-height')}mm`,
-      unit: preset && !preset.custom ? preset.unit : (g === 'LARGE_FORMAT' ? 'tấm' : 'cái'),
+      productName: resolvedName,
+      unit: resolvedUnit,
       quantity: parseInt(v('calc-quantity')) || 1,
       width: parseFloat(v('calc-width')) || 0,
       height: parseFloat(v('calc-height')) || 0,
@@ -640,58 +673,26 @@ Object.assign(App, {
       const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
       const canAutoCompare = this.state.erpCalcAutoCompare && !isRush && !isDecal && input.group === 'DIGITAL';
 
+      const payload = {
+        ...input,
+        autoCompare: canAutoCompare,
+        card: this.state.erpCalcCard || 'custom',
+        isRush
+      };
+      const res = await fetch('/api/pricing/calculate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tính giá');
+
+      if (data.price_optimization_note) {
+        autoOptNote = data.price_optimization_note;
+      }
       if (canAutoCompare) {
-        // So sánh song song In Nhanh KTS và In Offset (kể cả nấc SL cao hơn của Offset) -> chọn phương án rẻ hơn!
-        const mapOffPaper = p => {
-          const u = String(p || 'C150').toUpperCase();
-          if (u === 'C100' || u === 'C115') return 'C100';
-          if (u === 'C200' || u === 'C250') return 'C200';
-          if (u === 'C300') return 'C300';
-          return 'C150';
-        };
-        const card = this.state.erpCalcCard || 'custom';
-        let offsetInput = {
-          ...input,
-          group: 'OFFSET',
-          colorsFront: 4,
-          colorsBack: Number(input.printSides) === 1 ? 0 : 4
-        };
-        if (card === 'namecard') {
-          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
-        } else if (card === 'flyer_a5') {
-          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A5', offsetVariant: mapOffPaper(input.paper), unit: 'tờ' };
-        } else if (card === 'flyer_a4') {
-          offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A4', offsetVariant: mapOffPaper(input.paper), unit: 'tờ' };
-        }
-
-        const [resDig, resOff] = await Promise.all([
-          fetch('/api/pricing/calculate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }),
-          fetch('/api/pricing/calculate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(offsetInput) })
-        ]);
-        const dDig = resDig.ok ? await resDig.json() : null;
-        const dOff = resOff.ok ? await resOff.json() : null;
-        if (!dDig && !dOff) throw new Error('Không thể tính giá với thông số hiện tại');
-
-        if (dOff && (!dDig || Number(dOff.suggestedSellingPrice) <= Number(dDig.suggestedSellingPrice))) {
-          data = dOff;
-          if (dOff.billedQty && dOff.billedQty > dOff.quantity) {
-            autoOptNote = `Tối ưu theo nấc Offset ${dOff.billedQty.toLocaleString('vi-VN')} ${dOff.baseUnit} (rẻ hơn In Nhanh)`;
-          }
-          const supEl = document.getElementById('calc-supplier');
-          if (supEl) supEl.value = 'ncc_thanhdanh';
-        } else {
-          data = dDig;
-          const supEl = document.getElementById('calc-supplier');
-          if (supEl) supEl.value = 'ncc_ngocminh';
-        }
-      } else {
-        const res = await fetch('/api/pricing/calculate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(input)
-        });
-        data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Lỗi tính giá');
+        const supEl = document.getElementById('calc-supplier');
+        if (supEl) supEl.value = data.group === 'OFFSET' ? 'ncc_thanhdanh' : 'ncc_ngocminh';
       }
 
       errBox.style.display = 'none';
@@ -708,8 +709,12 @@ Object.assign(App, {
       const methodBadge = document.getElementById('erp-method-badge');
       if (methodBadge) {
         if (data.group === 'OFFSET') {
-          const txt = autoOptNote || 'In Offset công nghiệp (Giá tiết kiệm SL lớn)';
-          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(34,197,94,0.16); color:#4ade80; border:1px solid rgba(74,222,128,0.4);">🏭 ${txt}</span>`;
+          const isSolo = data.offsetMode === 'formula';
+          const txt = autoOptNote || (isSolo ? 'In Offset bài riêng (không ghép bài — SL nhỏ giá sẽ cao)' : 'In Offset ghép bài (Giá tiết kiệm SL lớn)');
+          const bg = isSolo ? 'rgba(245,158,11,0.16)' : 'rgba(34,197,94,0.16)';
+          const col = isSolo ? '#fbbf24' : '#4ade80';
+          const br = isSolo ? 'rgba(251,191,36,0.4)' : 'rgba(74,222,128,0.4)';
+          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:${bg}; color:${col}; border:1px solid ${br};">🏭 ${txt}</span>`;
         } else if (data.group === 'DIGITAL') {
           const reason = isRush ? 'Lấy gấp trong ngày' : 'Số lượng ít • Giá tốt nhất';
           methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(251,191,36,0.4);">⚡ In Nhanh KTS (${reason})</span>`;
@@ -762,18 +767,28 @@ Object.assign(App, {
         <div class="calc-row"><span><small style="color:var(--text-dim);">[${l.group}]</small> ${l.name}</span><span>${this.formatCurrency(l.cost)}</span></div>
       `).join('') + `
         <div class="calc-row"><span>Chi phí trực tiếp:</span><span>${this.formatCurrency(data.directCost)}</span></div>
-        <div class="calc-row"><span>Chi phí phân bổ (${input.overheadPercent}%):</span><span>${this.formatCurrency(data.overheadCost)}</span></div>
+        <div class="calc-row"><span>Chi phí phân bổ (${data.appliedOverheadPct ?? input.overheadPercent ?? 0}%):</span><span>${this.formatCurrency(data.overheadCost)}</span></div>
         <div class="calc-row highlight"><span>Tổng giá vốn:</span><span style="color: var(--accent-amber);">${this.formatCurrency(data.totalCost)} (${this.formatCurrency(data.unitCost)} / ${data.baseUnit})</span></div>
       `;
 
       document.getElementById('res-suggested-total').textContent = this.formatCurrency(data.suggestedSellingPrice);
+      const vatEl = document.getElementById('res-vat-total');
+      if (vatEl) {
+        const withVat = Math.round((Number(data.suggestedSellingPrice) || 0) * 1.08);
+        vatEl.textContent = `Gồm VAT 8%: ${this.formatCurrency(withVat)}`;
+      }
       let unitTxt = `Đơn giá bán: ${this.formatCurrency(data.unitPrice)} / ${data.baseUnit}`;
       if (data.volumeDiscountPct) unitTxt += ` · đã giảm ${data.volumeDiscountPct}% theo lô`;
       if (data.minOrderApplied) unitTxt += ` · áp giá tối thiểu ${this.formatCurrency(data.minOrder)}`;
       document.getElementById('res-unit-rate').textContent = unitTxt;
+      const costEl = document.getElementById('res-total-cost');
+      if (costEl) {
+        costEl.textContent = `💰 Giá vốn: ${this.formatCurrency(data.totalCost)} (${this.formatCurrency(data.unitCost)} / ${data.baseUnit})`;
+      }
       document.getElementById('res-profit-margin').textContent = `Lợi nhuận gộp dự kiến: ${this.formatCurrency(data.grossProfit)} (Margin ${data.actualMargin}%)`;
       document.getElementById('imposition-sheet-note').textContent = impositionNote;
       this.renderImpositionSvg(data.layout, data.group);
+      this.renderTierCompare(input, data);
 
       document.querySelectorAll('.col-cost-profit').forEach(el => { el.style.display = isSales ? 'none' : ''; });
     } catch (err) {
@@ -944,6 +959,7 @@ Object.assign(App, {
 
     const items = this.state.multiPricingCart || [];
     if (badge) badge.textContent = `${items.length} món`;
+    this.renderRightCartMini();
 
     const isSales = (this.state.currentRole === 'SALES');
 
@@ -1295,5 +1311,421 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
     this.switchTab('orders');
     this.loadOrders();
+  },
+
+  // ==========================================
+  // GIAO DIỆN BÁO GIÁ 10 GIÂY (QUICK PARSE, CM/MM, 1-CLICK SPECS, SO SÁNH 3 MỐC SL, GIỎ MINI)
+  // ==========================================
+  setErpDimUnit(unit) {
+    this.state.erpDimUnit = unit === 'mm' ? 'mm' : 'cm';
+    const bCm = document.getElementById('btn-unit-cm');
+    const bMm = document.getElementById('btn-unit-mm');
+    const lbl = document.getElementById('erp-dim-unit-lbl');
+    if (bCm) { bCm.classList.toggle('btn-primary', this.state.erpDimUnit === 'cm'); bCm.classList.toggle('btn-secondary', this.state.erpDimUnit !== 'cm'); }
+    if (bMm) { bMm.classList.toggle('btn-primary', this.state.erpDimUnit === 'mm'); bMm.classList.toggle('btn-secondary', this.state.erpDimUnit !== 'mm'); }
+    if (lbl) lbl.textContent = this.state.erpDimUnit;
+    this.syncQuickSpecsFromForm();
+  },
+
+  onErpQuickDimInput() {
+    const unit = this.state.erpDimUnit || 'cm';
+    const rawW = parseFloat(document.getElementById('erp-dim-w')?.value) || 0;
+    const rawH = parseFloat(document.getElementById('erp-dim-h')?.value) || 0;
+    if (rawW <= 0 || rawH <= 0) return;
+    const wMm = unit === 'cm' ? Math.round(rawW * 10) : Math.round(rawW);
+    const hMm = unit === 'cm' ? Math.round(rawH * 10) : Math.round(rawH);
+    const cw = document.getElementById('calc-width');
+    const ch = document.getElementById('calc-height');
+    if (cw) cw.value = wMm;
+    if (ch) ch.value = hMm;
+    // Nếu đang ở Namecard (hộp 100 con) mà đổi sang kích thước khác -> trả về 1 con/tờ & đơn vị 'tờ'
+    const isCardSize = Math.min(wMm, hMm) >= 50 && Math.min(wMm, hMm) <= 58 && Math.max(wMm, hMm) >= 85 && Math.max(wMm, hMm) <= 95;
+    if (this.state.pricingGroup === 'DIGITAL' && !isCardSize && this.state.pricingUnit === 'hộp') {
+      const pcsEl = document.getElementById('calc-pcs-per-unit');
+      if (pcsEl) pcsEl.value = 1;
+      this.state.pricingUnit = 'tờ';
+      this.state.pricingProductName = `Ấn phẩm ${wMm}x${hMm}mm`;
+      const lbl = document.getElementById('calc-qty-label');
+      if (lbl) lbl.textContent = 'Chọn số lượng (tờ)';
+      const uLbl = document.getElementById('erp-qty-unit-label');
+      if (uLbl) uLbl.textContent = 'tờ';
+      this.renderErpQtyChips([100, 300, 500, 1000, 2000], 'tờ', Number(document.getElementById('calc-quantity')?.value) || 500);
+    }
+    // Nếu đang ở preset cố định, chuyển sang CUSTOM để tính đúng theo kích thước mới
+    if (this.state.pricingGroup === 'DIGITAL') {
+      const ps = document.getElementById('calc-preset');
+      if (ps && ps.value !== 'CUSTOM' && this.pricingPresets.DIGITAL.some(x => x.key === 'CUSTOM')) {
+        ps.value = 'CUSTOM';
+      }
+      this.state.pricingProductName = `Ấn phẩm ${wMm}x${hMm}mm`;
+    }
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  setErpQuickSizeMm(wMm, hMm) {
+    const cw = document.getElementById('calc-width');
+    const ch = document.getElementById('calc-height');
+    if (cw) cw.value = wMm;
+    if (ch) ch.value = hMm;
+    const isCardSize = Math.min(wMm, hMm) >= 50 && Math.min(wMm, hMm) <= 58 && Math.max(wMm, hMm) >= 85 && Math.max(wMm, hMm) <= 95;
+    if (this.state.pricingGroup === 'DIGITAL') {
+      if (!isCardSize && this.state.pricingUnit === 'hộp') {
+        const pcsEl = document.getElementById('calc-pcs-per-unit');
+        if (pcsEl) pcsEl.value = 1;
+        this.state.pricingUnit = 'tờ';
+        const lbl = document.getElementById('calc-qty-label');
+        if (lbl) lbl.textContent = 'Chọn số lượng (tờ)';
+        const uLbl = document.getElementById('erp-qty-unit-label');
+        if (uLbl) uLbl.textContent = 'tờ';
+        this.renderErpQtyChips([100, 300, 500, 1000, 2000], 'tờ', Number(document.getElementById('calc-quantity')?.value) || 500);
+      }
+      const ps = document.getElementById('calc-preset');
+      if (ps && this.pricingPresets.DIGITAL.some(x => x.key === 'CUSTOM')) ps.value = 'CUSTOM';
+      this.state.pricingProductName = isCardSize ? 'Namecard 9x5.4cm' : `Ấn phẩm ${wMm}x${hMm}mm`;
+    }
+    this.syncQuickSpecsFromForm();
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  onErpQuickPaperChange(val) {
+    const digPaper = document.getElementById('calc-dig-paper');
+    const offPaper = document.getElementById('calc-off-paper');
+    if (digPaper) digPaper.value = val;
+    if (offPaper) {
+      offPaper.value = val;
+      if (typeof this.onOffsetPaperChange === 'function') this.onOffsetPaperChange();
+    }
+    const offVar = document.getElementById('calc-off-variant');
+    if (offVar) {
+      const u = String(val || '').toUpperCase();
+      const mapped = (u === 'C100' || u === 'C115') ? 'C100' : ((u === 'C200' || u === 'C250') ? 'C200' : (u === 'C300' ? 'C300' : 'C150'));
+      if ([...offVar.options].some(o => o.value === mapped)) offVar.value = mapped;
+    }
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  setErpQuickSides(sides) {
+    const s = Number(sides) === 1 ? 1 : 2;
+    const digSides = document.getElementById('calc-dig-sides');
+    const offCb = document.getElementById('calc-off-cb');
+    if (digSides) digSides.value = String(s);
+    if (offCb) offCb.value = s === 1 ? '0' : '4';
+    this.syncQuickSpecsFromForm();
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  setErpQuickLam(lam) {
+    const digLam = document.getElementById('calc-dig-lam');
+    const offLam = document.getElementById('calc-off-lam');
+    if (digLam) digLam.value = lam;
+    if (offLam) offLam.value = lam;
+    this.syncQuickSpecsFromForm();
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  toggleErpQuickFin(finVal) {
+    const g = this.state.pricingGroup === 'OFFSET' ? 'OFFSET' : 'DIGITAL';
+    const cb = document.querySelector(`.pricing-group-fields[data-group="${g}"] input[type="checkbox"][value="${finVal}"]`);
+    if (cb) cb.checked = !cb.checked;
+    this.syncQuickSpecsFromForm();
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+  },
+
+  syncQuickSpecsFromForm() {
+    const box = document.getElementById('erp-quick-specs-box');
+    if (!box) return;
+    const g = this.state.pricingGroup || 'DIGITAL';
+    const isPaperGroup = (g === 'DIGITAL' || g === 'OFFSET');
+    const paperRow = document.getElementById('erp-quick-paper-row');
+    const lamRow = document.getElementById('erp-quick-lam-row');
+    const finRow = document.getElementById('erp-quick-fin-row');
+    if (paperRow) paperRow.style.display = isPaperGroup ? 'grid' : 'none';
+    if (lamRow) lamRow.style.display = isPaperGroup ? 'block' : 'none';
+    if (finRow) finRow.style.display = isPaperGroup ? 'block' : 'none';
+    box.style.display = g === 'DOCUMENT_SPIRAL' ? 'none' : 'block';
+
+    const unit = this.state.erpDimUnit || 'cm';
+    const wMm = parseFloat(document.getElementById('calc-width')?.value) || 0;
+    const hMm = parseFloat(document.getElementById('calc-height')?.value) || 0;
+    const dw = document.getElementById('erp-dim-w');
+    const dh = document.getElementById('erp-dim-h');
+    const fmtD = v => unit === 'cm' ? Number((v / 10).toFixed(1)) : Math.round(v);
+    if (dw && document.activeElement !== dw && wMm > 0) dw.value = fmtD(wMm);
+    if (dh && document.activeElement !== dh && hMm > 0) dh.value = fmtD(hMm);
+
+    if (isPaperGroup) {
+      const curPaper = g === 'OFFSET'
+        ? (document.getElementById('calc-off-paper')?.value || 'C150')
+        : (document.getElementById('calc-dig-paper')?.value || 'C150');
+      const qp = document.getElementById('erp-quick-paper');
+      if (qp && qp.value !== curPaper) qp.value = curPaper;
+
+      const curSides = g === 'OFFSET'
+        ? (document.getElementById('calc-off-cb')?.value === '0' ? 1 : 2)
+        : (Number(document.getElementById('calc-dig-sides')?.value) === 1 ? 1 : 2);
+      document.querySelectorAll('.erp-qside-btn').forEach(b => {
+        const active = Number(b.dataset.qside) === curSides;
+        b.classList.toggle('btn-primary', active);
+        b.classList.toggle('btn-secondary', !active);
+      });
+
+      const curLam = g === 'OFFSET'
+        ? (document.getElementById('calc-off-lam')?.value || 'NONE')
+        : (document.getElementById('calc-dig-lam')?.value || 'NONE');
+      document.querySelectorAll('.erp-qlam-btn').forEach(b => {
+        const active = b.dataset.qlam === curLam;
+        b.classList.toggle('btn-primary', active);
+        b.classList.toggle('btn-secondary', !active);
+      });
+
+      const activeFins = new Set(
+        [...document.querySelectorAll(`.pricing-group-fields[data-group="${g}"] input[type="checkbox"][value]:checked`)].map(c => c.value)
+      );
+      document.querySelectorAll('.erp-qfin-btn').forEach(b => {
+        const active = activeFins.has(b.dataset.qfin);
+        b.classList.toggle('btn-primary', active);
+        b.classList.toggle('btn-secondary', !active);
+      });
+    }
+  },
+
+  // ⚡ Phân tích nhanh 1 câu khách nhắn tiếng Việt -> tự điền toàn bộ form tính giá
+  parseQuickQuoteText() {
+    const raw = (document.getElementById('erp-quick-parse-input')?.value || '').trim();
+    const noteEl = document.getElementById('erp-quick-parse-note');
+    if (!raw) return;
+    const s = raw.toLowerCase();
+
+    // 1. Nhận diện nhóm sản phẩm
+    if (/namecard|danh thiếp|card visit/.test(s)) this.selectErpProductCard('namecard');
+    else if (/tem|sticker|decal|nhãn/.test(s)) this.selectErpProductCard('sticker');
+    else if (/standee|hiflex|bạt|\bpp\b|backdrop|canvas/.test(s)) this.selectErpProductCard('banner');
+    else if (/lò xo|tài liệu|đóng cuốn/.test(s)) this.selectErpProductCard('doc_spiral');
+    else if (/folder|bao thư|catalogue|lì xì|tag/.test(s)) this.selectErpProductCard('offset_catalog');
+    else if (/\ba4\b/.test(s)) this.selectErpProductCard('flyer_a4');
+    else if (/\ba5\b/.test(s)) this.selectErpProductCard('flyer_a5');
+    else this.selectErpProductCard('custom');
+
+    const picked = [];
+
+    // 2. Kích thước (VD: 8.5x12cm, 5x5 cm, 90x54mm, A4, A5, A6)
+    const dimMatch = s.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/i);
+    if (dimMatch) {
+      const n1 = parseFloat(dimMatch[1].replace(',', '.'));
+      const n2 = parseFloat(dimMatch[2].replace(',', '.'));
+      const u = (dimMatch[3] || '').toLowerCase();
+      let wMm, hMm;
+      if (u === 'mm') { wMm = Math.round(n1); hMm = Math.round(n2); }
+      else if (u === 'm') { wMm = Math.round(n1 * 1000); hMm = Math.round(n2 * 1000); }
+      else if (u === 'cm' || (n1 <= 60 && n2 <= 60)) { wMm = Math.round(n1 * 10); hMm = Math.round(n2 * 10); }
+      else { wMm = Math.round(n1); hMm = Math.round(n2); }
+      if (wMm > 0 && hMm > 0) {
+        document.getElementById('calc-width').value = wMm;
+        document.getElementById('calc-height').value = hMm;
+        picked.push(`${wMm}×${hMm}mm`);
+      }
+    } else if (/\ba6\b/.test(s)) {
+      document.getElementById('calc-width').value = 105;
+      document.getElementById('calc-height').value = 148;
+      picked.push('A6');
+    } else if (/\ba3\b/.test(s)) {
+      document.getElementById('calc-width').value = 297;
+      document.getElementById('calc-height').value = 420;
+      picked.push('A3');
+    }
+
+    // 3. Số lượng (bỏ qua phần kích thước & định lượng giấy)
+    const cleanedForQty = s
+      .replace(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/gi, ' ')
+      .replace(/\b[cf]\s*\d{2,3}\b/gi, ' ')
+      .replace(/\b[12]\s*mặt\b/gi, ' ')
+      .replace(/\ba[3456]\b/gi, ' ');
+    const qtyMatch = cleanedForQty.match(/(\d+(?:[.,]\d{3})+|\d+)\s*(tờ|con|cái|hộp|cuốn|bộ|tấm|phiếu|chiếc|c\b)?/);
+    if (qtyMatch) {
+      const q = parseInt(qtyMatch[1].replace(/[.,]/g, ''), 10);
+      if (q > 0 && q < 1000000) {
+        document.getElementById('calc-quantity').value = q;
+        picked.push(`SL ${q.toLocaleString('vi-VN')}`);
+      }
+    }
+
+    // 4. Giấy (phân biệt rõ Decal giấy vs Decal nhựa sữa / trong / xi bạc / 7 màu / vỡ)
+    if (/decal\s*nhựa\s*trong|nhựa\s*trong/.test(s)) {
+      this.onErpQuickPaperChange('DECAL_TRONG'); picked.push('Decal nhựa trong');
+    } else if (/decal\s*nhựa|nhựa\s*sữa|decal\s*sữa|chống\s*nước/.test(s)) {
+      this.onErpQuickPaperChange('DECAL_SUA'); picked.push('Decal nhựa sữa');
+    } else if (/xi\s*bạc|xi\s*vàng/.test(s)) {
+      this.onErpQuickPaperChange('DECAL_XIBAC'); picked.push('Decal xi bạc');
+    } else if (/7\s*màu|hologram/.test(s)) {
+      this.onErpQuickPaperChange('DECAL_7MAU'); picked.push('Decal 7 màu');
+    } else if (/decal\s*vỡ|tem\s*vỡ|bảo\s*hành/.test(s)) {
+      this.onErpQuickPaperChange('DECAL_VO'); picked.push('Decal vỡ');
+    } else {
+      const paperMatch = s.match(/\b(c115|c150|c200|c250|c300|f80|decal)\b/i);
+      if (paperMatch) {
+        const rawP = paperMatch[1].toUpperCase();
+        const pCode = rawP === 'DECAL' ? 'DECAL_GIAY' : rawP;
+        this.onErpQuickPaperChange(pCode);
+        picked.push(pCode === 'DECAL_GIAY' ? 'Decal giấy' : pCode);
+      }
+    }
+
+    // 5. Số mặt
+    const sides = /\b1\s*mặt\b/.test(s) ? 1 : (/\b2\s*mặt\b/.test(s) ? 2 : null);
+    if (sides) {
+      this.setErpQuickSides(sides);
+      picked.push(`${sides} mặt`);
+    }
+
+    // 6. Cán màng
+    if (/cán\s*mờ|màng\s*mờ/.test(s)) {
+      this.setErpQuickLam(sides === 1 ? 'MATTE_1S' : 'MATTE_2S');
+      picked.push('Cán mờ');
+    } else if (/cán\s*bóng|màng\s*bóng/.test(s)) {
+      this.setErpQuickLam(sides === 1 ? 'GLOSS_1S' : 'GLOSS_2S');
+      picked.push('Cán bóng');
+    }
+
+    // 7. Gia công
+    const g = this.state.pricingGroup === 'OFFSET' ? 'OFFSET' : 'DIGITAL';
+    const setFin = (code, on) => {
+      const cb = document.querySelector(`.pricing-group-fields[data-group="${g}"] input[type="checkbox"][value="${code}"]`);
+      if (cb) cb.checked = on;
+    };
+    if (/bế\s*demi|cắt\s*bế/.test(s)) { setFin('DIE_CUT_DEMI', true); picked.push('Bế demi'); }
+    if (/bo\s*góc/.test(s)) { setFin('CORNER_ROUND', true); picked.push('Bo góc'); }
+    if (/\bgấp\b|cấn\s*gấp/.test(s)) { setFin('FOLD', true); picked.push('Gấp'); }
+    if (/đóng\s*ghim|bấm\s*ghim/.test(s)) { setFin('STAPLE_SADDLE', true); picked.push('Đóng ghim'); }
+
+    // 8. Lấy gấp
+    if (/gấp|lấy\s*liền|trong\s*ngày|24h/.test(s)) {
+      this.setErpDeliverySpeed('rush');
+      picked.push('⚡ Lấy gấp');
+    }
+
+    this.syncQuickSpecsFromForm();
+    this.updateErpSpecSummary();
+    this.triggerPricingCalculation();
+
+    if (noteEl) {
+      noteEl.style.display = 'block';
+      noteEl.textContent = picked.length ? `✅ Đã tự điền: ${picked.join(' • ')}` : '⚠️ Chưa nhận ra thông số — bạn có thể chỉnh trực tiếp bên dưới.';
+    }
+  },
+
+  // 📊 Tự động tính & hiển thị bảng so sánh 3 mốc số lượng cạnh nhau
+  tierCompareReqId: 0,
+  tierCompareCache: [],
+
+  async renderTierCompare(baseInput, currentData) {
+    const box = document.getElementById('erp-tier-compare-box');
+    const grid = document.getElementById('erp-tier-compare-grid');
+    if (!box || !grid || !baseInput || !currentData) return;
+    const curQty = Math.max(1, Number(baseInput.quantity) || 1);
+    const unit = currentData.baseUnit || baseInput.unit || 'cái';
+
+    let qtys;
+    if (unit === 'hộp' || curQty <= 20) {
+      qtys = [Math.max(1, curQty), Math.max(5, curQty * 2), Math.max(10, curQty * 4)];
+    } else if (curQty < 500) {
+      qtys = [curQty, Math.max(500, curQty * 2), Math.max(1000, curQty * 4)];
+    } else {
+      qtys = [curQty, curQty * 2, curQty * 4];
+    }
+    qtys = [...new Set(qtys)].slice(0, 3);
+
+    const reqId = ++this.tierCompareReqId;
+    const isRush = this.state.erpCalcSpeed === 'rush';
+    const isDecal = String(baseInput.paper || '').toUpperCase().includes('DECAL');
+    const canAutoCompare = this.state.erpCalcAutoCompare && !isRush && !isDecal && baseInput.group === 'DIGITAL';
+    try {
+      const results = await Promise.all(qtys.map(async q => {
+        if (q === curQty) return { qty: q, total: currentData.suggestedSellingPrice, unitPrice: currentData.unitPrice, unit };
+        const res = await fetch('/api/pricing/calculate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...baseInput,
+            quantity: q,
+            autoCompare: canAutoCompare,
+            card: this.state.erpCalcCard || 'custom',
+            isRush
+          })
+        });
+        if (!res.ok) return null;
+        const d = await res.json();
+        return { qty: q, total: d.suggestedSellingPrice, unitPrice: d.unitPrice, unit: d.baseUnit || unit };
+      }));
+      if (reqId !== this.tierCompareReqId) return;
+      const valid = results.filter(Boolean);
+      this.tierCompareCache = valid;
+      grid.innerHTML = valid.map(r => {
+        const isCur = r.qty === curQty;
+        return `
+          <button type="button" onclick="App.selectTierCompareQty(${r.qty})"
+            style="text-align:left; padding:7px 8px; border-radius:7px; cursor:pointer;
+                   background:${isCur ? 'rgba(14,165,233,0.18)' : 'var(--bg-card)'};
+                   border:1px solid ${isCur ? '#38bdf8' : 'var(--border-subtle)'}; color:var(--text-main);">
+            <div style="font-size:11px; color:${isCur ? '#38bdf8' : 'var(--text-muted)'}; font-weight:700;">${r.qty.toLocaleString('vi-VN')} ${r.unit}</div>
+            <div style="font-size:13px; font-weight:800; color:#4ade80; margin-top:2px;">${this.formatCurrency(r.total)}</div>
+            <div style="font-size:10px; color:var(--text-muted);">${this.formatCurrency(r.unitPrice)}/${r.unit}</div>
+          </button>`;
+      }).join('');
+    } catch (_) {}
+  },
+
+  selectTierCompareQty(qty) {
+    const qEl = document.getElementById('calc-quantity');
+    if (qEl) qEl.value = qty;
+    this.onErpCustomQtyInput();
+    this.triggerPricingCalculation();
+  },
+
+  async copyTierCompareQuote() {
+    const list = this.tierCompareCache || [];
+    const p = this.state.currentPricingCalc;
+    if (!list.length || !p) return;
+    const specTxt = (document.getElementById('erp-spec-summary')?.textContent || '').replace(/^Quy cách:\s*/i, '').trim();
+    const lines = list.map(r =>
+      `• SL ${r.qty.toLocaleString('vi-VN')} ${r.unit}: ${this.formatCurrency(r.unitPrice)}/${r.unit} → Tổng ${this.formatCurrency(r.total)} (chưa VAT)`
+    ).join('\n');
+    const txt = `⚡ BÁO GIÁ THAM KHẢO NHIỀU MỐC SỐ LƯỢNG — IN TIA CHỚP\n✨ Quy cách: ${specTxt}\n━━━━━━━━━━━━━━━━━━━━━━\n${lines}\n━━━━━━━━━━━━━━━━━━━━━━\n📞 Anh/chị chọn mốc số lượng phù hợp để em chốt đơn & kiểm tra file miễn phí nhé!`;
+    try {
+      await navigator.clipboard.writeText(txt);
+      alert('📋 Đã copy bảng báo giá 3 mốc số lượng! Dán gửi khách ngay nhé.');
+    } catch (_) {
+      prompt('Copy báo giá 3 mốc:', txt);
+    }
+  },
+
+  // 🛒 Hiển thị tóm tắt giỏ nhiều món ngay cột phải (không cần cuộn xuống đáy)
+  renderRightCartMini() {
+    const el = document.getElementById('erp-right-cart-mini');
+    if (!el) return;
+    const items = this.state.multiPricingCart || [];
+    if (!items.length) {
+      el.style.display = 'none';
+      return;
+    }
+    const total = items.reduce((s, it) => s + (Number(it.total_selling) || 0), 0);
+    el.style.display = 'block';
+    el.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+        <strong style="font-size:12px; color:#4ade80;">🛒 Giỏ nhiều món (${items.length} món • ${this.formatCurrency(total)})</strong>
+        <button type="button" class="btn btn-primary btn-sm" style="padding:2px 8px; font-size:11px;" onclick="App.transferMultiToOrder()">🚀 Tạo Đơn ${items.length} Món</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:3px; max-height:110px; overflow-y:auto; font-size:11.5px;">
+        ${items.map((it, i) => `
+          <div style="display:flex; justify-content:space-between; gap:6px;">
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${i + 1}. ${it.item_name || it.productName || 'Ấn phẩm'} (${Number(it.quantity || 0).toLocaleString('vi-VN')} ${it.unit})</span>
+            <strong style="color:#4ade80; flex-shrink:0;">${this.formatCurrency(it.total_selling)}</strong>
+          </div>`).join('')}
+      </div>`;
   }
 });

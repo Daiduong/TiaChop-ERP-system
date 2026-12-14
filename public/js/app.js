@@ -406,6 +406,25 @@ const App = {
       document.getElementById('stat-debt').textContent = this.formatCurrency(data.summary.total_receivable_debt);
       document.getElementById('stat-producing-count').textContent = data.summary.in_production_count;
 
+      // Doanh thu Ngày / Tháng / Năm
+      const isSalesRole = (this.state.currentRole === 'SALES');
+      const pl = data.periodLabels || {};
+      const setPeriodCard = (prefix, rev, cnt, profit, labelTxt) => {
+        const valEl = document.getElementById(`stat-rev-${prefix}`);
+        const subEl = document.getElementById(`stat-rev-${prefix}-sub`);
+        const lblEl = document.getElementById(`stat-rev-${prefix}-label`);
+        if (valEl) valEl.textContent = this.formatCurrency(rev || 0);
+        if (lblEl && labelTxt) lblEl.textContent = `(${labelTxt})`;
+        if (subEl) {
+          subEl.textContent = isSalesRole
+            ? `${cnt || 0} đơn hàng`
+            : `${cnt || 0} đơn • Lãi gộp: ${this.formatCurrency(profit || 0)}`;
+        }
+      };
+      setPeriodCard('today', data.summary.revenue_today, data.summary.orders_today, data.summary.profit_today, pl.today);
+      setPeriodCard('month', data.summary.revenue_month, data.summary.orders_month, data.summary.profit_month, pl.month);
+      setPeriodCard('year', data.summary.revenue_year, data.summary.orders_year, data.summary.profit_year, pl.year);
+
       // Cập nhật các chỉ số cảnh báo điều hành
       const uncompletedEl = document.getElementById('alert-uncompleted-count');
       if (uncompletedEl) uncompletedEl.textContent = data.summary.uncompleted_orders_count || 0;
@@ -585,18 +604,33 @@ const App = {
       if (!Array.isArray(papers) || papers.length === 0) return;
 
       const activePapers = papers.filter(p => p.is_active !== 0);
-      const optionsHtml = activePapers.map(p => {
-        const priceNote = p.cost_per_sheet ? ` (${p.cost_per_sheet.toLocaleString('vi-VN')} đ/tờ)` : '';
+      // Bổ sung các dòng Decal đặc thù có sẵn bảng giá trong pricing.js nếu chưa có trong bảng papers
+      const extraDecals = [
+        { code: 'DECAL_GIAY', name: 'Decal Giấy Đế Trắng/Vàng' },
+        { code: 'DECAL_SUA', name: 'Decal Nhựa Sữa (Chống nước)' },
+        { code: 'DECAL_TRONG', name: 'Decal Nhựa Trong Suốt' },
+        { code: 'DECAL_XIBAC', name: 'Decal Xi Bạc / Xi Vàng' },
+        { code: 'DECAL_7MAU', name: 'Decal 7 Màu (Hologram)' },
+        { code: 'DECAL_VO', name: 'Decal Vỡ (Tem bảo hành)' }
+      ].filter(d => !activePapers.some(p => p.code === d.code));
+      const allDigPapers = [...activePapers, ...extraDecals];
+
+      const buildOpts = (list, withPrice) => list.map(p => {
+        const priceNote = (withPrice && p.cost_per_sheet) ? ` (${p.cost_per_sheet.toLocaleString('vi-VN')} đ/tờ)` : '';
         const gsmAttr = p.gsm ? ` data-gsm="${p.gsm}"` : '';
         return `<option value="${p.code}"${gsmAttr}>${p.name}${priceNote}</option>`;
       }).join('');
 
-      ['calc-dig-paper', 'calc-off-paper'].forEach(selId => {
-        const sel = document.getElementById(selId);
+      [
+        { id: 'calc-dig-paper', list: allDigPapers, withPrice: true },
+        { id: 'erp-quick-paper', list: allDigPapers, withPrice: false },
+        { id: 'calc-off-paper', list: activePapers, withPrice: true }
+      ].forEach(({ id, list, withPrice }) => {
+        const sel = document.getElementById(id);
         if (!sel) return;
         const curVal = sel.value;
-        sel.innerHTML = optionsHtml;
-        if (curVal && activePapers.some(p => p.code === curVal)) {
+        sel.innerHTML = buildOpts(list, withPrice);
+        if (curVal && list.some(p => p.code === curVal)) {
           sel.value = curVal;
         }
       });

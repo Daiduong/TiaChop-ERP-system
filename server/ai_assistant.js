@@ -4,7 +4,7 @@ const router = express.Router();
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { requireRole } = require('./auth');
-const { calculatePrice } = require('./pricing');
+const { calculateOptimalPrice } = require('./pricing');
 
 const ALLOWED_MODELS = [
   'gemini-4-hydrogen',
@@ -254,7 +254,13 @@ function computeAutoPrice(extracted, customerId = null) {
     const isCard = /namecard|danh thiếp|card visit/.test(ref);
     const rawPaper = (extracted.paper_code || '').toUpperCase();
     const isDecal = rawPaper.includes('DECAL') || /decal|sticker|tem nhãn/.test(ref);
-    const paper = isDecal ? 'DECAL' : (rawPaper || (isCard ? 'C300' : 'C150'));
+    let decalCode = 'DECAL_GIAY';
+    if (/nhựa\s*trong|decal\s*trong/.test(ref) || rawPaper.includes('TRONG')) decalCode = 'DECAL_TRONG';
+    else if (/nhựa|sữa|chống\s*nước/.test(ref) || rawPaper.includes('NHUA') || rawPaper.includes('SUA')) decalCode = 'DECAL_SUA';
+    else if (/xi\s*bạc|xi\s*vàng/.test(ref) || rawPaper.includes('XI')) decalCode = 'DECAL_XIBAC';
+    else if (/7\s*màu|hologram/.test(ref) || rawPaper.includes('7MAU')) decalCode = 'DECAL_7MAU';
+    else if (/decal\s*vỡ|tem\s*vỡ|bảo\s*hành/.test(ref) || rawPaper.includes('VO')) decalCode = 'DECAL_VO';
+    const paper = isDecal ? decalCode : (rawPaper || (isCard ? 'C300' : 'C150'));
     const lamination = (extracted.lamination && extracted.lamination !== 'NONE')
       ? extracted.lamination
       : (/cán mờ|cán màng mờ/.test(ref) ? 'MATTE_2S' : (/cán bóng|cán màng bóng/.test(ref) ? 'GLOSS_2S' : 'NONE'));
@@ -281,45 +287,26 @@ function computeAutoPrice(extracted, customerId = null) {
       unit
     };
 
-    let calc = null;
+    let group = baseGroup;
+    let finalUnit = unit;
     if (baseGroup === 'LARGE_FORMAT' || (w > 0 && h > 0 && (Math.min(w, h) > 325 || Math.max(w, h) > 430))) {
-      calc = calculatePrice(db, { ...common, group: 'LARGE_FORMAT', unit: extracted.unit || 'tấm' });
+      group = 'LARGE_FORMAT';
+      finalUnit = extracted.unit || 'tấm';
     } else if (baseGroup === 'DOCUMENT_SPIRAL') {
-      calc = calculatePrice(db, { ...common, group: 'DOCUMENT_SPIRAL', unit: 'cuốn' });
-    } else if (isDecal || isRush) {
-      // Decal hoặc Lấy gấp -> In Nhanh KTS
-      calc = calculatePrice(db, {
-        ...common,
-        group: 'DIGITAL',
-        pcsPerUnit: (isCard && /hộp/i.test(unit)) ? 100 : 1
-      });
+      group = 'DOCUMENT_SPIRAL';
+      finalUnit = 'cuốn';
     } else {
-      // Giao tiêu chuẩn: tính song song In Nhanh KTS và In Offset (kể cả bảng giá In Thành Danh + mức lời từng hạng mục)
-      // Phương án nào giá tốt hơn thì tự động lấy y hệt /portal và ERP Tính Giá!
-      let calcDig = null;
-      try {
-        calcDig = calculatePrice(db, {
-          ...common,
-          group: 'DIGITAL',
-          pcsPerUnit: (isCard && /hộp/i.test(unit)) ? 100 : 1
-        });
-      } catch (e) { /* ignore */ }
-
-      let calcOff = null;
-      try {
-        const offMatch = detectOffsetTableProduct(extracted, w, h, paper);
-        const offInput = offMatch
-          ? { ...common, group: 'OFFSET', offsetProduct: offMatch.offsetProduct, offsetVariant: offMatch.offsetVariant, unit: offMatch.unit }
-          : { ...common, group: 'OFFSET', colorsFront: 4, colorsBack: extracted.sides === 1 ? 0 : 4 };
-        calcOff = calculatePrice(db, offInput);
-      } catch (e) { /* ignore */ }
-
-      if (calcOff && (!calcDig || Number(calcOff.suggestedSellingPrice) <= Number(calcDig.suggestedSellingPrice))) {
-        calc = calcOff;
-      } else {
-        calc = calcDig || calcOff;
-      }
+      group = 'DIGITAL';
     }
+
+    const calc = calculateOptimalPrice(db, {
+      ...common,
+      group,
+      unit: finalUnit,
+      specs: extracted.specs || '',
+      is_rush: isRush,
+      pcsPerUnit: (isCard && /hộp/i.test(unit)) ? 100 : 1
+    });
 
     const totalSelling = Math.round(Number(calc?.suggestedSellingPrice || 0));
     if (calc && totalSelling > 0) {

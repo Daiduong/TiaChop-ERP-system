@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const router = express.Router();
 const { db } = require('./db');
-const { calculatePrice } = require('./pricing');
+const { calculateOptimalPrice } = require('./pricing');
 const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
 const { analyzePrintFileBuffer, buildVietQrInfo, suggestSuppliersForItem, getAutopilotSettings } = require('./autopilot');
 const gdrive = require('./gdrive');
@@ -309,70 +309,7 @@ function resolvePortalPrice(rawInput, customer) {
     customer_id: customer?.id || null,
     price_list_id: customer?.price_list_id || null
   };
-  const baseGroup = input.group || 'DIGITAL';
-  const isRush = !!input.is_rush;
-  const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
-
-  // In Quảng Cáo, Tài liệu đóng lò xo, Decal, hoặc Lấy gấp → tính trực tiếp
-  if (baseGroup === 'LARGE_FORMAT' || baseGroup === 'DOCUMENT_SPIRAL' || isDecal) {
-    return calculatePrice(db, input);
-  }
-  if (isRush) {
-    return calculatePrice(db, { ...input, group: 'DIGITAL', offsetProduct: null, offsetVariant: null });
-  }
-
-  // Giao tiêu chuẩn (in chậm): so sánh In Nhanh KTS với In Offset (kể cả nấc số lượng cao hơn của Offset)
-  // Phương án nào giá bán thấp hơn thì tự động chọn phương án đó cho khách!
-  let calcDigital = null;
-  try {
-    calcDigital = calculatePrice(db, {
-      ...input,
-      group: 'DIGITAL',
-      offsetProduct: null,
-      offsetVariant: null
-    });
-  } catch (e) { /* kích thước có thể vượt khổ KTS */ }
-
-  let calcOffset = null;
-  try {
-    const card = input.portal_card || '';
-    let offsetInput;
-    if (input.offsetProduct) {
-      offsetInput = { ...input, group: 'OFFSET' };
-    } else if (card === 'namecard') {
-      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
-    } else if (card === 'flyer_a5') {
-      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A5', offsetVariant: mapOffsetPaperVariant(input.paper), unit: 'tờ' };
-    } else if (card === 'flyer_a4') {
-      offsetInput = { ...input, group: 'OFFSET', offsetProduct: 'FLYER_A4', offsetVariant: mapOffsetPaperVariant(input.paper), unit: 'tờ' };
-    } else {
-      const sides = Number(input.printSides) === 1 ? 1 : 2;
-      offsetInput = {
-        ...input,
-        group: 'OFFSET',
-        offsetProduct: null,
-        colorsFront: 4,
-        colorsBack: sides === 2 ? 4 : 0
-      };
-    }
-    calcOffset = calculatePrice(db, offsetInput);
-  } catch (e) { /* kích thước có thể vượt khổ Offset */ }
-
-  if (!calcDigital && !calcOffset) {
-    return calculatePrice(db, input);
-  }
-  if (!calcOffset) return calcDigital;
-  if (!calcDigital) return calcOffset;
-
-  if (Number(calcOffset.suggestedSellingPrice) <= Number(calcDigital.suggestedSellingPrice)) {
-    const billed = Number(calcOffset.billedQty) || Number(calcOffset.quantity);
-    const reqQty = Number(calcOffset.quantity) || 1;
-    if (billed > reqQty) {
-      calcOffset.price_optimization_note = `Tối ưu theo nấc Offset ${billed.toLocaleString('vi-VN')} ${calcOffset.baseUnit} (rẻ hơn In Nhanh)`;
-    }
-    return calcOffset;
-  }
-  return calcDigital;
+  return calculateOptimalPrice(db, input);
 }
 
 router.post('/quote', (req, res) => {

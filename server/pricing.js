@@ -404,8 +404,8 @@ function calcOffsetTable(input, P) {
 
   return {
     lines,
-    // Bảng giá mua trọn gói NCC không cộng trùng 10% chi phí phân bổ xưởng
-    finalizeArgs: { minOrder: 0, overheadPercent: 0 },
+    finalizeArgs: { minOrder: 0 },
+    offsetMode: 'table',
     layout: null,
     metrics: [
       ['Sản phẩm', tbl.label],
@@ -413,7 +413,7 @@ function calcOffsetTable(input, P) {
       ['Số lượng', `${qty.toLocaleString('vi-VN')} ${tbl.unit}`],
       ...(lamLabel ? [['Cán màng', lamLabel]] : []),
       ['Giá gốc NCC', `${fmt(cost)} (${fmt(cost / qty)}/${tbl.unit})`],
-      ['Cách tính', `Bảng giá In Thành Danh — ${note} (không cộng trùng Overhead)`]
+      ['Cách tính', `Bảng giá In Thành Danh — ${note}`]
     ],
     impositionNote: `Giá theo bảng In Thành Danh: ${tbl.label}, ${variantLabel}${lamLabel ? `, ${lamLabel}` : ''}.`,
     specs: `Offset, ${tbl.label}, ${variantLabel}${lamLabel ? `, ${lamLabel}` : ''}`,
@@ -502,6 +502,7 @@ function finalize({ lines, quantity, overheadPercent, marginPercent, minOrder = 
   return {
     directCost: round(directCost),
     overheadCost,
+    appliedOverheadPct: Math.round(overheadRate * 10000) / 100,
     totalCost: round(totalCost),
     unitCost: round(totalCost / quantity),
     suggestedSellingPrice,
@@ -538,9 +539,17 @@ function calcDigital(input, P) {
   const tierIdx = digitalTierIndex(impressions);
   const tierLabel = DIG_TIER_LABELS[tierIdx];
 
-  const paperCode = input.paper || 'C150';
-  const decalKey = paperCode === 'DECAL' ? 'DECAL_GIAY'
-    : (DECAL_TABLES[paperCode] ? paperCode : (paperCode.includes('DECAL') ? 'DECAL_GIAY' : null));
+  const paperCode = String(input.paper || 'C150').toUpperCase();
+  const resolveDecalKey = (code) => {
+    if (DECAL_TABLES[code]) return code;
+    if (!code.includes('DECAL')) return null;
+    if (code.includes('NHUA') || code.includes('SUA') || code.includes('TRONG')) return 'DECAL_NHUA';
+    if (code.includes('7MAU') || code.includes('HOLO')) return 'DECAL_7MAU';
+    if (code.includes('XI') || code.includes('BAC') || code.includes('VANG')) return 'DECAL_XIBAC';
+    if (code.includes('VO') || code.includes('BAO_HANH')) return 'DECAL_VO';
+    return 'DECAL_GIAY';
+  };
+  const decalKey = resolveDecalKey(paperCode);
   const isDecal = !!decalKey;
   const lam = input.lamination || 'NONE';
   const hasLam = lam !== 'NONE';
@@ -706,6 +715,7 @@ function calcOffset(input, P) {
   return {
     lines,
     finalizeArgs: { minOrder: P('OFF_MIN_ORDER', 1000000) },
+    offsetMode: 'formula',
     layout,
     metrics: [
       ['Kích thước thành phẩm', `${w} × ${h} mm`],
@@ -825,8 +835,7 @@ function calcLargeFormat(input, P) {
   };
   return {
     lines,
-    // Bảng giá mua trọn gói xưởng quảng cáo không cộng trùng 10% Overhead
-    finalizeArgs: { minOrder: P('LF_MIN_ORDER', 100000), overheadPercent: 0, volumeDiscountPct: 0 },
+    finalizeArgs: { minOrder: P('LF_MIN_ORDER', 100000), volumeDiscountPct: 0 },
     layout,
     metrics: [
       ['Kích thước thành phẩm', `${w} × ${h} mm (${itemM2.toFixed(3)} m²/tấm)`],
@@ -1082,10 +1091,14 @@ function calculatePrice(db, input) {
   const hasExplicitMargin = input.marginPercent !== undefined && input.marginPercent !== null && input.marginPercent !== '';
   const appliedMarginPct = hasExplicitMargin ? Number(input.marginPercent) : itemMargin;
 
+  const hasExplicitOverhead = input.overheadPercent !== undefined && input.overheadPercent !== null && input.overheadPercent !== '';
+  const defaultOverheadPct = P('OVERHEAD_PCT', 0);
+  const appliedOverheadInput = hasExplicitOverhead ? Number(input.overheadPercent) : defaultOverheadPct;
+
   const fin = finalize({
     lines: r.lines,
     quantity: qty,
-    overheadPercent: input.overheadPercent ?? (group === 'DOCUMENT_SPIRAL' ? 0 : P('OVERHEAD_PCT', 10)),
+    overheadPercent: appliedOverheadInput,
     marginPercent: appliedMarginPct,
     ...r.finalizeArgs
   });
@@ -1099,6 +1112,7 @@ function calculatePrice(db, input) {
     priceList: resolvedPL ? { id: resolvedPL.id, code: resolvedPL.code, name: resolvedPL.name } : { id: 'DEFAULT', code: 'DEFAULT', name: 'Bảng giá mặc định' },
     marginItemKey,
     appliedMarginPct,
+    offsetMode: r.offsetMode || null,
     lines: r.lines,
     metrics: r.metrics.map(([label, value]) => ({ label, value })),
     layout: r.layout,
@@ -1109,8 +1123,148 @@ function calculatePrice(db, input) {
   };
 }
 
+// ==========================================================
+// NGUỒN CHÂN LÝ DUY NHẤT: TỰ ĐỘNG NHẬN DIỆN BẢNG GIÁ OFFSET & SO SÁNH KTS vs OFFSET
+// Dùng chung cho: Tab Tính Giá ERP, Bảng 3 mốc SL, Cổng Portal, và AI CSKH
+// ==========================================================
+function mapOffsetCoucheVariant(paper) {
+  const u = String(paper || 'C150').toUpperCase();
+  if (u === 'C100' || u === 'C115') return 'C100';
+  if (u === 'C200' || u === 'C250') return 'C200';
+  if (u === 'C300') return 'C300';
+  return 'C150';
+}
+
+function detectOffsetTableMatch(input = {}) {
+  // 1. Nếu người gọi đã chỉ định rõ bảng Offset
+  if (input.offsetProduct && OFFSET_PRICE_TABLES[input.offsetProduct]) {
+    return {
+      offsetProduct: input.offsetProduct,
+      offsetVariant: input.offsetVariant || undefined,
+      unit: input.unit || OFFSET_PRICE_TABLES[input.offsetProduct].unit
+    };
+  }
+
+  const w = parseFloat(input.width) || 0;
+  const h = parseFloat(input.height) || 0;
+  const hasDims = w > 0 && h > 0;
+  const minD = Math.min(w, h);
+  const maxD = Math.max(w, h);
+  const card = String(input.card || input.portal_card || '').toLowerCase();
+  const ref = `${input.productName || ''} ${input.ten_san_pham || ''} ${input.specs || ''}`.toLowerCase();
+  const paper = input.paper || 'C150';
+
+  const isNamecardDims = hasDims && minD >= 50 && minD <= 58 && maxD >= 85 && maxD <= 95;
+  const isA5Dims = hasDims && minD >= 140 && minD <= 155 && maxD >= 200 && maxD <= 215;
+  const isA4Dims = hasDims && minD >= 200 && minD <= 215 && maxD >= 290 && maxD <= 305;
+
+  // 2. Các sản phẩm Offset ghép bài theo tên/loại đặc thù
+  if (card === 'folder' || /folder|bìa hồ sơ|bìa kẹp/.test(ref)) {
+    return { offsetProduct: 'FOLDER', offsetVariant: Number(input.printSides) === 1 ? '1S_1P' : '2S_1P', unit: 'cái' };
+  }
+  if (card === 'catalogue' || /catalogue|catalog|profile/.test(ref)) {
+    const pm = ref.match(/(\d{1,2})\s*trang/);
+    const pages = pm ? parseInt(pm[1], 10) : 16;
+    const allowed = [8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52];
+    const nearest = allowed.find(p => p >= pages) || 16;
+    return { offsetProduct: 'CATALOGUE', offsetVariant: `P${nearest}`, unit: 'cuốn' };
+  }
+  if (card === 'voucher' || /voucher|phiếu quà tặng|phiếu giảm giá/.test(ref)) {
+    return { offsetProduct: 'VOUCHER', offsetVariant: '5.4x18.2cm', unit: 'cái' };
+  }
+  if (card === 'tag' || /tag treo|thẻ bài|nhãn treo/.test(ref)) {
+    return { offsetProduct: 'TAG', offsetVariant: '45x45mm', unit: 'cái' };
+  }
+  if (card === 'red_envelope' || /lì xì|li xi/.test(ref)) {
+    const hasLam = input.lamination && input.lamination !== 'NONE';
+    return { offsetProduct: 'RED_ENVELOPE', offsetVariant: hasLam ? 'LAM' : 'NO_LAM', unit: 'cái' };
+  }
+
+  // 3. Namecard / Tờ rơi A5 / Tờ rơi A4:
+  //    Chỉ ăn bảng giá ghép bài khi kích thước khớp chuẩn (hoặc chưa nhập kích thước).
+  //    Nếu khách đã tự sửa kích thước lệch chuẩn (VD 100x200mm) -> KHÔNG áp nhầm bảng A5!
+  if (isNamecardDims || (!hasDims && (card === 'namecard' || /namecard|danh thiếp|card visit/.test(ref)))) {
+    return { offsetProduct: 'NAMECARD', offsetVariant: 'C300', unit: 'hộp' };
+  }
+  if (isA5Dims || (!hasDims && (card === 'flyer_a5' || /\ba5\b/.test(ref)))) {
+    return { offsetProduct: 'FLYER_A5', offsetVariant: mapOffsetCoucheVariant(paper), unit: 'tờ' };
+  }
+  if (isA4Dims || (!hasDims && (card === 'flyer_a4' || /\ba4\b/.test(ref)))) {
+    return { offsetProduct: 'FLYER_A4', offsetVariant: mapOffsetCoucheVariant(paper), unit: 'tờ' };
+  }
+
+  return null;
+}
+
+function calculateOptimalPrice(db, input = {}) {
+  const baseGroup = input.group || 'DIGITAL';
+  const isRush = !!(input.is_rush || input.isRush);
+  const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
+
+  // Quảng cáo, Tài liệu đóng lò xo, Decal -> tính trực tiếp
+  if (baseGroup === 'LARGE_FORMAT' || baseGroup === 'DOCUMENT_SPIRAL' || isDecal) {
+    return calculatePrice(db, input);
+  }
+  // Lấy gấp -> chỉ dùng In Nhanh KTS
+  if (isRush) {
+    return calculatePrice(db, { ...input, group: 'DIGITAL', offsetProduct: null, offsetVariant: null });
+  }
+  // Nếu chủ động tắt autoCompare (VD đang ở chế độ chuyên sâu chọn đích danh Offset/KTS)
+  if (input.autoCompare === false) {
+    return calculatePrice(db, input);
+  }
+
+  // Giao tiêu chuẩn: tính song song In Nhanh KTS và In Offset (tự bắt bảng ghép bài nếu khớp) -> chọn phương án rẻ hơn
+  let calcDigital = null;
+  try {
+    calcDigital = calculatePrice(db, {
+      ...input,
+      group: 'DIGITAL',
+      offsetProduct: null,
+      offsetVariant: null
+    });
+  } catch (_) { /* kích thước có thể vượt khổ KTS */ }
+
+  let calcOffset = null;
+  try {
+    const match = detectOffsetTableMatch(input);
+    const sides = Number(input.printSides) === 1 ? 1 : 2;
+    const offsetInput = match
+      ? {
+          ...input,
+          group: 'OFFSET',
+          offsetProduct: match.offsetProduct,
+          offsetVariant: match.offsetVariant || input.offsetVariant,
+          unit: input.unit || match.unit
+        }
+      : {
+          ...input,
+          group: 'OFFSET',
+          offsetProduct: null,
+          colorsFront: 4,
+          colorsBack: sides === 2 ? 4 : 0
+        };
+    calcOffset = calculatePrice(db, offsetInput);
+  } catch (_) { /* kích thước có thể vượt khổ Offset */ }
+
+  if (!calcDigital && !calcOffset) return calculatePrice(db, input);
+  if (!calcOffset) return calcDigital;
+  if (!calcDigital) return calcOffset;
+
+  if (Number(calcOffset.suggestedSellingPrice) <= Number(calcDigital.suggestedSellingPrice)) {
+    const billed = Number(calcOffset.billedQty) || Number(calcOffset.quantity);
+    const reqQty = Number(calcOffset.quantity) || 1;
+    if (billed > reqQty) {
+      calcOffset.price_optimization_note = `Tối ưu theo nấc Offset ${billed.toLocaleString('vi-VN')} ${calcOffset.baseUnit} (rẻ hơn In Nhanh)`;
+    }
+    return calcOffset;
+  }
+  return calcDigital;
+}
+
 module.exports = {
-  calculatePrice, fitOnSheet, sheetsNeeded, areaM2, inchToMm,
+  calculatePrice, calculateOptimalPrice, detectOffsetTableMatch, mapOffsetCoucheVariant,
+  fitOnSheet, sheetsNeeded, areaM2, inchToMm,
   DIG_TIER_LABELS, DIGITAL_SHEETS, DECAL_TIER_LABELS, DECAL_DEMI_BY_TIER, DECAL_TABLES,
   BOOK_PRINT_RATES, AVITECH_TABLES, DEMI_TIERS, GLUE_A4, GLUE_A5,
   OFFSET_SHEETS, OFFSET_PRICE_TABLES, LF_WORKSHOP_TABLE, LF_MATERIALS, calcDocumentSpiral

@@ -425,6 +425,14 @@ db.exec(`
   );
 `);
 
+// Đảm bảo bảng price_checks cũ có đầy đủ cột expected_cost
+try {
+  const pcCols = db.prepare('PRAGMA table_info(price_checks)').all().map(c => c.name);
+  if (!pcCols.includes('expected_cost')) {
+    db.exec('ALTER TABLE price_checks ADD COLUMN expected_cost REAL');
+  }
+} catch (_) {}
+
 router.get('/price-history', (req, res) => {
   const limit = Math.min(500, parseInt(req.query.limit) || 100);
   res.json(db.prepare('SELECT * FROM price_history ORDER BY changed_at DESC, rowid DESC LIMIT ?').all(limit));

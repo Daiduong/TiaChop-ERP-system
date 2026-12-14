@@ -223,7 +223,7 @@ function ensurePricingMatrixConfigs() {
   const ins = db.prepare(`INSERT OR IGNORE INTO print_configs (id, category, name, code, base_cost, unit, metadata) VALUES (?, ?, ?, ?, ?, ?, '{}')`);
   const rows = [
     // Chung
-    ['GENERAL', 'Chi phí phân bổ (% trên chi phí trực tiếp)', 'OVERHEAD_PCT', 10, '%'],
+    ['GENERAL', 'Chi phí phân bổ (% trên chi phí trực tiếp)', 'OVERHEAD_PCT', 0, '%'],
     // Nhóm 1 - In nhanh KTS
     ['DIGITAL', 'KTS - Lề không in được', 'DIG_MARGIN_MM', 3, 'mm'],
     ['DIGITAL', 'KTS - Khoảng cách + tràn lề giữa các con', 'DIG_GAP_MM', 0, 'mm'],
@@ -316,6 +316,18 @@ function ensurePricingMatrixConfigs() {
   rows.forEach(([cat, name, code, cost, unit]) => {
     if (!exists.get(code)) ins.run(`cfg_${code.toLowerCase()}`, cat, name, code, cost, unit);
   });
+
+  // Đồng bộ 1 lần duy nhất: mặc định Chi phí phân bổ = 0% cho tất cả các nhóm & sửa Bao lì xì 0% -> 40%
+  try {
+    const synced = db.prepare("SELECT value FROM settings WHERE key = 'pricing_overhead_sync_v1'").get();
+    if (!synced) {
+      db.prepare("UPDATE print_configs SET base_cost = 0 WHERE code = 'OVERHEAD_PCT' AND base_cost = 10").run();
+      try {
+        db.prepare("UPDATE price_list_margins SET margin_pct = 40 WHERE price_list_id = 'DEFAULT' AND item_key = 'OFFSET_RED_ENVELOPE' AND margin_pct = 0").run();
+      } catch (_) {}
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('pricing_overhead_sync_v1', '1')").run();
+    }
+  } catch (_) {}
 }
 
 function seedInitialData() {

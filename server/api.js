@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
-const { calculatePrice } = require('./pricing');
+const { calculatePrice, calculateOptimalPrice } = require('./pricing');
 
 // Helper sinh ID ngẫu nhiên và mã chứng từ
 function generateId(prefix = 'id') {
@@ -83,9 +83,27 @@ router.get('/stats', (req, res) => {
         COALESCE(SUM(CASE WHEN type = 'ORDER' THEN total_selling ELSE 0 END), 0) as total_revenue,
         COALESCE(SUM(CASE WHEN type = 'ORDER' THEN total_cost ELSE 0 END), 0) as total_cost,
         COALESCE(SUM(CASE WHEN type = 'ORDER' THEN gross_profit ELSE 0 END), 0) as total_profit,
-        COALESCE(SUM(CASE WHEN type = 'ORDER' AND payment_status != 'PAID' THEN remaining_amount ELSE 0 END), 0) as total_receivable_debt
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND payment_status != 'PAID' THEN remaining_amount ELSE 0 END), 0) as total_receivable_debt,
+        -- Doanh thu & số đơn theo Ngày / Tháng / Năm (giờ Việt Nam UTC+7, loại đơn hủy)
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND date(datetime(created_at, '+7 hours')) = date('now', '+7 hours') THEN total_selling ELSE 0 END), 0) as revenue_today,
+        COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND date(datetime(created_at, '+7 hours')) = date('now', '+7 hours') THEN 1 END) as orders_today,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND date(datetime(created_at, '+7 hours')) = date('now', '+7 hours') THEN gross_profit ELSE 0 END), 0) as profit_today,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y-%m', datetime(created_at, '+7 hours')) = strftime('%Y-%m', 'now', '+7 hours') THEN total_selling ELSE 0 END), 0) as revenue_month,
+        COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y-%m', datetime(created_at, '+7 hours')) = strftime('%Y-%m', 'now', '+7 hours') THEN 1 END) as orders_month,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y-%m', datetime(created_at, '+7 hours')) = strftime('%Y-%m', 'now', '+7 hours') THEN gross_profit ELSE 0 END), 0) as profit_month,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y', datetime(created_at, '+7 hours')) = strftime('%Y', 'now', '+7 hours') THEN total_selling ELSE 0 END), 0) as revenue_year,
+        COUNT(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y', datetime(created_at, '+7 hours')) = strftime('%Y', 'now', '+7 hours') THEN 1 END) as orders_year,
+        COALESCE(SUM(CASE WHEN type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND strftime('%Y', datetime(created_at, '+7 hours')) = strftime('%Y', 'now', '+7 hours') THEN gross_profit ELSE 0 END), 0) as profit_year
       FROM orders${salesOnly ? ' WHERE created_by_user_id = ?' : ''}
     `).get(...ownParams);
+
+    const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+    const pad2 = n => String(n).padStart(2, '0');
+    const periodLabels = {
+      today: `${pad2(vnNow.getUTCDate())}/${pad2(vnNow.getUTCMonth() + 1)}/${vnNow.getUTCFullYear()}`,
+      month: `${pad2(vnNow.getUTCMonth() + 1)}/${vnNow.getUTCFullYear()}`,
+      year: `${vnNow.getUTCFullYear()}`
+    };
 
     // Thu chi tháng này
     const cashflow = db.prepare(`
@@ -116,6 +134,7 @@ router.get('/stats', (req, res) => {
 
     res.json({
       summary: ordersSummary,
+      periodLabels,
       cashflow,
       recentOrders,
       suppliersLoad
@@ -1447,7 +1466,9 @@ router.delete('/presets/:id', (req, res) => {
 
 router.post('/pricing/calculate', (req, res) => {
   try {
-    res.json(calculatePrice(db, req.body || {}));
+    const body = req.body || {};
+    const result = body.autoCompare ? calculateOptimalPrice(db, body) : calculatePrice(db, body);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

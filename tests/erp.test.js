@@ -633,3 +633,35 @@ test('WordPress SEO Formatter: sinh slug tiếng Việt sạch, cấu trúc HTML
   assert.ok(cols.includes('wp_post_id'));
   assert.ok(cols.includes('wp_post_url'));
 });
+
+// ==========================================
+// 15. KIỂM THỬ ĐỒNG BỘ 1 NGUỒN CHÂN LÝ TÍNH GIÁ (OVERHEAD 0% + OPTIMAL KTS/OFFSET)
+// ==========================================
+test('Pricing Unified Engine: mặc định Overhead 0% cho tất cả nhóm, 3 mốc SL không ngược giá & nhận diện kích thước chuẩn', () => {
+  const dig = pricing.calculatePrice(db, { group: 'DIGITAL', width: 148, height: 210, quantity: 100, paper: 'C150', printSides: 2 });
+  const off = pricing.calculatePrice(db, { group: 'OFFSET', offsetProduct: 'FLYER_A5', offsetVariant: 'C150', quantity: 1000 });
+  const lf = pricing.calculatePrice(db, { group: 'LARGE_FORMAT', material: 'PP_INDOOR', width: 1000, height: 2000, quantity: 2 });
+  const doc = pricing.calculatePrice(db, { group: 'DOCUMENT_SPIRAL', size: 'A5', quantity: 20, ruot: { pages: 80, printMode: 'BW_2S' } });
+  assert.equal(dig.appliedOverheadPct, 0);
+  assert.equal(off.appliedOverheadPct, 0);
+  assert.equal(lf.appliedOverheadPct, 0);
+  assert.equal(doc.appliedOverheadPct, 0);
+
+  // So sánh 3 mốc SL Tờ rơi A5: 500 -> 1000 -> 2000 đơn giá phải giảm dần, 1000 không bao giờ đắt hơn 500
+  const q500 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a5', width: 148, height: 210, quantity: 500, paper: 'C150', printSides: 2 });
+  const q1000 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a5', width: 148, height: 210, quantity: 1000, paper: 'C150', printSides: 2 });
+  const q2000 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a5', width: 148, height: 210, quantity: 2000, paper: 'C150', printSides: 2 });
+  assert.equal(q500.group, 'OFFSET');
+  assert.equal(q1000.group, 'OFFSET');
+  assert.equal(q2000.group, 'OFFSET');
+  assert.ok(q1000.suggestedSellingPrice <= q500.suggestedSellingPrice);
+  assert.ok(q2000.unitPrice < q1000.unitPrice);
+
+  // Tự gõ 148x210 dưới chế độ custom vẫn bắt được bảng giá Offset A5; đổi sang 100x200 không bị áp nhầm bảng A5
+  const customA5 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'custom', width: 148, height: 210, quantity: 1000, paper: 'C150', printSides: 2 });
+  assert.equal(customA5.group, 'OFFSET');
+  assert.equal(customA5.offsetMode, 'table');
+
+  const nonA5 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a5', width: 100, height: 200, quantity: 100, paper: 'C150', printSides: 2 });
+  assert.equal(nonA5.group, 'DIGITAL');
+});

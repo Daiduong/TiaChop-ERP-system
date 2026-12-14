@@ -195,6 +195,36 @@
             </div>
           </div>
 
+          <!-- Doanh Thu Theo Kỳ: Ngày / Tháng / Năm -->
+          <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 14px; margin-bottom: 18px;">
+            <div class="stat-card" style="border-left: 3px solid #38bdf8;">
+              <div class="stat-header">
+                <span class="stat-title">Doanh Thu Hôm Nay <small id="stat-rev-today-label" style="color:var(--text-muted); font-weight:500;"></small></span>
+                <span class="stat-icon icon-blue">☀️</span>
+              </div>
+              <div class="stat-value" id="stat-rev-today" style="color:#38bdf8;">0 đ</div>
+              <div class="stat-sub" id="stat-rev-today-sub">0 đơn hôm nay</div>
+            </div>
+
+            <div class="stat-card" style="border-left: 3px solid #4ade80;">
+              <div class="stat-header">
+                <span class="stat-title">Doanh Thu Tháng Này <small id="stat-rev-month-label" style="color:var(--text-muted); font-weight:500;"></small></span>
+                <span class="stat-icon icon-green">🗓️</span>
+              </div>
+              <div class="stat-value" id="stat-rev-month" style="color:#4ade80;">0 đ</div>
+              <div class="stat-sub" id="stat-rev-month-sub">0 đơn trong tháng</div>
+            </div>
+
+            <div class="stat-card" style="border-left: 3px solid #a78bfa;">
+              <div class="stat-header">
+                <span class="stat-title">Doanh Thu Năm Nay <small id="stat-rev-year-label" style="color:var(--text-muted); font-weight:500;"></small></span>
+                <span class="stat-icon" style="background:rgba(167,139,250,0.16); color:#a78bfa;">🏆</span>
+              </div>
+              <div class="stat-value" id="stat-rev-year" style="color:#c4b5fd;">0 đ</div>
+              <div class="stat-sub" id="stat-rev-year-sub">0 đơn trong năm</div>
+            </div>
+          </div>
+
           <!-- ==================== THANH CẢNH BÁO ĐIỀU HÀNH & THEO DÕI ĐƠN HÀNG ==================== -->
           <div class="alert-dashboard-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 24px;">
             <!-- Cảnh báo 1: Đơn chưa hoàn tất -->
@@ -348,11 +378,20 @@
               </div>
 
               <!-- Chọn Khách Hàng / Bảng Giá -->
-              <div class="form-group" style="margin-bottom:12px;">
+              <div class="form-group" style="margin-bottom:10px;">
                 <select id="calc-customer-select" class="form-control form-control-sm" onchange="App.onCalcCustomerChange()">
                   <option value="">👤 Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>
                 </select>
               </div>
+
+              <!-- ⚡ THANH NHẬP NHANH BẰNG CÂU KHÁCH NHẮN (10 GIÂY RA GIÁ) -->
+              <div style="display:flex; gap:6px; align-items:center; margin-bottom:12px; padding:8px 10px; background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.35); border-radius:10px;">
+                <input type="text" id="erp-quick-parse-input" class="form-control form-control-sm" style="flex:1; font-size:12.5px;"
+                  placeholder="⚡ Dán câu khách nhắn: VD '500 menu 8.5x12cm C300 2 mặt cán mờ' hoặc '2000 tem 5x5cm decal bế demi'..."
+                  onkeydown="if(event.key==='Enter'){ event.preventDefault(); App.parseQuickQuoteText(); }">
+                <button type="button" class="btn btn-primary btn-sm" style="white-space:nowrap; font-size:12px;" onclick="App.parseQuickQuoteText()">⚡ Tự Điền</button>
+              </div>
+              <div id="erp-quick-parse-note" style="display:none; font-size:11.5px; color:#4ade80; margin:-6px 0 10px 2px;"></div>
 
               <!-- BƯỚC 1: CHỌN ẤN PHẨM NHANH (GIỐNG PORTAL) -->
               <div class="erp-step-header">
@@ -421,13 +460,93 @@
                 </button>
               </div>
 
-              <!-- Thanh tóm tắt quy cách + nút mở tùy chỉnh kỹ thuật -->
+              <!-- BƯỚC 3: QUY CÁCH CHÍNH NGAY MẶT TRƯỚC (KÍCH THƯỚC cm/mm, GIẤY, SỐ MẶT, CÁN MÀNG, GIA CÔNG 1-CLICK) -->
+              <div id="erp-quick-specs-box" style="margin-top:10px; padding:11px 12px; background:rgba(15,23,42,0.35); border:1px solid var(--border-subtle); border-radius:10px;">
+                <div class="erp-step-header" style="margin-top:0; margin-bottom:8px;">
+                  <div class="erp-step-title"><span class="erp-step-num">3</span> Quy cách chính</div>
+                  <div style="display:flex; gap:4px; align-items:center;">
+                    <span style="font-size:11px; color:var(--text-muted);">Đơn vị KT:</span>
+                    <button type="button" id="btn-unit-cm" class="btn btn-primary btn-sm" style="padding:1px 7px; font-size:11px;" onclick="App.setErpDimUnit('cm')">cm</button>
+                    <button type="button" id="btn-unit-mm" class="btn btn-secondary btn-sm" style="padding:1px 7px; font-size:11px;" onclick="App.setErpDimUnit('mm')">mm</button>
+                  </div>
+                </div>
+
+                <!-- Hàng 1: Kích thước + khổ chuẩn nhanh -->
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:9px;">
+                  <div style="display:flex; align-items:center; gap:5px;">
+                    <input type="number" id="erp-dim-w" class="form-control form-control-sm" style="width:76px; font-weight:700; text-align:center;" step="0.1" min="0.5" value="14.8" oninput="App.onErpQuickDimInput()">
+                    <span style="color:var(--text-muted); font-weight:700;">×</span>
+                    <input type="number" id="erp-dim-h" class="form-control form-control-sm" style="width:76px; font-weight:700; text-align:center;" step="0.1" min="0.5" value="21" oninput="App.onErpQuickDimInput()">
+                    <span id="erp-dim-unit-lbl" style="font-size:11.5px; color:var(--primary-light); font-weight:700;">cm</span>
+                  </div>
+                  <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="App.setErpQuickSizeMm(210, 297)">A4</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="App.setErpQuickSizeMm(148, 210)">A5</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="App.setErpQuickSizeMm(105, 148)">A6</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="App.setErpQuickSizeMm(90, 54)">9×5.4</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 7px; font-size:11px;" onclick="App.setErpQuickSizeMm(50, 50)">5×5</button>
+                  </div>
+                </div>
+
+                <!-- Hàng 2: Giấy + Số mặt (ẩn tự động khi là Khổ lớn / Lò xo) -->
+                <div id="erp-quick-paper-row" style="display:grid; grid-template-columns:1.3fr 1fr; gap:8px; margin-bottom:9px;">
+                  <div>
+                    <label class="form-label" style="font-size:11px; margin-bottom:3px;">Chất liệu giấy</label>
+                    <select id="erp-quick-paper" class="form-control form-control-sm" onchange="App.onErpQuickPaperChange(this.value)">
+                      <option value="C115">Couche 115 gsm (mỏng)</option>
+                      <option value="C150" selected>Couche 150 gsm (tờ rơi)</option>
+                      <option value="C200">Couche 200 gsm (vừa)</option>
+                      <option value="C250">Couche 250 gsm (dày)</option>
+                      <option value="C300">Couche 300 gsm (cứng / card)</option>
+                      <option value="F80">Fort 80 gsm (giấy văn phòng)</option>
+                      <option value="DECAL_GIAY">Decal Giấy Đế Trắng/Vàng</option>
+                      <option value="DECAL_SUA">Decal Nhựa Sữa (Chống nước)</option>
+                      <option value="DECAL_TRONG">Decal Nhựa Trong Suốt</option>
+                      <option value="DECAL_XIBAC">Decal Xi Bạc / Xi Vàng</option>
+                      <option value="DECAL_7MAU">Decal 7 Màu (Hologram)</option>
+                      <option value="DECAL_VO">Decal Vỡ (Tem bảo hành)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="form-label" style="font-size:11px; margin-bottom:3px;">Số mặt in</label>
+                    <div style="display:flex; gap:5px;">
+                      <button type="button" class="btn btn-secondary btn-sm erp-qside-btn" data-qside="1" style="flex:1; font-size:11.5px;" onclick="App.setErpQuickSides(1)">1 mặt</button>
+                      <button type="button" class="btn btn-primary btn-sm erp-qside-btn" data-qside="2" style="flex:1; font-size:11.5px;" onclick="App.setErpQuickSides(2)">2 mặt</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Hàng 3: Cán màng 1-click -->
+                <div id="erp-quick-lam-row" style="margin-bottom:9px;">
+                  <label class="form-label" style="font-size:11px; margin-bottom:4px;">Cán màng bảo vệ</label>
+                  <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary btn-sm erp-qlam-btn" data-qlam="NONE" style="font-size:11px; padding:3px 8px;" onclick="App.setErpQuickLam('NONE')">Không cán</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qlam-btn" data-qlam="MATTE_1S" style="font-size:11px; padding:3px 8px;" onclick="App.setErpQuickLam('MATTE_1S')">Mờ 1M</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qlam-btn" data-qlam="MATTE_2S" style="font-size:11px; padding:3px 8px;" onclick="App.setErpQuickLam('MATTE_2S')">Mờ 2M</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qlam-btn" data-qlam="GLOSS_1S" style="font-size:11px; padding:3px 8px;" onclick="App.setErpQuickLam('GLOSS_1S')">Bóng 1M</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qlam-btn" data-qlam="GLOSS_2S" style="font-size:11px; padding:3px 8px;" onclick="App.setErpQuickLam('GLOSS_2S')">Bóng 2M</button>
+                  </div>
+                </div>
+
+                <!-- Hàng 4: Gia công phổ biến 1-click -->
+                <div id="erp-quick-fin-row">
+                  <label class="form-label" style="font-size:11px; margin-bottom:4px;">Gia công phổ biến</label>
+                  <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary btn-sm erp-qfin-btn" data-qfin="DIE_CUT_DEMI" style="font-size:11px; padding:3px 8px;" onclick="App.toggleErpQuickFin('DIE_CUT_DEMI')">✂️ Bế demi</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qfin-btn" data-qfin="CORNER_ROUND" style="font-size:11px; padding:3px 8px;" onclick="App.toggleErpQuickFin('CORNER_ROUND')">⬜ Bo góc</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qfin-btn" data-qfin="FOLD" style="font-size:11px; padding:3px 8px;" onclick="App.toggleErpQuickFin('FOLD')">📄 Gấp</button>
+                    <button type="button" class="btn btn-secondary btn-sm erp-qfin-btn" data-qfin="STAPLE_SADDLE" style="font-size:11px; padding:3px 8px;" onclick="App.toggleErpQuickFin('STAPLE_SADDLE')">📎 Đóng ghim</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Thanh tóm tắt quy cách + nút mở tùy chỉnh kỹ thuật xưởng -->
               <div class="erp-spec-summary-bar">
                 <div class="erp-spec-summary-text" id="erp-spec-summary">
                   <strong>Quy cách:</strong> 148×210mm • Couche 150gsm • In 2 mặt • Không cán màng
                 </div>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-erp-toggle-advanced" onclick="App.toggleErpAdvancedSpecs()">
-                  ⚙️ Tùy chỉnh
+                  ⚙️ Kỹ thuật xưởng
                 </button>
               </div>
 
@@ -489,7 +608,12 @@
                       <option value="C250">Couche 250 gsm</option>
                       <option value="C300">Couche 300 gsm</option>
                       <option value="F80">Fort 80 gsm</option>
-                      <option value="DECAL">Decal giấy / nhựa sữa</option>
+                      <option value="DECAL_GIAY">Decal Giấy Đế Trắng/Vàng</option>
+                      <option value="DECAL_SUA">Decal Nhựa Sữa (Chống nước)</option>
+                      <option value="DECAL_TRONG">Decal Nhựa Trong Suốt</option>
+                      <option value="DECAL_XIBAC">Decal Xi Bạc / Xi Vàng</option>
+                      <option value="DECAL_7MAU">Decal 7 Màu (Hologram)</option>
+                      <option value="DECAL_VO">Decal Vỡ (Tem bảo hành)</option>
                     </select>
                   </div>
                   <div class="form-group">
@@ -705,7 +829,7 @@
                 </div>
                 <div class="form-group">
                   <label class="form-label">Chi phí phân bổ (%)</label>
-                  <input type="number" id="calc-overhead" class="form-control" value="10" min="0" max="50">
+                  <input type="number" id="calc-overhead" class="form-control" value="0" min="0" max="50">
                 </div>
               </div>
               </div><!-- /#erp-advanced-box -->
@@ -724,37 +848,65 @@
               </div>
             </div>
 
-            <!-- Cột Phải: Sơ đồ & Kết quả -->
+            <!-- Cột Phải: GIÁ BÁN NGAY TRÊN CÙNG + SO SÁNH 3 MỐC SL + GIỎ MINI + SƠ ĐỒ BÌNH BÀI -->
             <div class="imposition-display-card">
-              <div class="sheet-title-tag" id="sheet-title-tag">SƠ ĐỒ BÌNH BÀI</div>
-              <div class="sheet-mockup-wrapper" style="display:flex; justify-content:center;">
-                <svg id="imposition-svg" viewBox="0 0 100 100" style="width:100%; max-height:240px;"></svg>
-              </div>
-              <div style="text-align: center; font-size: 12px; color: var(--text-muted); margin: 8px 0 12px;" id="imposition-sheet-note"></div>
               <div id="calc-error" style="display:none; color: var(--accent-rose); font-size: 13px; margin-bottom: 10px;"></div>
               <div id="erp-method-badge" style="margin-bottom: 8px;"></div>
 
-              <div class="calc-result-summary" id="calc-metrics"></div>
-              <div class="calc-result-summary col-cost-profit" id="calc-cost-lines" style="margin-top: 10px;"></div>
-
-              <div class="price-big-callout">
-                <div class="label">GIÁ BÁN ĐỀ XUẤT CHO KHÁCH</div>
+              <div class="price-big-callout" style="margin-top:0;">
+                <div class="label">GIÁ BÁN ĐỀ XUẤT CHO KHÁCH (CHƯA VAT)</div>
                 <div class="big-number" id="res-suggested-total">0 đ</div>
+                <div id="res-vat-total" style="font-size:12.5px; font-weight:700; color:#38bdf8; margin-top:3px;">Gồm VAT 8%: 0 đ</div>
                 <div class="unit-rate" id="res-unit-rate">Đơn giá: 0 đ</div>
-                <div class="col-cost-profit" style="font-size: 12px; color: var(--accent-green); margin-top: 6px;" id="res-profit-margin"></div>
+                <div class="col-cost-profit" id="res-total-cost" style="font-size: 12.5px; font-weight:700; color: var(--accent-amber); margin-top: 6px;">Giá vốn dự kiến: 0 đ</div>
+                <div class="col-cost-profit" style="font-size: 12px; color: var(--accent-green); margin-top: 3px;" id="res-profit-margin"></div>
               </div>
 
-              <div style="display:flex; gap:8px; margin-top: 18px; flex-wrap: wrap;">
-                <button class="btn btn-secondary" id="btn-copy-pricing-quote" style="flex:1; min-width: 160px; padding: 11px; font-size: 13px; font-weight:600;" onclick="App.copyPricingQuote()">
+              <div style="display:flex; gap:7px; margin-top: 12px; flex-wrap: wrap;">
+                <button class="btn btn-secondary" id="btn-copy-pricing-quote" style="flex:1; min-width: 135px; padding: 10px; font-size: 12.5px; font-weight:600;" onclick="App.copyPricingQuote()">
                   📋 COPY BÁO GIÁ
                 </button>
-                <button class="btn btn-accent" id="btn-add-to-multi-calc" style="flex:1; min-width: 170px; padding: 11px; font-size: 13px; font-weight:700;" onclick="App.addCurrentItemToMultiCart()">
-                  ➕ THÊM VÀO GIỎ TÍNH GIÁ
+                <button class="btn btn-accent" id="btn-add-to-multi-calc" style="flex:1; min-width: 140px; padding: 10px; font-size: 12.5px; font-weight:700;" onclick="App.addCurrentItemToMultiCart()">
+                  ➕ THÊM GIỎ
                 </button>
-                <button class="btn btn-primary" id="btn-apply-to-order" style="flex:1.2; min-width: 180px; padding: 11px; font-size: 13px;">
-                  👉 ĐƯA VÀO ĐƠN HÀNG
+                <button class="btn btn-primary" id="btn-apply-to-order" style="flex:1.2; min-width: 150px; padding: 10px; font-size: 12.5px; font-weight:700;">
+                  👉 TẠO ĐƠN NGAY
                 </button>
               </div>
+
+              <!-- 📊 BẢNG SO SÁNH NHANH 3 MỐC SỐ LƯỢNG (CHỐT ĐƠN SIÊU NHANH) -->
+              <div id="erp-tier-compare-box" style="margin-top:12px; padding:9px 10px; background:rgba(15,23,42,0.35); border:1px solid var(--border-subtle); border-radius:9px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+                  <span style="font-size:11.5px; font-weight:700; color:#38bdf8;">📊 So sánh nhanh nhiều mốc SL (bấm để chọn):</span>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding:1px 7px; font-size:10.5px;" onclick="App.copyTierCompareQuote()" title="Copy báo giá 3 mốc số lượng gửi khách">📋 Copy 3 mốc</button>
+                </div>
+                <div id="erp-tier-compare-grid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px;"></div>
+              </div>
+
+              <!-- 🛒 GIỎ NHIỀU MÓN MINI (HIỆN NGAY KHI CÓ >= 1 MÓN) -->
+              <div id="erp-right-cart-mini" style="display:none; margin-top:10px; padding:9px 10px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.32); border-radius:9px;"></div>
+
+              <!-- 📐 SƠ ĐỒ BÌNH BÀI (LUÔN HIỂN THỊ TRỰC QUAN) -->
+              <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border-subtle);">
+                <div class="sheet-title-tag" id="sheet-title-tag">SƠ ĐỒ BÌNH BÀI</div>
+                <div class="sheet-mockup-wrapper" style="display:flex; justify-content:center;">
+                  <svg id="imposition-svg" viewBox="0 0 100 100" style="width:100%; max-height:220px;"></svg>
+                </div>
+                <div style="text-align: center; font-size: 12px; color: var(--text-muted); margin: 8px 0 6px;" id="imposition-sheet-note"></div>
+              </div>
+
+              <!-- Chi tiết kỹ thuật & giá vốn (mở sẵn để xem ngay giá vốn từng hạng mục) -->
+              <details open style="margin-top:8px; border-top:1px dashed var(--border-subtle); padding-top:8px;">
+                <summary style="cursor:pointer; font-size:12px; font-weight:700; color:var(--text-muted); list-style:none; display:flex; justify-content:space-between; align-items:center;">
+                  <span>🧮 Chi tiết định mức &amp; giá vốn kỹ thuật</span>
+                  <span style="font-size:11px; color:var(--primary-light);">Bấm để mở/thu gọn ▾</span>
+                </summary>
+                <div style="margin-top:10px;">
+                  <div class="calc-result-summary" id="calc-metrics"></div>
+                  <div class="calc-result-summary col-cost-profit" id="calc-cost-lines" style="margin-top: 10px;"></div>
+                </div>
+              </details>
+
               <button class="btn btn-secondary" id="btn-save-price-check" style="display:none; margin-top: 8px; width: 100%;" onclick="Admin.saveCheckFromPricing()">
                 🧪 Lưu thành ca kiểm tra giá (Admin)
               </button>
@@ -4285,7 +4437,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261214_3';
+      var v = '20261214_5';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',
