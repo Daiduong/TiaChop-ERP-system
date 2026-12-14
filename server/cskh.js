@@ -2,6 +2,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { db } = require('./db');
+const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const { requireRole } = require('./auth');
 const zaloPersonal = require('./zalo-personal');
 
@@ -102,17 +103,22 @@ async function graph(path, token, { method = 'GET', body, timeoutMs = 8000 } = {
   return res.json();
 }
 
+function decryptChannelRow(ch) {
+  if (!ch) return ch;
+  return { ...ch, access_token: decryptSecret(ch.access_token), app_secret: decryptSecret(ch.app_secret) };
+}
+
 function getFbChannel(pageId) {
   if (pageId) {
     const byPage = db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND page_id = ? AND status = 'ACTIVE'").get(String(pageId));
-    if (byPage) return byPage;
+    if (byPage) return decryptChannelRow(byPage);
   }
-  return db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' ORDER BY (id = 'channel_fb_main') DESC, (page_id != '') DESC, created_at ASC LIMIT 1").get();
+  return decryptChannelRow(db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' ORDER BY (id = 'channel_fb_main') DESC, (page_id != '') DESC, created_at ASC LIMIT 1").get());
 }
 
 function getFbChannelById(channelId) {
   if (!channelId) return null;
-  return db.prepare("SELECT * FROM chat_channels WHERE id = ? AND platform = 'FACEBOOK'").get(String(channelId)) || null;
+  return decryptChannelRow(db.prepare("SELECT * FROM chat_channels WHERE id = ? AND platform = 'FACEBOOK'").get(String(channelId)) || null);
 }
 
 function getAllFbChannels() {
@@ -120,7 +126,7 @@ function getAllFbChannels() {
     SELECT * FROM chat_channels
     WHERE platform = 'FACEBOOK' AND status = 'ACTIVE' AND page_id IS NOT NULL AND TRIM(page_id) != '' AND access_token IS NOT NULL AND TRIM(access_token) != ''
     ORDER BY (id = 'channel_fb_main') DESC, created_at ASC
-  `).all();
+  `).all().map(decryptChannelRow);
 }
 
 async function resolvePageAccessToken(pageId, rawToken, appSecret = '') {
@@ -802,7 +808,7 @@ const maskToken = t => (t ? `••••••${String(t).slice(-6)}` : '');
 
 router.get('/channels', (req, res) => {
   try {
-    const rows = db.prepare('SELECT * FROM chat_channels').all();
+    const rows = db.prepare('SELECT * FROM chat_channels').all().map(decryptChannelRow);
     const isAdmin = req.user?.role === 'ADMIN';
     res.json(rows.map(c => ({
       id: c.id, platform: c.platform, name: c.name, status: c.status,
@@ -841,7 +847,7 @@ router.post('/channels', requireRole('ADMIN'), async (req, res) => {
     db.prepare(`
       INSERT INTO chat_channels (id, platform, name, page_id, access_token, verify_token, app_secret, status)
       VALUES (?, 'FACEBOOK', ?, ?, ?, ?, ?, 'ACTIVE')
-    `).run(id, name, page_id, finalToken, verify_token, app_secret);
+    `).run(id, name, page_id, finalToken ? encryptSecret(finalToken) : '', verify_token, app_secret ? encryptSecret(app_secret) : '');
 
     let subscribed = null, subscribe_error = null;
     if (page_id && finalToken) {
@@ -878,8 +884,9 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
     if (status && !['ACTIVE', 'INACTIVE'].includes(status)) return res.status(400).json({ error: 'Trạng thái không hợp lệ' });
     if (page_id && !/^\d{5,30}$/.test(String(page_id).trim())) return res.status(400).json({ error: 'Page ID chỉ gồm chữ số' });
 
-    const existingCh = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id);
-    if (!existingCh) return res.status(404).json({ error: 'Không tìm thấy kênh' });
+    const existingChRaw = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id);
+    if (!existingChRaw) return res.status(404).json({ error: 'Không tìm thấy kênh' });
+    const existingCh = decryptChannelRow(existingChRaw);
 
     const finalPageId = blank(page_id) || existingCh.page_id || '';
     const finalSecret = blank(app_secret) || existingCh.app_secret || '';
@@ -903,11 +910,19 @@ router.put('/channels/:id', requireRole('ADMIN'), async (req, res) => {
         app_secret = COALESCE(?, app_secret), status = COALESCE(?, status),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(blank(name), blank(page_id), finalToken, blank(verify_token), blank(app_secret), blank(status), req.params.id);
+    `).run(
+      blank(name),
+      blank(page_id),
+      finalToken ? encryptSecret(finalToken) : null,
+      blank(verify_token),
+      blank(app_secret) ? encryptSecret(blank(app_secret)) : null,
+      blank(status),
+      req.params.id
+    );
     if (r.changes === 0) return res.status(404).json({ error: 'Không tìm thấy kênh' });
 
     // Tự đăng ký webhook cho Page và báo kết quả thật cho người dùng
-    const ch = db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id);
+    const ch = decryptChannelRow(db.prepare('SELECT * FROM chat_channels WHERE id = ?').get(req.params.id));
     let subscribed = null, subscribe_error = null;
     if (ch.platform === 'FACEBOOK' && ch.page_id && ch.access_token) {
       try {

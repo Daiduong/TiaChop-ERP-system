@@ -99,22 +99,23 @@ Object.assign(App, {
 
     const isSales = (this.state.currentRole === 'SALES');
 
+    const esc = (s) => this.escapeHtml(s);
     try {
       container.innerHTML = this.state.orders.map(o => {
         const safeCustomerName = (o.customer_name || '').replace(/'/g, '\\&apos;');
         const itemsList = (o.items || []).map(it => `
           <div class="order-card-item">
             <div style="font-weight:600; color:var(--text-main);">
-              • ${it.item_name} <span style="color:var(--text-dim); font-size:12px;">(${it.quantity} ${it.unit})</span>
+              • ${esc(it.item_name)} <span style="color:var(--text-dim); font-size:12px;">(${it.quantity} ${esc(it.unit)})</span>
             </div>
-            ${it.specs ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${it.specs}</div>` : ''}
+            ${it.specs ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${esc(it.specs)}</div>` : ''}
           </div>
         `).join('');
 
         const firstItem = (o.items || [])[0] || {};
-        const supplierName = firstItem.supplier_name || 'Chưa gán xưởng';
+        const supplierName = esc(firstItem.supplier_name || 'Chưa gán xưởng');
         const fileLink = firstItem.file_url ? `
-          <a href="${firstItem.file_url}" target="_blank" style="color:var(--primary-light); text-decoration:none; font-weight:600;" title="Mở file in">🔗 Xem File In</a>
+          <a href="${esc(firstItem.file_url)}" target="_blank" rel="noopener" style="color:var(--primary-light); text-decoration:none; font-weight:600;" title="Mở file in">🔗 Xem File In</a>
         ` : '<span style="color:var(--text-dim);">Chưa có file</span>';
 
         // Phân tích trạng thái cảnh báo thông minh

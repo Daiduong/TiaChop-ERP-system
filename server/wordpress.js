@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { db } = require('./db');
+const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const gdrive = require('./gdrive');
 
 // Khởi tạo cấu hình mặc định trong bảng settings
@@ -26,7 +27,7 @@ function getWordPressConfig() {
     enabled: cfg.wp_auto_publish_enabled === '1',
     site_url: String(cfg.wp_site_url || 'https://www.intiachop.com').trim().replace(/\/+$/, ''),
     username: String(cfg.wp_username || '').trim(),
-    app_password: String(cfg.wp_app_password || '').trim(),
+    app_password: decryptSecret(String(cfg.wp_app_password || '').trim()),
     default_category_id: String(cfg.wp_default_category_id || '').trim(),
     default_status: cfg.wp_default_status === 'draft' ? 'draft' : 'publish',
     categories: (() => {
@@ -50,7 +51,7 @@ function saveWordPressConfig(payload = {}) {
     }
     if (payload.username !== undefined) up.run('wp_username', String(payload.username || '').trim());
     if (payload.app_password !== undefined && String(payload.app_password).trim() !== '') {
-      up.run('wp_app_password', String(payload.app_password).trim());
+      up.run('wp_app_password', encryptSecret(String(payload.app_password).trim()));
     }
     if (payload.default_category_id !== undefined) up.run('wp_default_category_id', String(payload.default_category_id || '').trim());
     if (payload.default_status !== undefined) up.run('wp_default_status', payload.default_status === 'draft' ? 'draft' : 'publish');

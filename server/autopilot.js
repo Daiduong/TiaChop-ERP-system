@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { db } = require('./db');
+const { encryptSecret, decryptSecret } = require('./crypto_vault');
 
 const webhookRouter = express.Router();
 const apiRouter = express.Router();
@@ -38,11 +39,15 @@ function getAutopilotSettings() {
     )
   `).all();
   const cfg = {};
-  rows.forEach(r => { cfg[r.key] = r.value; });
+  rows.forEach(r => {
+    cfg[r.key] = (r.key === 'vietqr_webhook_secret' || r.key === 'telegram_bot_token')
+      ? decryptSecret(r.value)
+      : r.value;
+  });
 
   if (!cfg.vietqr_webhook_secret) {
     const secret = 'tc_vqr_' + crypto.randomBytes(12).toString('hex');
-    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('vietqr_webhook_secret', secret);
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('vietqr_webhook_secret', encryptSecret(secret));
     cfg.vietqr_webhook_secret = secret;
   }
   if (cfg.autopilot_auto_confirm_on_paid === undefined) {
@@ -614,7 +619,7 @@ apiRouter.put('/config', (req, res) => {
     const { vietqr_webhook_secret, autopilot_auto_confirm_on_paid, autopilot_auto_route_enabled } = req.body || {};
     const upsert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     if (vietqr_webhook_secret && String(vietqr_webhook_secret).trim()) {
-      upsert.run('vietqr_webhook_secret', String(vietqr_webhook_secret).trim());
+      upsert.run('vietqr_webhook_secret', encryptSecret(String(vietqr_webhook_secret).trim()));
     }
     if (autopilot_auto_confirm_on_paid !== undefined) {
       upsert.run('autopilot_auto_confirm_on_paid', autopilot_auto_confirm_on_paid ? '1' : '0');

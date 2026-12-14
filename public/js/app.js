@@ -481,12 +481,13 @@ const App = {
       th.style.display = isSales ? 'none' : '';
     });
 
+    const esc = (s) => this.escapeHtml(s);
     tbody.innerHTML = orders.map(o => `
       <tr>
-        <td><strong>${o.code}</strong></td>
+        <td><strong>${esc(o.code)}</strong></td>
         <td>
-          <div style="font-weight:600;">${o.customer_name}</div>
-          <div style="font-size:11px; color:var(--text-dim);">${o.customer_code}</div>
+          <div style="font-weight:600;">${esc(o.customer_name)}</div>
+          <div style="font-size:11px; color:var(--text-dim);">${esc(o.customer_code)}</div>
         </td>
         <td style="font-weight:700; color:var(--primary-light);">${this.formatCurrency(o.total_selling)}</td>
         <td class="col-cost-profit" style="${isSales ? 'display:none;' : ''} color:var(--accent-green); font-weight:600;">
@@ -652,8 +653,77 @@ const App = {
   formatNumber(amount) {
     if (isNaN(amount) || amount === null || amount === undefined) return '0';
     return new Intl.NumberFormat('vi-VN').format(Math.round(amount));
+  },
+
+  // Chống XSS toàn cục khi chèn chuỗi người dùng / khách hàng vào innerHTML
+  escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  },
+
+  // Hệ thống Toast Notification hiện đại (không chặn màn hình như alert())
+  toast(message, type = 'auto', durationMs) {
+    const text = String(message ?? '').trim();
+    if (!text) return;
+    let resolvedType = type;
+    if (resolvedType === 'auto') {
+      if (/^(✅|🎉|📋|💾|🚀)|thành công|đã lưu|đã copy|đã gửi|đã tạo|đã xóa|đã cập nhật/i.test(text)) resolvedType = 'success';
+      else if (/^(❌|🚫)|lỗi|thất bại|không thể|sai /i.test(text)) resolvedType = 'error';
+      else if (/^(⚠️|⏳)|vui lòng|chưa có|cảnh báo|không tìm thấy/i.test(text)) resolvedType = 'warning';
+      else resolvedType = 'info';
+    }
+
+    let container = document.getElementById('erp-toast-container');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'erp-toast-container';
+      document.body.appendChild(container);
+    }
+
+    const toastEl = document.createElement('div');
+    toastEl.className = `erp-toast toast-${resolvedType}`;
+    const bodySpan = document.createElement('span');
+    bodySpan.style.flex = '1';
+    bodySpan.textContent = text;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'erp-toast-close';
+    closeBtn.setAttribute('aria-label', 'Đóng');
+    closeBtn.textContent = '×';
+
+    const dismiss = () => {
+      toastEl.classList.add('toast-hide');
+      setTimeout(() => toastEl.remove(), 220);
+    };
+    closeBtn.addEventListener('click', dismiss);
+    toastEl.appendChild(bodySpan);
+    toastEl.appendChild(closeBtn);
+    container.appendChild(toastEl);
+
+    const ms = durationMs || (resolvedType === 'error' ? 5500 : (text.length > 140 ? 6000 : 3600));
+    setTimeout(dismiss, ms);
   }
 };
+
+// Tự động nâng cấp toàn bộ 184 lệnh alert() trong ERP sang Toast không chặn màn hình
+if (typeof window !== 'undefined' && !window._erpToastPatched) {
+  window._erpToastPatched = true;
+  window._nativeAlert = window.alert.bind(window);
+  window.alert = (msg) => {
+    try {
+      if (window.App && typeof window.App.toast === 'function') {
+        window.App.toast(msg, 'auto');
+        return;
+      }
+    } catch (_) {}
+    window._nativeAlert(msg);
+  };
+}
 
 // App.init() được gọi bởi Auth sau khi đăng nhập thành công (xem /js/auth.js)
 

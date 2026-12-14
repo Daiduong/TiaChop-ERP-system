@@ -55,10 +55,11 @@ Object.assign(App, {
       const tbody = document.getElementById('customers-table-tbody');
       if (!tbody) return;
 
+      const esc = (s) => this.escapeHtml(s);
       tbody.innerHTML = customers.map(c => {
         const contactsList = c.contacts.map(ct => `
           <span style="display:inline-block; background:var(--bg-elevated); padding:2px 6px; border-radius:4px; font-size:11px; margin:2px;">
-            👤 ${ct.name} (${ct.phone || ''})
+            👤 ${esc(ct.name)} (${esc(ct.phone || '')})
           </span>
         `).join('');
 
@@ -96,12 +97,12 @@ Object.assign(App, {
 
         return `
           <tr>
-            <td class="cell-nowrap"><strong>${c.code || 'KH'}</strong></td>
+            <td class="cell-nowrap"><strong>${esc(c.code || 'KH')}</strong></td>
             <td style="min-width: 170px; max-width: 240px;" class="cell-wrap">
-              <div style="font-weight:600; font-size:13.5px;">${c.name}</div>
-              <div style="font-size:11.5px; color:var(--text-dim); line-height:1.3;">${c.address || ''}</div>
+              <div style="font-weight:600; font-size:13.5px;">${esc(c.name)}</div>
+              <div style="font-size:11.5px; color:var(--text-dim); line-height:1.3;">${esc(c.address || '')}</div>
             </td>
-            <td class="cell-nowrap">${c.phone || ''}</td>
+            <td class="cell-nowrap">${esc(c.phone || '')}</td>
             <td style="max-width:220px;" class="cell-wrap">${contactsList || '<span style="color:var(--text-dim);">Chưa có</span>'}</td>
             <td class="cell-nowrap col-tier-info" style="${tierEnabled ? '' : 'display:none;'}">${tierBadge}</td>
             <td class="cell-nowrap">${portalStatusHtml}</td>

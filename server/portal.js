@@ -369,10 +369,16 @@ router.post('/quote', (req, res) => {
 });
 
 // ==========================================
-// 4. UPLOAD FILE THIẾT KẾ (STREAMING, KHÔNG CẦN MULTER)
+// 4. UPLOAD FILE THIẾT KẾ — CHỈ ĐẨY THẲNG LÊN GOOGLE DRIVE (KHÔNG LƯU FILE KHÁCH LÊN Ổ CỨNG VPS)
 // ==========================================
 router.post('/upload', requirePortalAuth, (req, res) => {
   try {
+    if (!gdrive.getGDriveConfig().is_configured) {
+      return res.status(400).json({
+        error: 'Hệ thống chỉ nhận file qua link Google Drive (không lưu trực tiếp lên máy chủ). Vui lòng tải file lên Google Drive, bật chia sẻ "Bất kỳ ai có đường liên kết" rồi dán link vào ô đặt in!'
+      });
+    }
+
     const rawName = decodeURIComponent(req.headers['x-file-name'] || 'design_file.pdf');
     const ext = path.extname(rawName).toLowerCase();
     if (!ALLOWED_EXT.has(ext)) {
@@ -381,75 +387,55 @@ router.post('/upload', requirePortalAuth, (req, res) => {
       });
     }
 
-    const safeBase = path.basename(rawName, ext).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 50) || 'file';
-    const storedName = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${safeBase}${ext}`;
-    const fullPath = path.join(UPLOAD_DIR, storedName);
-
+    const chunks = [];
     let totalBytes = 0;
     let aborted = false;
-    const out = fs.createWriteStream(fullPath);
 
     req.on('data', chunk => {
       totalBytes += chunk.length;
-      if (totalBytes > MAX_UPLOAD_BYTES) {
+      if (totalBytes > MAX_UPLOAD_BYTES && !aborted) {
         aborted = true;
-        out.destroy();
-        fs.unlink(fullPath, () => {});
-        if (!res.headersSent) res.status(413).json({ error: 'File vượt quá giới hạn 50MB. Vui lòng gửi link Google Drive!' });
+        if (!res.headersSent) res.status(413).json({ error: 'File vượt quá giới hạn 50MB. Vui lòng up lên Google Drive cá nhân và dán link!' });
         req.destroy();
+        return;
       }
+      chunks.push(chunk);
     });
 
-    req.pipe(out);
-
-    out.on('finish', async () => {
+    req.on('end', async () => {
       if (aborted || res.headersSent) return;
-      let preflight = null;
-      let buf = null;
       try {
-        buf = fs.readFileSync(fullPath);
-        preflight = analyzePrintFileBuffer(buf, rawName, {
-          targetWidthMm: Number(req.headers['x-target-width']) || 0,
-          targetHeightMm: Number(req.headers['x-target-height']) || 0,
-          expectedSides: Number(req.headers['x-expected-sides']) || 0
-        });
-      } catch (pfErr) {
-        console.warn('⚠️ [Preflight]:', pfErr.message);
-      }
-
-      let fileUrl = `/uploads/portal/${storedName}`;
-      let storage = 'LOCAL';
-      // Nếu Admin đã bật Google Drive -> tự động đẩy file thiết kế lên Drive & xóa bản tạm trên server
-      if (buf && gdrive.getGDriveConfig().is_configured) {
+        const buf = Buffer.concat(chunks);
+        let preflight = null;
         try {
-          const drv = await gdrive.uploadBufferToGoogleDrive({
-            buffer: buf,
-            fileName: `[Portal] ${rawName}`,
-            mimeType: 'application/octet-stream'
+          preflight = analyzePrintFileBuffer(buf, rawName, {
+            targetWidthMm: Number(req.headers['x-target-width']) || 0,
+            targetHeightMm: Number(req.headers['x-target-height']) || 0,
+            expectedSides: Number(req.headers['x-expected-sides']) || 0
           });
-          if (drv && drv.view_url) {
-            fileUrl = drv.view_url;
-            storage = 'GOOGLE_DRIVE';
-            fs.unlink(fullPath, () => {});
-          }
-        } catch (drvErr) {
-          console.warn('⚠️ [Portal GDrive fallback to local]:', drvErr.message);
+        } catch (pfErr) {
+          console.warn('⚠️ [Preflight]:', pfErr.message);
         }
+
+        const drv = await gdrive.uploadBufferToGoogleDrive({
+          buffer: buf,
+          fileName: `[Portal] ${rawName}`,
+          mimeType: 'application/octet-stream'
+        });
+        if (!drv || !drv.view_url) {
+          throw new Error('Không nhận được link Google Drive sau khi tải lên');
+        }
+        res.json({
+          success: true,
+          file_url: drv.view_url,
+          file_name: rawName,
+          size: totalBytes,
+          storage: 'GOOGLE_DRIVE',
+          preflight
+        });
+      } catch (err) {
+        if (!res.headersSent) res.status(500).json({ error: 'Lỗi tải file lên Google Drive: ' + err.message });
       }
-
-      res.json({
-        success: true,
-        file_url: fileUrl,
-        file_name: rawName,
-        size: totalBytes,
-        storage,
-        preflight
-      });
-    });
-
-    out.on('error', err => {
-      fs.unlink(fullPath, () => {});
-      if (!res.headersSent) res.status(500).json({ error: 'Lỗi lưu file: ' + err.message });
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

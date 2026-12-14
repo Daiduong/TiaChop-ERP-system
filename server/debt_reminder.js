@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
+const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const { requireRole } = require('./auth');
 
 const ALLOWED_REMINDER_DAYS = [0, 7, 15, 30];
@@ -85,7 +86,9 @@ function getTelegramSettings() {
     telegram_daily_payment_invoice_hour: '17:30',
     telegram_daily_payment_invoice_last_date: ''
   };
-  rows.forEach(r => { cfg[r.key] = r.value ?? ''; });
+  rows.forEach(r => {
+    cfg[r.key] = r.key === 'telegram_bot_token' ? decryptSecret(r.value ?? '') : (r.value ?? '');
+  });
   return cfg;
 }
 
@@ -687,7 +690,7 @@ router.put('/telegram-config', requireRole('ADMIN'), (req, res) => {
 
     db.transaction(() => {
       if (telegram_bot_token !== undefined && String(telegram_bot_token).trim() !== '') {
-        up.run('telegram_bot_token', String(telegram_bot_token).trim());
+        up.run('telegram_bot_token', encryptSecret(String(telegram_bot_token).trim()));
       }
       if (telegram_chat_id !== undefined) {
         up.run('telegram_chat_id', String(telegram_chat_id).trim());

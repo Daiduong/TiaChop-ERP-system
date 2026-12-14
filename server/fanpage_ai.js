@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
+const { decryptSecret } = require('./crypto_vault');
 const { getAIConfig } = require('./ai_assistant');
 const harness = require('./ai_harness');
 const gdrive = require('./gdrive');
@@ -127,8 +128,13 @@ function logAgent(role, action, detail = '', status = 'OK') {
 function getFanpageSettings() {
   const rows = db.prepare("SELECT key, value FROM settings WHERE key LIKE 'fanpage_ai_%' OR key IN ('company_name', 'company_hotline', 'company_website', 'telegram_bot_token', 'telegram_chat_id')").all();
   const cfg = {};
-  rows.forEach(r => { cfg[r.key] = r.value; });
+  rows.forEach(r => { cfg[r.key] = r.key === 'telegram_bot_token' ? decryptSecret(r.value) : r.value; });
   return cfg;
+}
+
+function decryptFbChannel(ch) {
+  if (!ch) return ch;
+  return { ...ch, access_token: decryptSecret(ch.access_token), app_secret: decryptSecret(ch.app_secret) };
 }
 
 function getAllFacebookChannels() {
@@ -138,16 +144,16 @@ function getAllFacebookChannels() {
       AND page_id IS NOT NULL AND TRIM(page_id) != ''
       AND access_token IS NOT NULL AND TRIM(access_token) != ''
     ORDER BY (id = 'channel_fb_main') DESC, created_at ASC
-  `).all();
+  `).all().map(decryptFbChannel);
 }
 
 function getFacebookChannel(channelId = '') {
   if (channelId) {
     const exact = db.prepare("SELECT * FROM chat_channels WHERE id = ? AND platform = 'FACEBOOK'").get(String(channelId));
-    if (exact) return exact;
+    if (exact) return decryptFbChannel(exact);
   }
   const all = getAllFacebookChannels();
-  return all[0] || db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' ORDER BY updated_at DESC LIMIT 1").get() || null;
+  return all[0] || decryptFbChannel(db.prepare("SELECT * FROM chat_channels WHERE platform = 'FACEBOOK' ORDER BY updated_at DESC LIMIT 1").get() || null);
 }
 
 function parseJsonSafe(str, fallback) {

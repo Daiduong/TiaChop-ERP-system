@@ -1019,22 +1019,27 @@
             </div>
           </div>
 
-          <!-- BƯỚC 3: GỬI FILE IN (SIÊU GỌN 1 HÀNG) -->
+          <!-- BƯỚC 3: GỬI LINK FILE THIẾT KẾ (GOOGLE DRIVE / CANVA — KHÔNG LƯU TỆP LÊN SERVER) -->
           <div class="step-header" style="margin-top:6px;">
-            <div class="step-title"><span class="step-num">3</span> Gửi file thiết kế <span
-                style="font-size:11.5px; font-weight:500; color:var(--muted);">(có thể gửi sau)</span></div>
+            <div class="step-title"><span class="step-num">3</span> Gửi link file thiết kế <span
+                style="font-size:11.5px; font-weight:500; color:var(--muted);">(Google Drive / Canva • có thể gửi sau)</span></div>
           </div>
 
-          <div class="upload-row" id="wp-dropzone">
-            <input type="file" id="wp-file-input" style="display:none;"
-              accept=".pdf,.ai,.eps,.psd,.cdr,.svg,.png,.jpg,.jpeg,.webp,.tif,.tiff,.zip,.rar"
-              onchange="Portal.uploadDesignFile(this.files[0])">
-            <button type="button" class="btn btn-secondary btn-sm" style="white-space:nowrap;"
-              onclick="document.getElementById('wp-file-input').click()">
-              ☁️ Chọn File Từ Máy
-            </button>
-            <input type="text" id="wp-file-url" class="form-control" style="flex:1; min-width:200px;"
-              placeholder="Hoặc dán link Google Drive / Canva tại đây...">
+          <div class="upload-row" id="wp-dropzone" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input type="url" id="wp-file-url" class="form-control" style="flex:1; min-width:220px;"
+                placeholder="Dán link Google Drive / Canva file thiết kế tại đây (VD: https://drive.google.com/file/d/...)">
+              <a href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener"
+                class="btn btn-secondary btn-sm" style="white-space:nowrap; text-decoration:none;">
+                📁 Mở Google Drive
+              </a>
+            </div>
+            <div style="font-size:11.5px; line-height:1.5; color:#475569; background:rgba(14,165,233,0.08); border:1px solid rgba(14,165,233,0.22); border-radius:8px; padding:8px 10px;">
+              <strong style="color:#0284c7;">💡 Hướng dẫn gửi file nhanh (giữ nguyên chất lượng in sắc nét):</strong><br>
+              1. Tải file thiết kế (PDF, AI, CDR, PSD, PNG...) lên <strong>Google Drive</strong> của bạn.<br>
+              2. Chuột phải vào file → <strong>Chia sẻ</strong> → chọn <strong>"Bất kỳ ai có đường liên kết"</strong> (Người xem).<br>
+              3. Bấm <strong>Sao chép đường liên kết</strong> rồi dán vào ô phía trên (hoặc gửi file qua Zalo kỹ thuật để xưởng hỗ trợ up giúp).
+            </div>
           </div>
           <div id="wp-upload-label" style="font-size:11.5px; color:var(--muted); margin-top:5px;">
           </div>

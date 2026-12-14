@@ -11,6 +11,8 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 const { db } = require('./db');
+const { decryptSecret } = require('./crypto_vault');
+const gdrive = require('./gdrive');
 
 const DB_PATH = path.join(__dirname, '..', 'data', 'tiachop_erp.db');
 const AUTO_BACKUP_DIR = path.join(__dirname, '..', 'data', 'auto_backups');
@@ -20,7 +22,7 @@ async function notifyBackupTelegram(text) {
   try {
     const rows = db.prepare("SELECT key, value FROM settings WHERE key IN ('telegram_bot_token', 'telegram_chat_id')").all();
     const cfg = {};
-    rows.forEach(r => { cfg[r.key] = r.value; });
+    rows.forEach(r => { cfg[r.key] = r.key === 'telegram_bot_token' ? decryptSecret(r.value) : r.value; });
     if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
     await fetch(`https://api.telegram.org/bot${cfg.telegram_bot_token}/sendMessage`, {
       method: 'POST',
@@ -62,19 +64,43 @@ async function runDailyAutoBackup({ force = false, notify = true } = {}) {
     } catch (_) {}
   }
 
+  // Đẩy bản sao lưu .db lên Google Drive (Off-site Backup) nếu Admin đã cấu hình Google Drive
+  let driveUrl = null;
+  let driveError = null;
+  try {
+    if (gdrive.getGDriveConfig().is_configured) {
+      const buf = fs.readFileSync(destPath);
+      const drv = await gdrive.uploadBufferToGoogleDrive({
+        buffer: buf,
+        fileName: `[ERP-Backup] ${fileName}`,
+        mimeType: 'application/x-sqlite3'
+      });
+      if (drv && drv.view_url) {
+        driveUrl = drv.view_url;
+        console.log(`☁️ [AutoBackup] Đã đẩy off-site backup lên Google Drive: ${driveUrl}`);
+      }
+    }
+  } catch (e) {
+    driveError = e.message;
+    console.warn('⚠️ [AutoBackup] Không đẩy được backup lên Google Drive:', e.message);
+  }
+
   if (notify) {
     const ordersCount = db.prepare('SELECT count(*) AS c FROM orders').get().c;
     const customersCount = db.prepare('SELECT count(*) AS c FROM customers').get().c;
+    const driveLine = driveUrl
+      ? `\n☁️ Google Drive: <a href="${driveUrl}">Đã đồng bộ Off-site</a>`
+      : (driveError ? `\n⚠️ Google Drive: Lỗi (${driveError})` : '');
     await notifyBackupTelegram(
       `💾 <b>Sao lưu dữ liệu tự động thành công</b>\n` +
       `📁 File: <code>${fileName}</code> (${sizeMb} MB)\n` +
       `📊 Dữ liệu: <b>${ordersCount}</b> đơn hàng • <b>${customersCount}</b> khách hàng\n` +
-      `🗂️ Đang lưu giữ: ${Math.min(files.length, AUTO_BACKUP_KEEP_DAYS)} bản gần nhất`
+      `🗂️ Đang lưu giữ: ${Math.min(files.length, AUTO_BACKUP_KEEP_DAYS)} bản gần nhất${driveLine}`
     );
   }
 
   console.log(`💾 [AutoBackup] Đã sao lưu ${fileName} (${sizeMb} MB)`);
-  return { skipped: false, file: fileName, size_mb: sizeMb, kept: Math.min(files.length, AUTO_BACKUP_KEEP_DAYS), pruned };
+  return { skipped: false, file: fileName, size_mb: sizeMb, kept: Math.min(files.length, AUTO_BACKUP_KEEP_DAYS), pruned, drive_url: driveUrl };
 }
 
 let autoBackupTimer = null;

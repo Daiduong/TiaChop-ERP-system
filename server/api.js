@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
 const { calculatePrice, calculateOptimalPrice } = require('./pricing');
+const { logAudit } = require('./audit');
 
 // Helper sinh ID ngẫu nhiên và mã chứng từ
 function generateId(prefix = 'id') {
@@ -54,9 +55,11 @@ router.use('/customers/:id', (req, res, next) => {
 // ==========================================
 router.get('/settings', (req, res) => {
   try {
+    const { SENSITIVE_SETTING_KEYS } = require('./crypto_vault');
+    const hidden = new Set(SENSITIVE_SETTING_KEYS);
     const rows = db.prepare('SELECT key, value FROM settings').all();
     const out = {};
-    rows.forEach(r => { out[r.key] = r.value; });
+    rows.forEach(r => { if (!hidden.has(r.key)) out[r.key] = r.value; });
     res.json(out);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -174,7 +177,7 @@ router.get('/customers', (req, res) => {
     const customers = db.prepare(`
       SELECT c.*, pl.name AS price_list_name, pl.code AS price_list_code,
         (SELECT COUNT(*) FROM orders WHERE customer_id = c.id) as orders_count,
-        (SELECT COALESCE(SUM(remaining_amount), 0) FROM orders WHERE customer_id = c.id AND payment_status != 'PAID') as total_debt,
+        (SELECT COALESCE(SUM(remaining_amount), 0) FROM orders WHERE customer_id = c.id AND type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED' AND payment_status != 'PAID') as total_debt,
         (SELECT COUNT(*) FROM portal_sessions ps WHERE ps.customer_id = c.id AND ps.expires_at > ?) as portal_active_sessions
       FROM customers c
       LEFT JOIN price_lists pl ON pl.id = c.price_list_id AND pl.is_active = 1
@@ -718,7 +721,7 @@ router.get('/orders', (req, res) => {
       query += ` AND o.type = 'ORDER' AND o.status IN ('PRODUCED', 'DELIVERING')`;
     } else if (alert_filter === 'UNPAID') {
       // Đơn còn nợ: chưa thanh toán đủ và còn số tiền nợ > 0
-      query += ` AND o.type = 'ORDER' AND o.payment_status != 'PAID' AND o.remaining_amount > 0`;
+      query += ` AND o.type = 'ORDER' AND COALESCE(o.status, '') != 'CANCELLED' AND o.payment_status != 'PAID' AND o.remaining_amount > 0`;
     } else if (alert_filter === 'UNCOMPLETED') {
       // Đơn chưa hoàn tất: các đơn đang xử lý chưa sang COMPLETED hoặc CANCELLED
       query += ` AND o.type = 'ORDER' AND o.status NOT IN ('COMPLETED', 'CANCELLED')`;
@@ -1103,6 +1106,7 @@ router.put('/orders/:id', (req, res) => {
 router.patch('/orders/:id/status', (req, res) => {
   try {
     const { status } = req.body;
+    const prev = db.prepare('SELECT code, status, total_selling FROM orders WHERE id = ?').get(req.params.id);
     db.prepare('UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(status, req.params.id);
 
     // Nếu đơn hàng chuyển sang Đã có hàng / Đang giao hoặc Hoàn thành, tự động cập nhật các lệnh xưởng chưa xong thành 'DONE'
@@ -1112,6 +1116,20 @@ router.patch('/orders/:id/status', (req, res) => {
     // Nếu đơn hàng bị HỦY, có thể hủy các lệnh PENDING
     else if (status === 'CANCELLED') {
       db.prepare("UPDATE order_items SET status = 'CANCELLED' WHERE order_id = ? AND status = 'PENDING'").run(req.params.id);
+    }
+
+    if (prev && prev.status !== status) {
+      logAudit(req, {
+        action: status === 'CANCELLED' ? 'ORDER_CANCELLED' : 'ORDER_STATUS_CHANGED',
+        entity_type: 'ORDER',
+        entity_id: req.params.id,
+        entity_code: prev.code || '',
+        summary: status === 'CANCELLED'
+          ? `Hủy đơn ${prev.code} (${Math.round(prev.total_selling || 0).toLocaleString('vi-VN')} đ)`
+          : `Đổi trạng thái đơn ${prev.code}: ${prev.status} → ${status}`,
+        old_value: prev.status,
+        new_value: status
+      });
     }
 
     res.json({ success: true, status });
@@ -1299,6 +1317,16 @@ router.post('/orders/:id/transactions', (req, res) => {
         WHERE id = ?
       `).run(totalPaid, newRemaining, newPayStatus, orderId);
     })();
+
+    logAudit(req, {
+      action: 'ORDER_PAYMENT',
+      entity_type: 'ORDER',
+      entity_id: orderId,
+      entity_code: order?.code || '',
+      summary: `Thu ${Math.round(Number(amount) || 0).toLocaleString('vi-VN')} đ (${payment_method || 'CK'}) cho đơn ${order?.code || orderId} — còn nợ ${Math.round(newRemaining).toLocaleString('vi-VN')} đ`,
+      old_value: { remaining: order?.remaining_amount, payment_status: order?.payment_status },
+      new_value: { paid_added: Number(amount) || 0, total_paid: totalPaid, remaining: newRemaining, payment_status: newPayStatus }
+    });
 
     res.json({ success: true, txId, deposit_amount: totalPaid, remaining_amount: newRemaining, payment_status: newPayStatus });
   } catch (err) {

@@ -665,3 +665,91 @@ test('Pricing Unified Engine: mặc định Overhead 0% cho tất cả nhóm, 3 
   const nonA5 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a5', width: 100, height: 200, quantity: 100, paper: 'C150', printSides: 2 });
   assert.equal(nonA5.group, 'DIGITAL');
 });
+
+// ==========================================
+// 16. KIỂM THỬ MIDDLEWARE BẢO MẬT, RATE LIMITER, HEALTH CHECK & ĐỒNG BỘ CANCELLED
+// ==========================================
+const middlewareMod = require('../server/middleware');
+
+test('Security & Ops Middleware: headers bảo mật, rate limiter chặn 429 & health check DB ok', () => {
+  // 1. Security Headers
+  const hdrs = {};
+  const mockRes = { setHeader: (k, v) => { hdrs[k] = v; } };
+  let nextCalled = false;
+  middlewareMod.securityHeaders()({ headers: { 'x-forwarded-proto': 'https' } }, mockRes, () => { nextCalled = true; });
+  assert.equal(nextCalled, true);
+  assert.equal(hdrs['X-Content-Type-Options'], 'nosniff');
+  assert.equal(hdrs['X-Frame-Options'], 'SAMEORIGIN');
+  assert.ok(hdrs['Strict-Transport-Security']);
+
+  // 2. Rate Limiter (max 2 requests)
+  const limiter = middlewareMod.createRateLimiter({ windowMs: 60000, max: 2 });
+  let status429 = 0;
+  let passed = 0;
+  for (let i = 0; i < 3; i++) {
+    const resObj = {
+      setHeader() {},
+      status(code) { status429 = code; return { json: () => {} }; }
+    };
+    limiter({ headers: {}, socket: { remoteAddress: '10.0.0.99' } }, resObj, () => { passed++; });
+  }
+  assert.equal(passed, 2);
+  assert.equal(status429, 429);
+
+  // 3. Health Check
+  let healthCode = 0;
+  let healthBody = null;
+  middlewareMod.healthCheckHandler(db)({}, {
+    status(c) { healthCode = c; return { json(b) { healthBody = b; } }; }
+  });
+  assert.equal(healthCode, 200);
+  assert.equal(healthBody.status, 'ok');
+  assert.equal(healthBody.db_ok, true);
+});
+
+// ==========================================
+// 17. KIỂM THỬ MÃ HÓA AES-256-GCM (CRYPTO VAULT) & TÁCH MODULE ADMIN
+// ==========================================
+const cryptoVault = require('../server/crypto_vault');
+
+test('CryptoVault AES-256-GCM: mã hóa, giải mã, idempotent, tương thích plaintext cũ & kiểm tra 4 module Admin', () => {
+  const plain = 'EAAG_test_fb_token_1234567890_secret';
+  const enc = cryptoVault.encryptSecret(plain);
+  assert.ok(cryptoVault.isEncrypted(enc));
+  assert.notEqual(enc, plain);
+  assert.equal(cryptoVault.decryptSecret(enc), plain);
+  // Idempotent: mã hóa lại chuỗi đã mã hóa không bị mã hóa chồng 2 lớp
+  assert.equal(cryptoVault.encryptSecret(enc), enc);
+  // Tương thích ngược plaintext cũ
+  assert.equal(cryptoVault.decryptSecret('legacy_plain_token'), 'legacy_plain_token');
+
+  // Kiểm tra 3 module con tách từ admin.js tồn tại và có Object.assign(Admin, ...)
+  for (const f of ['admin-pricing.js', 'admin-catalog.js', 'admin-integrations.js']) {
+    const p = path.join(__dirname, '..', 'public', 'js', f);
+    assert.ok(fs.existsSync(p), `Thiếu file ${f}`);
+    const content = fs.readFileSync(p, 'utf8');
+    assert.ok(content.includes('Object.assign(Admin,'), `${f} phải gắn vào Admin`);
+  }
+});
+
+// ==========================================
+// 18. KIỂM THỬ AUDIT LOG & BẢO MẬT UPLOAD PORTAL
+// ==========================================
+const auditMod = require('../server/audit');
+
+test('Audit Log: ghi vết thao tác nhạy cảm (hủy đơn / thu tiền) vào SQLite chính xác', () => {
+  const id = auditMod.logAudit(
+    { user: { id: 'u_test', full_name: 'Admin Test', role: 'ADMIN' }, headers: { 'x-forwarded-for': '127.0.0.1' } },
+    { action: 'ORDER_CANCELLED', entity_type: 'ORDER', entity_id: 'ord_test_aud', entity_code: 'DH_TEST_AUD', summary: 'Hủy đơn test', old_value: 'IN_PRODUCTION', new_value: 'CANCELLED' }
+  );
+  assert.ok(id);
+  try {
+    const row = db.prepare('SELECT * FROM audit_logs WHERE id = ?').get(id);
+    assert.equal(row.action, 'ORDER_CANCELLED');
+    assert.equal(row.entity_code, 'DH_TEST_AUD');
+    assert.equal(row.user_name, 'Admin Test');
+    assert.equal(row.ip, '127.0.0.1');
+  } finally {
+    db.prepare('DELETE FROM audit_logs WHERE id = ?').run(id);
+  }
+});

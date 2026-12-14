@@ -5,6 +5,7 @@ const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { requireRole } = require('./auth');
 const { calculateOptimalPrice } = require('./pricing');
+const { encryptSecret, decryptSecret } = require('./crypto_vault');
 
 const ALLOWED_MODELS = [
   'gemini-4-hydrogen',
@@ -37,7 +38,11 @@ function getAIConfig() {
     gemini_model: 'gemini-4-hydrogen',
     gemini_system_prompt: DEFAULT_SYSTEM_PROMPT
   };
-  rows.forEach(r => { if (r.value !== null && r.value !== undefined) cfg[r.key] = r.value; });
+  rows.forEach(r => {
+    if (r.value !== null && r.value !== undefined) {
+      cfg[r.key] = r.key === 'gemini_api_key' ? decryptSecret(r.value) : r.value;
+    }
+  });
   if (!ALLOWED_MODELS.includes(cfg.gemini_model)) cfg.gemini_model = 'gemini-4-hydrogen';
   return cfg;
 }
@@ -73,7 +78,7 @@ router.put('/ai-config', requireRole('ADMIN'), (req, res) => {
 
     db.transaction(() => {
       if (gemini_api_key !== undefined && String(gemini_api_key).trim() !== '') {
-        up.run('gemini_api_key', String(gemini_api_key).trim());
+        up.run('gemini_api_key', encryptSecret(String(gemini_api_key).trim()));
       }
       if (gemini_model !== undefined) {
         const m = String(gemini_model).trim();

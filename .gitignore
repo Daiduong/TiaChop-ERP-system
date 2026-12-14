@@ -4,4 +4,6 @@ data/*.db-shm
 data/*.db-wal
 data/*.db
 data/auto_backups/
+data/.vault.key
+logs/
 uploads/*

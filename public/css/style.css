@@ -1586,3 +1586,69 @@ body {
     grid-template-columns: 1fr !important;
   }
 }
+
+/* ==================== TOAST NOTIFICATIONS (NON-BLOCKING) ==================== */
+#erp-toast-container {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+  width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.erp-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-card, #1e293b);
+  color: var(--text-main, #f1f5f9);
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.25));
+  border-left: 4px solid #38bdf8;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-line;
+  max-height: 220px;
+  overflow-y: auto;
+  animation: erpToastIn 0.22s ease-out;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.erp-toast.toast-success { border-left-color: #22c55e; }
+.erp-toast.toast-error { border-left-color: #ef4444; }
+.erp-toast.toast-warning { border-left-color: #f59e0b; }
+.erp-toast.toast-info { border-left-color: #38bdf8; }
+
+.erp-toast.toast-hide {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+.erp-toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.erp-toast-close:hover {
+  color: var(--text-main, #fff);
+}
+
+@keyframes erpToastIn {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}

@@ -4,6 +4,7 @@
 //   2. Google Apps Script Web App URL (tùy chọn nhanh cho Google Drive cá nhân)
 const crypto = require('crypto');
 const { db } = require('./db');
+const { decryptSecret } = require('./crypto_vault');
 
 (function initGDriveSettings() {
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -26,7 +27,11 @@ function getGDriveConfig() {
     gdrive_service_account_json: '',
     gdrive_apps_script_url: ''
   };
-  rows.forEach(r => { if (r.value !== null && r.value !== undefined) cfg[r.key] = r.value; });
+  rows.forEach(r => {
+    if (r.value !== null && r.value !== undefined) {
+      cfg[r.key] = r.key === 'gdrive_service_account_json' ? decryptSecret(r.value) : r.value;
+    }
+  });
   return {
     enabled: cfg.gdrive_enabled === '1',
     folder_id: String(cfg.gdrive_folder_id || '').trim(),

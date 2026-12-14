@@ -2,19 +2,17 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const apiRoutes = require('./api');
-const { initDatabase } = require('./db');
+const { db, initDatabase } = require('./db');
+const { gzipCompression, securityHeaders, createRateLimiter, healthCheckHandler, pruneOldLogs } = require('./middleware');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
-// Security headers nhẹ (không cần dependency ngoài)
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  next();
-});
+// Security headers & Nén Gzip tự động (giảm 75-80% băng thông HTML/JS/CSS/JSON)
+app.use(securityHeaders());
+app.use(gzipCompression(1024));
 
 // Middleware (hỗ trợ giới hạn CORS_ORIGINS qua biến môi trường khi chạy production)
 const allowedOrigins = String(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -23,17 +21,35 @@ app.use(allowedOrigins.length ? cors({ origin: allowedOrigins, credentials: true
 app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
 
-// Serve static frontend (cache tài nguyên ảnh/assets 7 ngày; luôn không cache file .html để trình duyệt nhận bản cập nhật JS mới nhất ngay lập tức)
+// Serve static frontend (cache ảnh/assets 7 ngày; luôn xác thực lại ETag cho .html/.js/.css để nhận bản cập nhật mới ngay khi deploy VPS)
 app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: '7d', etag: true }));
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   etag: true,
   setHeaders(res, filePath) {
     if (filePath.endsWith('.html')) {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     }
   }
 }));
+// Khóa truy cập công khai vào /uploads/portal (không phục vụ file thiết kế khách trực tiếp từ ổ cứng VPS)
+app.use('/uploads/portal', (req, res) => {
+  res.status(403).json({ error: 'File thiết kế được lưu trữ an toàn trên Google Drive, không truy cập trực tiếp qua máy chủ.' });
+});
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads'), { maxAge: '7d', etag: true }));
+
+// Health check công khai (giám sát uptime / RAM / SQLite)
+app.get('/api/health', healthCheckHandler(db));
+
+// Rate limit chống brute-force trên các endpoint đăng nhập (tối đa 15 lần / 15 phút / IP)
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng chờ 15 phút rồi thử lại.'
+});
+app.use('/api/auth/login', loginRateLimiter);
+app.use('/api/portal/auth/login', loginRateLimiter);
 
 // Mount API routes
 const adminRoutes = require('./admin'); // tạo bảng users trước
@@ -69,6 +85,7 @@ app.use('/api/cskh', auth.requireAuth, cskhRoutes);
 
 app.use('/api/auth', auth.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), adminRoutes);
+app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), require('./audit').router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), debtReminder.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), aiAssistant.router);
 app.use('/api/admin', auth.requireAuth, auth.requireRole('ADMIN'), tiers.router);
@@ -119,6 +136,20 @@ const server = app.listen(PORT, () => {
   if (typeof reorder.startAutoReorderScheduler === 'function') {
     reorder.startAutoReorderScheduler();
   }
+  // Tự mã hóa mọi token/API key plaintext còn sót lại trong SQLite (AES-256-GCM)
+  try {
+    const { migrateExistingSecrets } = require('./crypto_vault');
+    const encCount = migrateExistingSecrets(db);
+    if (encCount > 0) console.log(`🔐 [CryptoVault] Đã mã hóa AES-256-GCM cho ${encCount} secret trong SQLite.`);
+  } catch (e) { console.warn('⚠️ [CryptoVault] Migration warning:', e.message); }
+  // Tự dọn log AI quá 90 ngày mỗi 24h giữ SQLite gọn nhẹ
+  pruneOldLogs(db, 90);
+  const pruneTimer = setInterval(() => pruneOldLogs(db, 90), 24 * 3600 * 1000);
+  if (pruneTimer.unref) pruneTimer.unref();
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('⚠️ [UnhandledRejection]:', reason && reason.message ? reason.message : reason);
 });
 
 // Đóng kết nối SQLite an toàn khi tắt server (checkpoint WAL sạch sẽ)

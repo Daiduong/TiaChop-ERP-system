@@ -3000,6 +3000,44 @@
                 </button>
               </div>
             </div>
+
+            <!-- Nhật ký kiểm toán hệ thống (Audit Log) -->
+            <div class="card-panel" style="margin-top:20px;">
+              <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div>
+                  <h2 class="panel-title">📋 Nhật Ký Kiểm Toán (Audit Log)</h2>
+                  <p style="font-size:12px; color:var(--text-muted); margin-top:3px;">
+                    Ghi vết tự động ai đã hủy đơn, đổi trạng thái hoặc thu tiền — giúp Giám đốc kiểm soát minh bạch khi có nhiều nhân viên.
+                  </p>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center;">
+                  <select id="admin-audit-filter" class="form-control form-control-sm" style="width:180px;" onchange="Admin.loadAuditLogs()">
+                    <option value="">Tất cả thao tác</option>
+                    <option value="ORDER_CANCELLED">🚫 Hủy đơn hàng</option>
+                    <option value="ORDER_PAYMENT">💰 Thu tiền / Gạch nợ</option>
+                    <option value="ORDER_STATUS_CHANGED">🔄 Đổi trạng thái đơn</option>
+                  </select>
+                  <button class="btn btn-secondary btn-sm" onclick="Admin.loadAuditLogs()">🔄 Làm mới</button>
+                </div>
+              </div>
+              <div style="max-height:320px; overflow-y:auto;">
+                <table class="data-table" style="font-size:12.5px;">
+                  <thead>
+                    <tr>
+                      <th>Thời gian</th>
+                      <th>Người thực hiện</th>
+                      <th>Hành động</th>
+                      <th>Mã</th>
+                      <th>Chi tiết</th>
+                      <th>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody id="admin-audit-tbody">
+                    <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Đang tải nhật ký...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -4437,7 +4475,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261214_5';
+      var v = '20261214_6';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',
@@ -4448,6 +4486,9 @@
         '/js/cskh.js',
         '/js/fanpage_ai.js',
         '/js/admin.js',
+        '/js/admin-pricing.js',
+        '/js/admin-catalog.js',
+        '/js/admin-integrations.js',
         '/js/reports.js',
         '/js/supplier_debt.js',
         '/js/management.js',
