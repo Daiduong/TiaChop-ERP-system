@@ -5,7 +5,7 @@ const path = require('path');
 
 const COMPRESSIBLE_RE = /^(text\/|application\/json|application\/javascript|application\/xml|image\/svg\+xml)/i;
 
-// 1. Nén Gzip tự động (giảm 75-80% dung lượng HTML/JS/CSS/JSON trên VPS, không cần npm dependency)
+// 1. Nén Gzip an toàn (giảm 75-80% dung lượng JSON/HTML/JS/CSS, không can thiệp stream đã gửi header)
 function gzipCompression(minBytes = 1024) {
   return (req, res, next) => {
     const acceptEnc = String(req.headers['accept-encoding'] || '');
@@ -13,21 +13,41 @@ function gzipCompression(minBytes = 1024) {
 
     const origWrite = res.write.bind(res);
     const origEnd = res.end.bind(res);
+    const origWriteHead = res.writeHead.bind(res);
     const chunks = [];
     let bypassed = false;
+    let savedHeadArgs = null;
 
     const shouldBypass = () => {
-      if (res.headersSent) return true;
+      if (res.headersSent || res.statusCode === 204 || res.statusCode === 304) return true;
       if (res.getHeader('Content-Encoding')) return true;
       const ct = String(res.getHeader('Content-Type') || '');
       if (ct && !COMPRESSIBLE_RE.test(ct)) return true;
       return false;
     };
 
+    res.writeHead = (...args) => {
+      if (bypassed || shouldBypass()) {
+        bypassed = true;
+        return origWriteHead(...args);
+      }
+      savedHeadArgs = args;
+      return res;
+    };
+
+    const flushSavedHead = () => {
+      if (savedHeadArgs && !res.headersSent) {
+        const a = savedHeadArgs;
+        savedHeadArgs = null;
+        origWriteHead(...a);
+      }
+    };
+
     res.write = (chunk, encoding, cb) => {
       if (bypassed) return origWrite(chunk, encoding, cb);
       if (shouldBypass()) {
         bypassed = true;
+        flushSavedHead();
         return origWrite(chunk, encoding, cb);
       }
       if (chunk) {
@@ -44,6 +64,7 @@ function gzipCompression(minBytes = 1024) {
 
       if (bypassed || shouldBypass()) {
         bypassed = true;
+        flushSavedHead();
         return origEnd(chunk, encoding, cb);
       }
       if (chunk) {
@@ -52,17 +73,26 @@ function gzipCompression(minBytes = 1024) {
       const body = Buffer.concat(chunks);
       const ct = String(res.getHeader('Content-Type') || '');
       if (body.length < minBytes || (ct && !COMPRESSIBLE_RE.test(ct))) {
+        flushSavedHead();
         return origEnd(body, null, cb);
       }
 
       zlib.gzip(body, { level: 6 }, (err, compressed) => {
-        if (err || compressed.length >= body.length) {
+        if (res.writableEnded) return;
+        if (err || compressed.length >= body.length || res.headersSent) {
+          flushSavedHead();
           return origEnd(body, null, cb);
         }
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Length', compressed.length);
-        origEnd(compressed, null, cb);
+        try {
+          res.removeHeader('Content-Length');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', compressed.length);
+          flushSavedHead();
+          origEnd(compressed, null, cb);
+        } catch (_) {
+          if (!res.writableEnded) origEnd(body, null, cb);
+        }
       });
     };
 
