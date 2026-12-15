@@ -604,7 +604,17 @@ router.post('/vat-invoices', (req, res) => {
     const up = db.prepare('UPDATE orders SET vat_invoice_id = ?, vat_invoice_no = ?, vat_invoiced_at = ? WHERE id = ?');
     orders.forEach(o => up.run(id, no, date, o.id));
   })();
-  res.json({ ok: true, id });
+  // Tự động đồng bộ sang Quản lý Bảng kê công nợ nếu xuất HĐ theo bảng kê (hoặc gộp nhiều đơn)
+  let syncedStatementId = null;
+  if (mode === 'STATEMENT' || orders.length > 1) {
+    try {
+      const synced = syncStatementFromVatInvoice(id, req.user?.full_name || 'Hệ thống');
+      if (synced && synced.created) syncedStatementId = synced.statement_id;
+    } catch (e) {
+      console.warn('⚠️ [Sync Statement from VAT]:', e.message);
+    }
+  }
+  res.json({ ok: true, id, statement_id: syncedStatementId });
 });
 
 router.delete('/vat-invoices/:id', (req, res) => {
@@ -708,6 +718,100 @@ function generateStatementCode() {
   }
   return `BK_${Date.now().toString().slice(-6)}`;
 }
+
+// Tự động đồng bộ 1 Hóa đơn VAT (theo bảng kê / nhiều đơn) -> Bảng Kê Công Nợ (statements)
+function syncStatementFromVatInvoice(vatInvoiceId, createdBy = 'Hệ thống') {
+  const inv = db.prepare("SELECT * FROM vat_invoices WHERE id = ? AND status = 'ACTIVE'").get(vatInvoiceId);
+  if (!inv) return { created: false, reason: 'not_found' };
+
+  const orders = db.prepare(`
+    SELECT * FROM orders
+    WHERE vat_invoice_id = ? AND COALESCE(status, '') != 'CANCELLED'
+    ORDER BY created_at ASC
+  `).all(inv.id);
+  if (!orders.length) return { created: false, reason: 'no_orders' };
+
+  // Kiểm tra xem các đơn này đã nằm trong 1 bảng kê công nợ hợp lệ chưa
+  const placeholders = orders.map(() => '?').join(',');
+  const existingLink = db.prepare(`
+    SELECT so.statement_id FROM statement_orders so
+    JOIN statements s ON s.id = so.statement_id
+    WHERE so.order_id IN (${placeholders}) AND COALESCE(s.status, '') != 'CANCELLED'
+    LIMIT 1
+  `).get(...orders.map(o => o.id));
+  if (existingLink) return { created: false, statement_id: existingLink.statement_id, reason: 'already_exists' };
+
+  const cleanNo = String(inv.invoice_no || '').replace(/[^\w-]/g, '');
+  let code = cleanNo ? `BK_HD${cleanNo}` : generateStatementCode();
+  if (db.prepare('SELECT 1 FROM statements WHERE code = ?').get(code)) {
+    code = generateStatementCode();
+  }
+
+  const totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+  const vatAmount = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
+  const subtotal = Math.max(0, totalAmount - vatAmount);
+  const remainingAmount = orders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : Math.max(0, Number(o.remaining_amount) || 0)), 0);
+  const depositAmount = Math.max(0, totalAmount - remainingAmount);
+  const status = remainingAmount <= 0 ? 'PAID' : 'CONFIRMED';
+
+  const dateFrom = orders[0]?.created_at ? String(orders[0].created_at).slice(0, 10) : (inv.invoice_date || null);
+  const dateTo = orders[orders.length - 1]?.created_at ? String(orders[orders.length - 1].created_at).slice(0, 10) : (inv.invoice_date || null);
+  const stId = `bk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const title = `Bảng kê kèm Hóa đơn VAT số ${inv.invoice_no}`;
+
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO statements (
+        id, code, customer_id, title, date_from, date_to, item_detail,
+        orders_count, subtotal, vat_amount, total_amount, deposit_amount, remaining_amount,
+        status, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      stId, code, inv.customer_id, title, dateFrom, dateTo,
+      orders.length, subtotal, vatAmount, totalAmount, depositAmount, remainingAmount,
+      status, inv.notes || `Đồng bộ tự động từ HĐ VAT số ${inv.invoice_no} (${inv.invoice_date || ''})`,
+      createdBy || inv.created_by || 'Hệ thống'
+    );
+    const insItem = db.prepare('INSERT OR IGNORE INTO statement_orders (statement_id, order_id) VALUES (?, ?)');
+    orders.forEach(o => insItem.run(stId, o.id));
+  })();
+
+  return { created: true, statement_id: stId, code };
+}
+
+function syncAllVatStatements(createdBy = 'Hệ thống') {
+  const invs = db.prepare(`
+    SELECT v.id, v.mode, (SELECT COUNT(*) FROM orders o WHERE o.vat_invoice_id = v.id AND COALESCE(o.status, '') != 'CANCELLED') AS cnt
+    FROM vat_invoices v
+    WHERE v.status = 'ACTIVE'
+    ORDER BY v.created_at ASC
+  `).all();
+  let createdCount = 0;
+  const createdCodes = [];
+  for (const v of invs) {
+    if (v.mode === 'STATEMENT' || v.cnt > 1) {
+      const r = syncStatementFromVatInvoice(v.id, createdBy);
+      if (r.created) {
+        createdCount++;
+        createdCodes.push(r.code);
+      }
+    }
+  }
+  return { created_count: createdCount, created_codes: createdCodes };
+}
+
+// Đồng bộ 1 lần khi khởi động (idempotent, không tạo trùng)
+try { syncAllVatStatements('Hệ thống'); } catch (_) {}
+
+// API đồng bộ thủ công các HĐ VAT theo bảng kê sang Quản lý Bảng kê công nợ
+router.post('/statements/sync-from-vat', (req, res) => {
+  try {
+    const result = syncAllVatStatements(req.user?.full_name || 'Admin');
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Danh sách bảng kê đã tạo
 router.get('/statements', (req, res) => {
@@ -958,7 +1062,7 @@ router.post('/statements/:id/collect-payment', (req, res) => {
       FROM statement_orders so
       JOIN orders o ON o.id = so.order_id
       WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
-      ORDER BY o.created_at ASC, so.sort_order ASC
+      ORDER BY o.created_at ASC
     `).all(st.id);
 
     if (!orders.length) return res.status(400).json({ error: 'Bảng kê không có đơn hàng hợp lệ nào để thu tiền' });

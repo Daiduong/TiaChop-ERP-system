@@ -266,6 +266,22 @@ window.Reports = {
   stCandidateOrders: [],
   stSelectedOrderIds: new Set(),
 
+  async syncStatementsFromVat() {
+    try {
+      const res = await fetch('/api/reports/statements/sync-from-vat', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi đồng bộ từ HĐ VAT');
+      if (data.created_count > 0) {
+        alert(`✅ Đã đồng bộ thêm ${data.created_count} bảng kê từ Hóa đơn VAT (${(data.created_codes || []).join(', ')})!`);
+      } else {
+        alert('ℹ️ Tất cả Hóa đơn VAT theo bảng kê đã được đồng bộ đầy đủ rồi.');
+      }
+      await this.loadStatements();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    }
+  },
+
   async loadStatements() {
     const tbody = document.getElementById('statements-tbody');
     if (!tbody) return;
