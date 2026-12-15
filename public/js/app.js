@@ -666,6 +666,144 @@ const App = {
       .replace(/'/g, '&#39;');
   },
 
+  // Bộ phân tích câu yêu cầu in tiếng Việt dùng chung cho cả Tab Tính Giá & Modal Tạo Đơn
+  parsePrintText(rawText) {
+    const raw = String(rawText || '').trim();
+    const s = raw.toLowerCase();
+    const picked = [];
+
+    let group = 'DIGITAL';
+    let card = 'custom';
+    let productName = 'Ấn phẩm in';
+    let wMm = 148, hMm = 210, qty = 500, unit = 'tờ', pcsPerUnit = 1;
+    let paper = 'C150', sides = 2, lamination = 'NONE', material = 'HIFLEX';
+    let hasExplicitDim = false, hasExplicitQty = false, hasExplicitPaper = false, hasExplicitSides = false, hasExplicitLam = false;
+    const finishing = [];
+
+    if (/namecard|danh thiếp|card visit/.test(s)) {
+      card = 'namecard'; productName = 'Namecard C300'; wMm = 90; hMm = 54; qty = 5; unit = 'hộp'; pcsPerUnit = 100; paper = 'C300'; lamination = 'MATTE_2S';
+    } else if (/tem|sticker|decal|nhãn/.test(s)) {
+      card = 'sticker'; productName = 'Tem / Sticker Decal'; wMm = 50; hMm = 50; qty = 500; unit = 'con'; paper = 'DECAL_GIAY'; sides = 1; lamination = 'GLOSS_1S'; finishing.push('DIE_CUT_DEMI');
+    } else if (/standee|hiflex|bạt|\bpp\b|backdrop|canvas/.test(s)) {
+      group = 'LARGE_FORMAT'; card = 'banner';
+      productName = /standee/.test(s) ? 'Standee PP' : (/canvas/.test(s) ? 'Tranh Canvas' : 'Bạt Hiflex / Quảng cáo');
+      wMm = /standee/.test(s) ? 600 : 1000; hMm = /standee/.test(s) ? 1600 : 2000;
+      qty = 1; unit = /standee/.test(s) ? 'bộ' : 'tấm';
+      material = /pp\b|standee/.test(s) ? 'PP' : (/canvas/.test(s) ? 'CANVAS' : 'HIFLEX');
+    } else if (/lò xo|tài liệu|đóng cuốn/.test(s)) {
+      group = 'DOCUMENT_SPIRAL'; card = 'doc_spiral'; productName = 'Tài liệu đóng lò xo'; wMm = 210; hMm = 297; qty = 10; unit = 'cuốn';
+    } else if (/folder|bìa hồ sơ/.test(s)) {
+      group = 'OFFSET'; card = 'offset_catalog'; productName = 'Folder / Bìa hồ sơ'; wMm = 220; hMm = 310; qty = 500; unit = 'cái'; paper = 'C300';
+    } else if (/lì xì|li xi/.test(s)) {
+      group = 'OFFSET'; card = 'offset_catalog'; productName = 'Bao lì xì C150'; wMm = 80; hMm = 160; qty = 1000; unit = 'cái'; paper = 'C150';
+    } else if (/catalogue|catalog|tag/.test(s)) {
+      group = 'OFFSET'; card = 'offset_catalog'; productName = /tag/.test(s) ? 'Tag treo' : 'Catalogue A4'; wMm = 210; hMm = 297; qty = 500; unit = /tag/.test(s) ? 'cái' : 'cuốn';
+    } else if (/voucher|phiếu/.test(s)) {
+      productName = 'Voucher / Phiếu'; wMm = 70; hMm = 150; qty = 500; unit = 'phiếu'; paper = 'C300';
+    } else if (/menu/.test(s)) {
+      productName = 'Menu'; wMm = 210; hMm = 297; qty = 50; unit = 'tờ'; paper = 'C300'; lamination = 'MATTE_2S';
+    } else if (/\ba4\b/.test(s)) {
+      card = 'flyer_a4'; productName = 'Tờ rơi A4'; wMm = 210; hMm = 297; qty = 500; unit = 'tờ';
+    } else if (/\ba5\b/.test(s)) {
+      card = 'flyer_a5'; productName = 'Tờ rơi A5'; wMm = 148; hMm = 210; qty = 500; unit = 'tờ';
+    }
+
+    // Kích thước (8.5x12cm, 5x5 cm, 90x54mm, 2x3m, A3/A4/A5/A6)
+    const dimMatch = s.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/i);
+    if (dimMatch) {
+      const n1 = parseFloat(dimMatch[1].replace(',', '.'));
+      const n2 = parseFloat(dimMatch[2].replace(',', '.'));
+      const u = (dimMatch[3] || '').toLowerCase();
+      if (u === 'mm') { wMm = Math.round(n1); hMm = Math.round(n2); }
+      else if (u === 'm') { wMm = Math.round(n1 * 1000); hMm = Math.round(n2 * 1000); }
+      else if (u === 'cm' || (n1 <= 60 && n2 <= 60)) { wMm = Math.round(n1 * 10); hMm = Math.round(n2 * 10); }
+      else { wMm = Math.round(n1); hMm = Math.round(n2); }
+      if (wMm > 0 && hMm > 0) {
+        hasExplicitDim = true;
+        picked.push(`${wMm}×${hMm}mm`);
+        if (group === 'DIGITAL' && (Math.min(wMm, hMm) > 325 || Math.max(wMm, hMm) > 430)) {
+          group = 'LARGE_FORMAT'; unit = 'tấm';
+        }
+      }
+    } else if (/\ba6\b/.test(s)) {
+      wMm = 105; hMm = 148; hasExplicitDim = true; picked.push('A6');
+    } else if (/\ba3\b/.test(s)) {
+      wMm = 297; hMm = 420; hasExplicitDim = true; picked.push('A3');
+    }
+
+    // Số lượng & đơn vị
+    const cleanedForQty = s
+      .replace(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/gi, ' ')
+      .replace(/\b(?:[cfi]\s*\d{2,3}|iv\s*\d{2,3})\b/gi, ' ')
+      .replace(/\b[12]\s*mặt\b/gi, ' ')
+      .replace(/\ba[3456]\b/gi, ' ');
+    const qtyMatch = cleanedForQty.match(/(\d+(?:[.,]\d{3})+|\d+)\s*(tờ|con|cái|hộp|cuốn|bộ|tấm|phiếu|chiếc|c\b)?/);
+    if (qtyMatch) {
+      const parsedQ = parseInt(qtyMatch[1].replace(/[.,]/g, ''), 10);
+      if (parsedQ > 0 && parsedQ < 1000000) {
+        qty = parsedQ;
+        hasExplicitQty = true;
+        if (qtyMatch[2] && qtyMatch[2] !== 'c') unit = qtyMatch[2];
+        picked.push(`SL ${qty.toLocaleString('vi-VN')}`);
+      }
+    }
+    if (card === 'namecard' && unit !== 'hộp' && qty >= 100) {
+      qty = Math.max(1, Math.round(qty / 100));
+      unit = 'hộp';
+    }
+
+    // Chất liệu giấy (6 loại Decal + Couche / Fort / Ivory / Kraft)
+    if (/decal\s*nhựa\s*trong|nhựa\s*trong/.test(s)) { paper = 'DECAL_TRONG'; hasExplicitPaper = true; picked.push('Decal nhựa trong'); }
+    else if (/decal\s*nhựa|nhựa\s*sữa|decal\s*sữa|chống\s*nước/.test(s)) { paper = 'DECAL_SUA'; hasExplicitPaper = true; picked.push('Decal nhựa sữa'); }
+    else if (/xi\s*bạc|xi\s*vàng/.test(s)) { paper = 'DECAL_XIBAC'; hasExplicitPaper = true; picked.push('Decal xi bạc'); }
+    else if (/7\s*màu|hologram/.test(s)) { paper = 'DECAL_7MAU'; hasExplicitPaper = true; picked.push('Decal 7 màu'); }
+    else if (/decal\s*vỡ|tem\s*vỡ|bảo\s*hành/.test(s)) { paper = 'DECAL_VO'; hasExplicitPaper = true; picked.push('Decal vỡ'); }
+    else if (/kraft/.test(s)) { paper = 'KRAFT'; hasExplicitPaper = true; picked.push('Kraft'); }
+    else if (/ivory\s*350|iv\s*350/.test(s)) { paper = 'IV350'; hasExplicitPaper = true; picked.push('IV350'); }
+    else if (/ivory\s*300|iv\s*300|ivory/.test(s)) { paper = 'IV300'; hasExplicitPaper = true; picked.push('IV300'); }
+    else if (/ivory\s*250|iv\s*250/.test(s)) { paper = 'IV250'; hasExplicitPaper = true; picked.push('IV250'); }
+    else {
+      const pm = s.match(/\b(c115|c150|c200|c250|c300|f80|f100|f120|f250|decal)\b/i);
+      if (pm) {
+        const up = pm[1].toUpperCase();
+        paper = up === 'DECAL' ? 'DECAL_GIAY' : up;
+        hasExplicitPaper = true;
+        picked.push(paper === 'DECAL_GIAY' ? 'Decal giấy' : paper);
+      }
+    }
+
+    // Số mặt
+    if (/\b1\s*mặt\b/.test(s)) { sides = 1; hasExplicitSides = true; picked.push('1 mặt'); }
+    else if (/\b2\s*mặt\b/.test(s)) { sides = 2; hasExplicitSides = true; picked.push('2 mặt'); }
+
+    // Cán màng
+    if (/không\s*cán/.test(s)) { lamination = 'NONE'; hasExplicitLam = true; picked.push('Không cán'); }
+    else if (/cán\s*mờ|màng\s*mờ/.test(s)) { lamination = sides === 1 ? 'MATTE_1S' : 'MATTE_2S'; hasExplicitLam = true; picked.push('Cán mờ'); }
+    else if (/cán\s*bóng|màng\s*bóng/.test(s)) { lamination = sides === 1 ? 'GLOSS_1S' : 'GLOSS_2S'; hasExplicitLam = true; picked.push('Cán bóng'); }
+
+    // Gia công
+    if (/bế\s*demi|cắt\s*bế/.test(s)) { if (!finishing.includes('DIE_CUT_DEMI')) finishing.push('DIE_CUT_DEMI'); picked.push('Bế demi'); }
+    if (/bo\s*góc/.test(s)) { finishing.push('CORNER_ROUND'); picked.push('Bo góc'); }
+    if (/\bgấp\b|cấn\s*gấp/.test(s)) { finishing.push('FOLD'); picked.push('Gấp'); }
+    if (/đóng\s*ghim|bấm\s*ghim/.test(s)) { finishing.push('STAPLE_SADDLE'); picked.push('Đóng ghim'); }
+
+    const isRush = /gấp|lấy\s*liền|trong\s*ngày|24h/.test(s);
+    if (isRush) picked.push('⚡ Lấy gấp');
+
+    const pgMatch = s.match(/(\d+)\s*trang/);
+    const docPages = pgMatch ? parseInt(pgMatch[1], 10) : 80;
+    const docSize = /\ba5\b/.test(s) ? 'A5' : 'A4';
+    const docColor = /màu/.test(s) ? '2 mặt Màu' : '2 mặt Trắng Đen';
+
+    return {
+      group, card, productName, wMm, hMm, qty, unit, pcsPerUnit,
+      paper, sides, lamination, finishing, material, isRush,
+      docPages, docSize, docColor,
+      hasExplicitDim, hasExplicitQty, hasExplicitPaper, hasExplicitSides, hasExplicitLam,
+      picked
+    };
+  },
+
   // Hệ thống Toast Notification hiện đại (không chặn màn hình như alert())
   toast(message, type = 'auto', durationMs) {
     const text = String(message ?? '').trim();

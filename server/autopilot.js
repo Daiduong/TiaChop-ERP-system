@@ -384,30 +384,143 @@ async function processVietQrPayment({ amount, content, refCode, provider = 'VIET
     if (dup) return { duplicate: true, message: 'Giao dịch này đã được ghi nhận trước đó' };
   }
 
-  // Tìm mã đơn hàng trong nội dung chuyển khoản (hỗ trợ cả WP_12345678, WP12345678, DH_12345678, DH12345678)
+  // Tìm mã đơn hàng / báo giá (WP, DH, BG) HOẶC mã bảng kê công nợ (BK) trong nội dung chuyển khoản
   let order = null;
+  let statement = null;
   const rawContent = String(content || '').trim();
-  const candidates = [];
-  if (orderCodeOverride) candidates.push(String(orderCodeOverride).trim());
-  const matches = rawContent.match(/(?:WP|DH)[_\-\s]?\d{4,12}/gi) || [];
-  matches.forEach(m => {
+  const orderCandidates = [];
+  const bkCandidates = [];
+  if (orderCodeOverride) {
+    const ov = String(orderCodeOverride).trim().toUpperCase();
+    if (ov.startsWith('BK')) bkCandidates.push(ov);
+    else orderCandidates.push(ov);
+  }
+
+  const orderMatches = rawContent.match(/(?:WP|DH|BG)[_\-\s]?\d{4,12}/gi) || [];
+  orderMatches.forEach(m => {
     const clean = m.toUpperCase().replace(/[\s\-]/g, '');
-    candidates.push(clean);
-    if (!clean.includes('_')) candidates.push(clean.slice(0, 2) + '_' + clean.slice(2));
+    orderCandidates.push(clean);
+    if (!clean.includes('_')) orderCandidates.push(clean.slice(0, 2) + '_' + clean.slice(2));
   });
 
-  for (const code of [...new Set(candidates)]) {
+  const bkMatches = rawContent.match(/\bBK[A-Z0-9_\-]{2,20}\b/gi) || [];
+  bkMatches.forEach(m => {
+    const norm = m.toUpperCase().replace(/[\s\-]/g, '');
+    bkCandidates.push(norm);
+    bkCandidates.push(norm.replace(/_/g, ''));
+  });
+
+  for (const code of [...new Set(orderCandidates)]) {
     order = db.prepare('SELECT * FROM orders WHERE UPPER(code) = UPPER(?)').get(code);
     if (order) break;
   }
 
+  if (!order && bkCandidates.length > 0) {
+    for (const bkCode of [...new Set(bkCandidates)]) {
+      const stripped = bkCode.replace(/_/g, '');
+      statement = db.prepare(`
+        SELECT s.*, c.name AS customer_name
+        FROM statements s
+        LEFT JOIN customers c ON c.id = s.customer_id
+        WHERE COALESCE(s.status, '') != 'CANCELLED'
+          AND (UPPER(s.code) = UPPER(?) OR UPPER(REPLACE(s.code, '_', '')) = UPPER(?))
+        ORDER BY s.created_at DESC LIMIT 1
+      `).get(bkCode, stripped);
+      if (statement) break;
+    }
+  }
+
   const logId = 'wh_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+
+  // Trường hợp 1: Khách quét VietQR thanh toán theo BẢNG KÊ CÔNG NỢ (BK...)
+  if (!order && statement) {
+    const stOrders = db.prepare(`
+      SELECT o.* FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+        AND o.payment_status != 'PAID' AND COALESCE(o.remaining_amount, 0) > 0
+      ORDER BY o.created_at ASC
+    `).all(statement.id);
+
+    let left = payAmount;
+    const paidCodes = [];
+    db.transaction(() => {
+      stOrders.forEach((o, idx) => {
+        if (left <= 0) return;
+        const oRem = Math.max(0, Math.round(Number(o.remaining_amount) || 0));
+        if (oRem <= 0) return;
+        const alloc = Math.min(left, oRem);
+        const txId = `tx_vqr_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+        const txRef = cleanRef ? (idx === 0 ? cleanRef : `${cleanRef}_${idx + 1}`) : txId;
+
+        db.prepare(`
+          INSERT INTO transactions (id, type, order_id, amount, payment_method, ref_code, category, notes, transaction_date)
+          VALUES (?, 'INCOME_PAYMENT', ?, ?, 'BANK_TRANSFER', ?, 'VietQR Bảng Kê', ?, CURRENT_TIMESTAMP)
+        `).run(txId, o.id, alloc, txRef, `[VietQR Bảng kê ${statement.code}] ${rawContent}`);
+
+        const totalPaid = db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM transactions WHERE order_id = ? AND type LIKE 'INCOME%'").get(o.id).s;
+        const newRem = Math.max(0, Math.round(Number(o.total_selling) || 0) - totalPaid);
+        const newPaySt = newRem <= 0 ? 'PAID' : (totalPaid > 0 ? 'PARTIAL' : 'UNPAID');
+        db.prepare(`
+          UPDATE orders SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(totalPaid, newRem, newPaySt, o.id);
+
+        left -= alloc;
+        paidCodes.push(o.code);
+      });
+
+      const newStRem = db.prepare(`
+        SELECT COALESCE(SUM(CASE WHEN o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) AS r
+        FROM statement_orders so
+        JOIN orders o ON o.id = so.order_id
+        WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+      `).get(statement.id).r;
+      const newStDep = Math.max(0, Math.round(Number(statement.total_amount) || 0) - newStRem);
+      const newStStatus = newStRem <= 0 ? 'PAID' : statement.status;
+
+      db.prepare(`
+        UPDATE statements SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(newStDep, newStRem, newStStatus, statement.id);
+
+      db.prepare(`
+        INSERT INTO payment_webhook_logs (id, provider, order_id, order_code, amount, ref_code, status, raw_content)
+        VALUES (?, ?, ?, ?, ?, ?, 'MATCHED', ?)
+      `).run(logId, provider, statement.id, statement.code, payAmount, cleanRef || logId, rawContent.slice(0, 500));
+    })();
+
+    const stAfter = db.prepare('SELECT status, remaining_amount, deposit_amount FROM statements WHERE id = ?').get(statement.id);
+    try {
+      require('./audit').logAudit(null, {
+        action: 'STATEMENT_PAYMENT',
+        entity_type: 'STATEMENT',
+        entity_id: statement.id,
+        entity_code: statement.code,
+        summary: `[VietQR Tự động] Thu ${payAmount.toLocaleString('vi-VN')} đ theo bảng kê ${statement.code} — gạch nợ ${paidCodes.length} đơn`,
+        new_value: { collected: payAmount, paid_orders: paidCodes, status: stAfter.status }
+      });
+    } catch (_) {}
+
+    return {
+      matched: true,
+      matched_type: 'STATEMENT',
+      statement_id: statement.id,
+      statement_code: statement.code,
+      paid_orders: paidCodes,
+      paid_orders_count: paidCodes.length,
+      deposit_amount: stAfter.deposit_amount,
+      remaining_amount: stAfter.remaining_amount,
+      payment_status: stAfter.status
+    };
+  }
+
   if (!order) {
     db.prepare(`
       INSERT INTO payment_webhook_logs (id, provider, order_id, order_code, amount, ref_code, status, raw_content)
       VALUES (?, ?, NULL, ?, ?, ?, 'UNMATCHED', ?)
-    `).run(logId, provider, candidates[0] || '', payAmount, cleanRef, rawContent.slice(0, 500));
-    return { matched: false, message: 'Không tìm thấy mã đơn hàng tương ứng trong nội dung chuyển khoản' };
+    `).run(logId, provider, orderCandidates[0] || bkCandidates[0] || '', payAmount, cleanRef, rawContent.slice(0, 500));
+    return { matched: false, message: 'Không tìm thấy mã đơn hàng / bảng kê tương ứng trong nội dung chuyển khoản' };
   }
 
   const cfg = getAutopilotSettings();
@@ -416,7 +529,9 @@ async function processVietQrPayment({ amount, content, refCode, provider = 'VIET
   const totalSelling = Math.round(Number(order.total_selling) || 0);
   const newRemaining = Math.max(0, totalSelling - newPaid);
   const newPayStatus = newRemaining <= 0 ? 'PAID' : 'PARTIAL';
-  const shouldAutoConfirm = cfg.autopilot_auto_confirm_on_paid === '1' && order.status === 'PENDING_REVIEW';
+  const isQuote = order.type === 'QUOTE';
+  const shouldAutoConfirm = cfg.autopilot_auto_confirm_on_paid === '1' && (order.status === 'PENDING_REVIEW' || order.status === 'QUOTE_SENT' || isQuote);
+  const nextOrderType = (isQuote && shouldAutoConfirm) ? 'ORDER' : order.type;
   const nextOrderStatus = shouldAutoConfirm ? 'ORDER_CONFIRMED' : order.status;
 
   db.transaction(() => {
@@ -427,9 +542,9 @@ async function processVietQrPayment({ amount, content, refCode, provider = 'VIET
 
     db.prepare(`
       UPDATE orders
-      SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+      SET type = ?, deposit_amount = ?, remaining_amount = ?, payment_status = ?, status = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(newPaid, newRemaining, newPayStatus, nextOrderStatus, order.id);
+    `).run(nextOrderType, newPaid, newRemaining, newPayStatus, nextOrderStatus, order.id);
 
     db.prepare(`
       INSERT INTO payment_webhook_logs (id, provider, order_id, order_code, amount, ref_code, status, raw_content)

@@ -229,7 +229,9 @@ router.get('/info', (req, res) => {
       database_size_bytes: stats.size,
       database_size_mb: (stats.size / (1024 * 1024)).toFixed(2),
       last_modified: stats.mtime,
-      table_counts: tableCounts
+      table_counts: tableCounts,
+      gdrive_configured: gdrive.getGDriveConfig().is_configured,
+      gdrive_folder_id: gdrive.getGDriveConfig().folder_id || ''
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

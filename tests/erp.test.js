@@ -771,3 +771,75 @@ test('Referrer Commission: đầy đủ cột referrer/commission trên bảng c
   assert.ok(oCols.includes('commission_status'));
   assert.ok(oCols.includes('commission_paid_at'));
 });
+
+// ==========================================
+// 20. KIỂM THỬ VIETQR TỰ GẠCH NỢ BẢNG KÊ (BK) & BÁO GIÁ (BG) + PARTIALS MODALS
+// ==========================================
+test('VietQR Statement & Quote Auto-Match + Modals Partial: tự gạch nợ bảng kê BK và chuyển báo giá BG sang đơn hàng', async () => {
+  const cust = db.prepare('SELECT id FROM customers LIMIT 1').get();
+  const ts = Date.now();
+  const ordId = `ord_bk_vqr_${ts}`;
+  const stId = `bk_vqr_${ts}`;
+  const stCode = `BK_TEST_${String(ts).slice(-4)}`;
+  const bgId = `bg_vqr_${ts}`;
+  const bgCode = `BG_${String(ts).slice(-6)}`;
+  const refBk = `REF_BK_${ts}`;
+  const refBg = `REF_BG_${ts}`;
+
+  db.prepare(`
+    INSERT INTO orders (id, code, type, customer_id, status, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount, payment_status)
+    VALUES (?, ?, 'ORDER', ?, 'ORDER_CONFIRMED', 500000, 300000, 200000, 0, 500000, 'UNPAID')
+  `).run(ordId, `DH_BK_${String(ts).slice(-5)}`, cust.id);
+  db.prepare(`
+    INSERT INTO statements (id, code, customer_id, title, orders_count, subtotal, vat_amount, total_amount, deposit_amount, remaining_amount, status)
+    VALUES (?, ?, ?, 'Bảng kê test VietQR', 1, 500000, 0, 500000, 0, 500000, 'CONFIRMED')
+  `).run(stId, stCode, cust.id);
+  db.prepare('INSERT INTO statement_orders (statement_id, order_id) VALUES (?, ?)').run(stId, ordId);
+
+  db.prepare(`
+    INSERT INTO orders (id, code, type, customer_id, status, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount, payment_status)
+    VALUES (?, ?, 'QUOTE', ?, 'QUOTE_SENT', 400000, 200000, 200000, 0, 400000, 'UNPAID')
+  `).run(bgId, bgCode, cust.id);
+
+  try {
+    // 1. Test VietQR thanh toán bảng kê BK (bỏ dấu gạch dưới giống ngân hàng thật)
+    const rBk = await autopilot.processVietQrPayment({
+      amount: 500000,
+      content: `TT ${stCode.replace(/_/g, '')}`,
+      refCode: refBk,
+      provider: 'SEPAY_TEST'
+    });
+    assert.equal(rBk.matched, true);
+    assert.equal(rBk.matched_type, 'STATEMENT');
+    assert.equal(rBk.paid_orders_count, 1);
+    assert.equal(rBk.payment_status, 'PAID');
+    assert.equal(db.prepare('SELECT payment_status FROM orders WHERE id = ?').get(ordId).payment_status, 'PAID');
+
+    // 2. Test VietQR cọc Báo giá BG -> tự chuyển thành ORDER + ORDER_CONFIRMED
+    const rBg = await autopilot.processVietQrPayment({
+      amount: 200000,
+      content: `COC ${bgCode.replace('_', '')}`,
+      refCode: refBg,
+      provider: 'SEPAY_TEST'
+    });
+    assert.equal(rBg.matched, true);
+    assert.equal(rBg.payment_status, 'PARTIAL');
+    const bgAfter = db.prepare('SELECT type, status, remaining_amount FROM orders WHERE id = ?').get(bgId);
+    assert.equal(bgAfter.type, 'ORDER');
+    assert.equal(bgAfter.status, 'ORDER_CONFIRMED');
+    assert.equal(bgAfter.remaining_amount, 200000);
+
+    // 3. Kiểm tra partial modals.html tồn tại & index.html có thẻ INCLUDE
+    const modalsPath = path.join(__dirname, '..', 'public', 'partials', 'modals.html');
+    const indexPath = path.join(__dirname, '..', 'public', 'index.html');
+    assert.ok(fs.existsSync(modalsPath));
+    assert.ok(fs.readFileSync(modalsPath, 'utf8').includes('id="modal-order"'));
+    assert.ok(fs.readFileSync(indexPath, 'utf8').includes('<!-- INCLUDE:partials/modals.html -->'));
+  } finally {
+    db.prepare('DELETE FROM transactions WHERE order_id IN (?, ?)').run(ordId, bgId);
+    db.prepare('DELETE FROM payment_webhook_logs WHERE ref_code IN (?, ?)').run(refBk, refBg);
+    db.prepare('DELETE FROM statement_orders WHERE statement_id = ?').run(stId);
+    db.prepare('DELETE FROM statements WHERE id = ?').run(stId);
+    db.prepare('DELETE FROM orders WHERE id IN (?, ?)').run(ordId, bgId);
+  }
+});

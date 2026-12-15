@@ -1495,119 +1495,32 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
     }
   },
 
-  // ⚡ Phân tích nhanh 1 câu khách nhắn tiếng Việt -> tự điền toàn bộ form tính giá
+  // ⚡ Phân tích nhanh 1 câu khách nhắn tiếng Việt -> tự điền toàn bộ form tính giá (dùng chung App.parsePrintText)
   parseQuickQuoteText() {
     const raw = (document.getElementById('erp-quick-parse-input')?.value || '').trim();
     const noteEl = document.getElementById('erp-quick-parse-note');
     if (!raw) return;
-    const s = raw.toLowerCase();
 
-    // 1. Nhận diện nhóm sản phẩm
-    if (/namecard|danh thiếp|card visit/.test(s)) this.selectErpProductCard('namecard');
-    else if (/tem|sticker|decal|nhãn/.test(s)) this.selectErpProductCard('sticker');
-    else if (/standee|hiflex|bạt|\bpp\b|backdrop|canvas/.test(s)) this.selectErpProductCard('banner');
-    else if (/lò xo|tài liệu|đóng cuốn/.test(s)) this.selectErpProductCard('doc_spiral');
-    else if (/folder|bao thư|catalogue|lì xì|tag/.test(s)) this.selectErpProductCard('offset_catalog');
-    else if (/\ba4\b/.test(s)) this.selectErpProductCard('flyer_a4');
-    else if (/\ba5\b/.test(s)) this.selectErpProductCard('flyer_a5');
-    else this.selectErpProductCard('custom');
+    const p = this.parsePrintText(raw);
+    this.selectErpProductCard(p.card || 'custom');
 
-    const picked = [];
-
-    // 2. Kích thước (VD: 8.5x12cm, 5x5 cm, 90x54mm, A4, A5, A6)
-    const dimMatch = s.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/i);
-    if (dimMatch) {
-      const n1 = parseFloat(dimMatch[1].replace(',', '.'));
-      const n2 = parseFloat(dimMatch[2].replace(',', '.'));
-      const u = (dimMatch[3] || '').toLowerCase();
-      let wMm, hMm;
-      if (u === 'mm') { wMm = Math.round(n1); hMm = Math.round(n2); }
-      else if (u === 'm') { wMm = Math.round(n1 * 1000); hMm = Math.round(n2 * 1000); }
-      else if (u === 'cm' || (n1 <= 60 && n2 <= 60)) { wMm = Math.round(n1 * 10); hMm = Math.round(n2 * 10); }
-      else { wMm = Math.round(n1); hMm = Math.round(n2); }
-      if (wMm > 0 && hMm > 0) {
-        document.getElementById('calc-width').value = wMm;
-        document.getElementById('calc-height').value = hMm;
-        picked.push(`${wMm}×${hMm}mm`);
-      }
-    } else if (/\ba6\b/.test(s)) {
-      document.getElementById('calc-width').value = 105;
-      document.getElementById('calc-height').value = 148;
-      picked.push('A6');
-    } else if (/\ba3\b/.test(s)) {
-      document.getElementById('calc-width').value = 297;
-      document.getElementById('calc-height').value = 420;
-      picked.push('A3');
+    if (p.hasExplicitDim && p.wMm > 0 && p.hMm > 0) {
+      document.getElementById('calc-width').value = p.wMm;
+      document.getElementById('calc-height').value = p.hMm;
     }
-
-    // 3. Số lượng (bỏ qua phần kích thước & định lượng giấy)
-    const cleanedForQty = s
-      .replace(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/gi, ' ')
-      .replace(/\b[cf]\s*\d{2,3}\b/gi, ' ')
-      .replace(/\b[12]\s*mặt\b/gi, ' ')
-      .replace(/\ba[3456]\b/gi, ' ');
-    const qtyMatch = cleanedForQty.match(/(\d+(?:[.,]\d{3})+|\d+)\s*(tờ|con|cái|hộp|cuốn|bộ|tấm|phiếu|chiếc|c\b)?/);
-    if (qtyMatch) {
-      const q = parseInt(qtyMatch[1].replace(/[.,]/g, ''), 10);
-      if (q > 0 && q < 1000000) {
-        document.getElementById('calc-quantity').value = q;
-        picked.push(`SL ${q.toLocaleString('vi-VN')}`);
-      }
+    if (p.hasExplicitQty && p.qty > 0) {
+      document.getElementById('calc-quantity').value = p.qty;
     }
+    if (p.hasExplicitPaper) this.onErpQuickPaperChange(p.paper);
+    if (p.hasExplicitSides) this.setErpQuickSides(p.sides);
+    if (p.hasExplicitLam) this.setErpQuickLam(p.lamination);
 
-    // 4. Giấy (phân biệt rõ Decal giấy vs Decal nhựa sữa / trong / xi bạc / 7 màu / vỡ)
-    if (/decal\s*nhựa\s*trong|nhựa\s*trong/.test(s)) {
-      this.onErpQuickPaperChange('DECAL_TRONG'); picked.push('Decal nhựa trong');
-    } else if (/decal\s*nhựa|nhựa\s*sữa|decal\s*sữa|chống\s*nước/.test(s)) {
-      this.onErpQuickPaperChange('DECAL_SUA'); picked.push('Decal nhựa sữa');
-    } else if (/xi\s*bạc|xi\s*vàng/.test(s)) {
-      this.onErpQuickPaperChange('DECAL_XIBAC'); picked.push('Decal xi bạc');
-    } else if (/7\s*màu|hologram/.test(s)) {
-      this.onErpQuickPaperChange('DECAL_7MAU'); picked.push('Decal 7 màu');
-    } else if (/decal\s*vỡ|tem\s*vỡ|bảo\s*hành/.test(s)) {
-      this.onErpQuickPaperChange('DECAL_VO'); picked.push('Decal vỡ');
-    } else {
-      const paperMatch = s.match(/\b(c115|c150|c200|c250|c300|f80|decal)\b/i);
-      if (paperMatch) {
-        const rawP = paperMatch[1].toUpperCase();
-        const pCode = rawP === 'DECAL' ? 'DECAL_GIAY' : rawP;
-        this.onErpQuickPaperChange(pCode);
-        picked.push(pCode === 'DECAL_GIAY' ? 'Decal giấy' : pCode);
-      }
-    }
-
-    // 5. Số mặt
-    const sides = /\b1\s*mặt\b/.test(s) ? 1 : (/\b2\s*mặt\b/.test(s) ? 2 : null);
-    if (sides) {
-      this.setErpQuickSides(sides);
-      picked.push(`${sides} mặt`);
-    }
-
-    // 6. Cán màng
-    if (/cán\s*mờ|màng\s*mờ/.test(s)) {
-      this.setErpQuickLam(sides === 1 ? 'MATTE_1S' : 'MATTE_2S');
-      picked.push('Cán mờ');
-    } else if (/cán\s*bóng|màng\s*bóng/.test(s)) {
-      this.setErpQuickLam(sides === 1 ? 'GLOSS_1S' : 'GLOSS_2S');
-      picked.push('Cán bóng');
-    }
-
-    // 7. Gia công
     const g = this.state.pricingGroup === 'OFFSET' ? 'OFFSET' : 'DIGITAL';
-    const setFin = (code, on) => {
+    p.finishing.forEach(code => {
       const cb = document.querySelector(`.pricing-group-fields[data-group="${g}"] input[type="checkbox"][value="${code}"]`);
-      if (cb) cb.checked = on;
-    };
-    if (/bế\s*demi|cắt\s*bế/.test(s)) { setFin('DIE_CUT_DEMI', true); picked.push('Bế demi'); }
-    if (/bo\s*góc/.test(s)) { setFin('CORNER_ROUND', true); picked.push('Bo góc'); }
-    if (/\bgấp\b|cấn\s*gấp/.test(s)) { setFin('FOLD', true); picked.push('Gấp'); }
-    if (/đóng\s*ghim|bấm\s*ghim/.test(s)) { setFin('STAPLE_SADDLE', true); picked.push('Đóng ghim'); }
-
-    // 8. Lấy gấp
-    if (/gấp|lấy\s*liền|trong\s*ngày|24h/.test(s)) {
-      this.setErpDeliverySpeed('rush');
-      picked.push('⚡ Lấy gấp');
-    }
+      if (cb) cb.checked = true;
+    });
+    if (p.isRush) this.setErpDeliverySpeed('rush');
 
     this.syncQuickSpecsFromForm();
     this.updateErpSpecSummary();
@@ -1615,7 +1528,7 @@ Cảm ơn Quý khách đã tin tưởng đồng hành cùng ${companyName}!`;
 
     if (noteEl) {
       noteEl.style.display = 'block';
-      noteEl.textContent = picked.length ? `✅ Đã tự điền: ${picked.join(' • ')}` : '⚠️ Chưa nhận ra thông số — bạn có thể chỉnh trực tiếp bên dưới.';
+      noteEl.textContent = p.picked.length ? `✅ Đã tự điền: ${p.picked.join(' • ')}` : '⚠️ Chưa nhận ra thông số — bạn có thể chỉnh trực tiếp bên dưới.';
     }
   },
 

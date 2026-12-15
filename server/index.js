@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
 const path = require('path');
 const apiRoutes = require('./api');
 const { db, initDatabase } = require('./db');
@@ -21,7 +22,31 @@ app.use(allowedOrigins.length ? cors({ origin: allowedOrigins, credentials: true
 app.use(express.json({ limit: '15mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true }));
 
+// Server-Side Include (SSI) cho public/index.html + public/partials/modals.html (tự nhận thay đổi theo mtime, không thêm request phía trình duyệt)
+const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
+const MODALS_HTML_PATH = path.join(__dirname, '..', 'public', 'partials', 'modals.html');
+let indexHtmlCache = { mtimeKey: '', html: '' };
+function renderIndexHtml() {
+  const s1 = fs.statSync(INDEX_HTML_PATH).mtimeMs;
+  const s2 = fs.existsSync(MODALS_HTML_PATH) ? fs.statSync(MODALS_HTML_PATH).mtimeMs : 0;
+  const key = `${s1}_${s2}`;
+  if (indexHtmlCache.mtimeKey === key && indexHtmlCache.html) return indexHtmlCache.html;
+  let html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  if (html.includes('<!-- INCLUDE:partials/modals.html -->') && fs.existsSync(MODALS_HTML_PATH)) {
+    const modals = fs.readFileSync(MODALS_HTML_PATH, 'utf8');
+    html = html.replace('<!-- INCLUDE:partials/modals.html -->', modals);
+  }
+  indexHtmlCache = { mtimeKey: key, html };
+  return html;
+}
+function sendRenderedIndex(req, res) {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.send(renderIndexHtml());
+}
+
 // Serve static frontend (cache ảnh/assets 7 ngày; luôn xác thực lại ETag cho .html/.js/.css để nhận bản cập nhật mới ngay khi deploy VPS)
+app.get(['/', '/index.html'], sendRenderedIndex);
 app.use('/assets', express.static(path.join(__dirname, '..', 'public', 'assets'), { maxAge: '7d', etag: true }));
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   etag: true,
@@ -104,9 +129,9 @@ app.use('/api', (req, res) => {
   res.status(404).json({ error: `API không tồn tại: ${req.method} ${req.originalUrl}` });
 });
 
-// Fallback to index.html for SPA
+// Fallback to rendered index.html for SPA
 app.use((req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+  sendRenderedIndex(req, res);
 });
 
 // Global error handler: đảm bảo mọi lỗi bất ngờ trên /api/* đều trả JSON gọn, không lộ stack trace

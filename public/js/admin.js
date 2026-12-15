@@ -314,10 +314,63 @@ window.Admin = {
           <span>💰 Thu chi: <strong>${data.table_counts.transactions}</strong></span>
         </div>
       `;
+      const gdBox = document.getElementById('admin-backup-gdrive-box');
+      if (gdBox) {
+        if (data.gdrive_configured) {
+          gdBox.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong style="color:#4ade80;">☁️ Auto-Backup Google Drive: ĐANG BẬT (23:00 hàng ngày)</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Tự đẩy bản <code>[ERP-Backup] tiachop_erp_auto_YYYY-MM-DD.db</code> lên Google Drive${data.gdrive_folder_id ? ` (Folder: <code>${this.esc(data.gdrive_folder_id)}</code>)` : ''}.</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.openGDriveSettings()">⚙️ Sửa cấu hình Drive</button>
+            </div>`;
+        } else {
+          gdBox.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong style="color:#fbbf24;">⚠️ Chưa bật Google Drive Off-site Backup</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Hiện chỉ sao lưu tự động trên ổ cứng VPS (<code>data/auto_backups/</code>). Bật Google Drive để chống mất dữ liệu 100%!</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openGDriveSettings()">⚙️ Cài Đặt Google Drive</button>
+            </div>`;
+        }
+      }
     } catch (err) {
       el.innerHTML = `<span style="color:var(--accent-rose);">Lỗi kết nối cơ sở dữ liệu: ${err.message}</span>`;
     }
     this.loadAuditLogs();
+  },
+
+  openGDriveSettings() {
+    this.switchSub('settings');
+    setTimeout(() => {
+      const el = document.getElementById('admin-gdrive-enabled-chk');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 150);
+  },
+
+  async runAutoBackupNow() {
+    const btn = document.getElementById('btn-admin-backup-now');
+    const out = document.getElementById('admin-backup-now-result');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang sao lưu...'; }
+    if (out) out.innerHTML = '<span style="color:#38bdf8;">⏳ Đang sao lưu SQLite & đồng bộ Google Drive...</span>';
+    try {
+      const res = await fetch('/api/admin/backup/auto-run', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi sao lưu');
+      const driveTxt = data.drive_url
+        ? ` • ☁️ <a href="${this.esc(data.drive_url)}" target="_blank" rel="noopener" style="color:#38bdf8; text-decoration:underline;">Xem file trên Google Drive</a>`
+        : ' • (Chưa cấu hình Google Drive — mới lưu trên VPS)';
+      if (out) {
+        out.innerHTML = `<span style="color:#4ade80; font-weight:600;">✅ Đã sao lưu ${this.esc(data.file)} (${this.esc(data.size_mb)} MB)</span>${driveTxt}`;
+      }
+      this.loadDbInfo();
+    } catch (err) {
+      if (out) out.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '☁️ Sao Lưu Ngay (VPS + Drive)'; }
+    }
   },
 
   async loadAuditLogs() {
