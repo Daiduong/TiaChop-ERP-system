@@ -123,7 +123,8 @@ function loadDebt(customerId, from, to, includePaid, itemDetail = false) {
     LEFT JOIN customer_contacts ct ON o.contact_id = ct.id
     WHERE o.customer_id = ? AND o.type = 'ORDER' AND o.status != 'CANCELLED'`;
   const params = [customerId];
-  if (!includePaid) sql += " AND o.payment_status != 'PAID'";
+  // Bảng công nợ & Giấy đề nghị thanh toán chỉ lấy các đơn chưa thanh toán (còn nợ > 0)
+  sql += " AND o.payment_status != 'PAID' AND COALESCE(o.remaining_amount, 0) > 0";
   if (from) { sql += ' AND date(o.created_at) >= date(?)'; params.push(from); }
   if (to) { sql += ' AND date(o.created_at) <= date(?)'; params.push(to); }
   sql += ' ORDER BY o.created_at ASC';
@@ -275,7 +276,7 @@ function periodText(from, to) {
 function parseQuery(req) {
   const { customer_id, from, to } = req.query;
   const { tpl, custom } = getTemplate(customer_id);
-  const includePaid = req.query.include_paid != null ? req.query.include_paid === '1' : !!tpl.include_paid;
+  const includePaid = false;
   const itemDetail = req.query.item_detail === '1';
   return { customer_id, from, to, tpl, custom, includePaid, itemDetail };
 }
@@ -745,10 +746,8 @@ router.get('/statements/candidate-orders', (req, res) => {
     const params = [customer_id];
     if (from) { where.push("date(o.created_at, '+7 hours') >= ?"); params.push(from); }
     if (to) { where.push("date(o.created_at, '+7 hours') <= ?"); params.push(to); }
-    if (include_paid !== '1') {
-      where.push("(o.payment_status != 'PAID' OR o.id IN (SELECT order_id FROM statement_orders WHERE statement_id = ?))");
-      params.push(statement_id || '');
-    }
+    where.push("((o.payment_status != 'PAID' AND COALESCE(o.remaining_amount, 0) > 0) OR o.id IN (SELECT order_id FROM statement_orders WHERE statement_id = ?))");
+    params.push(statement_id || '');
 
     const orders = db.prepare(`
       SELECT o.*, cc.name AS contact_name,

@@ -52,7 +52,7 @@ window.Reports = {
     const f = document.getElementById('rp-from').value, t = document.getElementById('rp-to').value;
     if (f) p.set('from', f);
     if (t) p.set('to', t);
-    p.set('include_paid', document.getElementById('rp-include-paid').checked ? '1' : '0');
+    p.set('include_paid', '0');
     p.set('item_detail', document.getElementById('rp-item-detail')?.checked ? '1' : '0');
     return p;
   },
@@ -123,7 +123,7 @@ window.Reports = {
         <div><label class="form-label">Chữ ký bên trái</label><input class="form-control" id="tpl-sigl" value="${e(t.signature_left)}"></div>
         <div><label class="form-label">Chữ ký bên phải</label><input class="form-control" id="tpl-sigr" value="${e(t.signature_right)}"></div>
         <label style="font-size:12px"><input type="checkbox" id="tpl-sig" ${t.show_signature ? 'checked' : ''}> Hiển thị khối chữ ký</label>
-        <label style="font-size:12px"><input type="checkbox" id="tpl-paid" ${t.include_paid ? 'checked' : ''}> Mặc định gồm cả đơn đã thanh toán</label>
+        <span style="font-size:12px; color:var(--accent-amber);">🔒 Bảng công nợ chỉ lấy các đơn chưa thanh toán</span>
       </div>
       <div style="display:flex;gap:8px;margin-top:12px">
         <button class="btn btn-primary btn-sm" id="tpl-save" onclick="Reports.saveTemplate()">💾 Lưu Template</button>
@@ -139,7 +139,7 @@ window.Reports = {
       pr_intro: v('tpl-intro'), bank_info: v('tpl-bank'), footer_note: v('tpl-footer'),
       signature_left: v('tpl-sigl'), signature_right: v('tpl-sigr'),
       show_signature: document.getElementById('tpl-sig').checked,
-      include_paid: document.getElementById('tpl-paid').checked,
+      include_paid: false,
       columns: [...document.querySelectorAll('.tpl-col:checked')].map(i => i.value),
     };
     if (!body.columns.length) { alert('Chọn ít nhất 1 cột'); return; }
@@ -398,7 +398,8 @@ window.Reports = {
       document.getElementById('st-from').value = st.date_from || '';
       document.getElementById('st-to').value = st.date_to || '';
       document.getElementById('st-notes').value = st.notes || '';
-      document.getElementById('st-include-paid').checked = true;
+      const stPaid = document.getElementById('st-include-paid');
+      if (stPaid) stPaid.checked = false;
       (st.order_ids || []).forEach(id => this.stSelectedOrderIds.add(id));
       document.getElementById('modal-statement').classList.add('active');
       await this.loadStatementCandidates(true);
@@ -412,7 +413,8 @@ window.Reports = {
       document.getElementById('st-from').value = '';
       document.getElementById('st-to').value = '';
       document.getElementById('st-notes').value = '';
-      document.getElementById('st-include-paid').checked = false;
+      const stPaid = document.getElementById('st-include-paid');
+      if (stPaid) stPaid.checked = false;
       document.getElementById('modal-statement').classList.add('active');
       if (custSel.value) await this.loadStatementCandidates(false);
       else {
