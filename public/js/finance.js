@@ -70,7 +70,7 @@ Object.assign(App, {
             </td>
             <td>
               <span class="badge ${t.type.includes('INCOME') ? 'badge-paid' : 'badge-unpaid'}">
-                ${t.type === 'INCOME_DEPOSIT' ? 'Cọc Đơn' : (t.type === 'INCOME_BALANCE' ? 'Tất Toán' : 'Chi Xưởng')}
+                ${t.type === 'INCOME_DEPOSIT' ? 'Cọc Đơn' : (t.type === 'INCOME_BALANCE' ? 'Tất Toán' : (t.type === 'EXPENSE_COMMISSION' ? 'Chi HH GT' : (t.type.includes('INCOME') ? 'Thu Tiền' : 'Chi Xưởng')))}
               </span>
             </td>
             <td style="font-weight:700; color:${t.type.includes('INCOME') ? 'var(--accent-green)' : 'var(--accent-rose)'};">
@@ -80,8 +80,112 @@ Object.assign(App, {
           </tr>
         `).join('');
       }
+
+      // Tải bảng quản lý hoa hồng người giới thiệu
+      this.loadCommissions();
     } catch (err) {
       console.error('Error loading finance:', err);
+    }
+  },
+
+  async loadCommissions() {
+    const tbody = document.getElementById('finance-commissions-tbody');
+    if (!tbody) return;
+    try {
+      const refSel = document.getElementById('comm-filter-referrer');
+      const stSel = document.getElementById('comm-filter-status');
+      const mSel = document.getElementById('comm-filter-month');
+      const params = new URLSearchParams();
+      if (refSel?.value) params.set('referrer', refSel.value);
+      if (stSel?.value) params.set('status', stSel.value);
+      if (mSel?.value) params.set('month', mSel.value);
+
+      const res = await fetch(`/api/finance/commissions?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tải hoa hồng');
+
+      const s = data.summary || {};
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      setTxt('comm-kpi-total', this.formatCurrency(s.total_commission || 0));
+      setTxt('comm-kpi-paid', this.formatCurrency(s.paid_commission || 0));
+      setTxt('comm-kpi-unpaid', this.formatCurrency(s.unpaid_commission || 0));
+
+      if (refSel && Array.isArray(data.referrers)) {
+        const cur = refSel.value;
+        refSel.innerHTML = '<option value="">Tất cả người giới thiệu</option>' +
+          data.referrers.map(r => `<option value="${this.escapeHtml(r.name)}">${this.escapeHtml(r.name)}${r.phone ? ' (' + this.escapeHtml(r.phone) + ')' : ''}</option>`).join('');
+        refSel.value = cur;
+      }
+
+      const items = data.items || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:20px; color:var(--text-muted);">Chưa có đơn hàng nào gắn hoa hồng người giới thiệu. Bạn có thể gắn trực tiếp trong Hồ sơ Khách hàng hoặc khi Tạo/Sửa Đơn hàng.</td></tr>';
+        return;
+      }
+
+      const esc = (v) => this.escapeHtml(v);
+      tbody.innerHTML = items.map(it => {
+        const dtBeforeVat = Math.max(0, (Number(it.total_selling) || 0) - (Number(it.vat_amount) || 0));
+        const dStr = it.created_at ? new Date(String(it.created_at).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN') : '';
+        const orderPaid = it.payment_status === 'PAID';
+        const commPaid = it.commission_status === 'PAID';
+        return `
+          <tr>
+            <td class="cell-nowrap">
+              <strong style="color:var(--primary-light);">${esc(it.code)}</strong>
+              <div style="font-size:11px; color:var(--text-dim);">${dStr}</div>
+            </td>
+            <td style="max-width:170px;" class="cell-wrap">
+              <strong>${esc(it.customer_name || '')}</strong>
+            </td>
+            <td class="cell-nowrap">
+              <strong style="color:#c084fc;">🤝 ${esc(it.referrer_name || 'Chưa rõ')}</strong>
+              ${it.referrer_phone ? `<div style="font-size:11px; color:var(--text-dim);">${esc(it.referrer_phone)}</div>` : ''}
+            </td>
+            <td class="cell-nowrap" style="text-align:right;">${this.formatCurrency(dtBeforeVat)}</td>
+            <td class="cell-nowrap" style="text-align:center; font-weight:700; color:#c084fc;">${Number(it.commission_pct || 0)}%</td>
+            <td class="cell-nowrap" style="text-align:right; font-weight:800; color:${commPaid ? '#4ade80' : '#fbbf24'};">${this.formatCurrency(it.commission_amount || 0)}</td>
+            <td class="cell-nowrap">
+              ${orderPaid
+                ? '<span class="badge badge-paid">✅ Đã TT</span>'
+                : `<span class="badge badge-unpaid" title="Khách còn nợ ${this.formatCurrency(it.remaining_amount)}">⏳ Còn nợ</span>`}
+            </td>
+            <td class="cell-nowrap">
+              ${commPaid
+                ? '<span class="badge badge-paid">✅ Đã chi HH</span>'
+                : '<span class="badge badge-partial">⏳ Chưa chi</span>'}
+            </td>
+            <td class="cell-nowrap">
+              ${!commPaid && (Number(it.commission_amount) || 0) > 0
+                ? `<button class="btn btn-primary btn-sm" style="background:#7c3aed; border-color:transparent;" onclick="App.payOrderCommission('${it.id}', '${esc(it.code)}', ${Math.round(it.commission_amount || 0)}, '${esc(it.referrer_name || '')}', ${orderPaid})">💸 Chi HH</button>`
+                : '<span style="font-size:11.5px; color:var(--text-dim);">—</span>'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="9" style="color:var(--accent-rose);">Lỗi tải hoa hồng: ${this.escapeHtml(err.message)}</td></tr>`;
+    }
+  },
+
+  async payOrderCommission(orderId, orderCode, amount, referrerName, orderPaid) {
+    const warn = orderPaid ? '' : '\n⚠️ LƯU Ý: Khách hàng vẫn CHƯA thanh toán đủ đơn này!';
+    if (!confirm(`Xác nhận đã chi hoa hồng ${this.formatCurrency(amount)} cho "${referrerName || 'Người giới thiệu'}" (đơn ${orderCode})?${warn}\n\nHệ thống sẽ tự động ghi 1 phiếu chi vào Sổ Quỹ.`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/finance/commissions/${encodeURIComponent(orderId)}/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payment_method: 'BANK_TRANSFER' })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi chi hoa hồng');
+      alert(`✅ Đã xác nhận chi ${this.formatCurrency(data.commission_amount)} hoa hồng cho đơn ${data.order_code}!`);
+      await this.loadFinance();
+      if (this.loadDashboard) this.loadDashboard();
+    } catch (err) {
+      alert('❌ ' + err.message);
     }
   },
 

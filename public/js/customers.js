@@ -348,6 +348,9 @@ Object.assign(App, {
     document.getElementById('cust-tax-company').value = '';
     document.getElementById('cust-tax-code').value = '';
     document.getElementById('cust-tax-email').value = '';
+    const rName = document.getElementById('cust-referrer-name'); if (rName) rName.value = '';
+    const rPhone = document.getElementById('cust-referrer-phone'); if (rPhone) rPhone.value = '';
+    const rPct = document.getElementById('cust-commission-pct'); if (rPct) rPct.value = 0;
     document.getElementById('modal-customer').classList.add('active');
   },
 
@@ -384,6 +387,9 @@ Object.assign(App, {
     document.getElementById('cust-tax-company').value = c.tax_company || '';
     document.getElementById('cust-tax-code').value = c.tax_code || '';
     document.getElementById('cust-tax-email').value = c.tax_email || '';
+    const rName = document.getElementById('cust-referrer-name'); if (rName) rName.value = c.referrer_name || '';
+    const rPhone = document.getElementById('cust-referrer-phone'); if (rPhone) rPhone.value = c.referrer_phone || '';
+    const rPct = document.getElementById('cust-commission-pct'); if (rPct) rPct.value = c.default_commission_pct || 0;
     document.getElementById('modal-customer').classList.add('active');
   },
 
@@ -408,6 +414,9 @@ Object.assign(App, {
     const priceListId = document.getElementById('cust-price-list-id')?.value || '';
     const tierOverride = document.getElementById('cust-tier-override')?.value || '';
     const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
+    const referrerName = (document.getElementById('cust-referrer-name')?.value || '').trim();
+    const referrerPhone = (document.getElementById('cust-referrer-phone')?.value || '').trim();
+    const defaultCommissionPct = parseFloat(document.getElementById('cust-commission-pct')?.value) || 0;
 
     if (portalPin && portalPin.length < 4) {
       alert('Mã PIN Cổng Đặt In phải có ít nhất 4 ký tự!');
@@ -422,6 +431,9 @@ Object.assign(App, {
         default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
         price_list_id: priceListId || null,
         tier_override: tierOverride || null,
+        referrer_name: referrerName,
+        referrer_phone: referrerPhone,
+        default_commission_pct: defaultCommissionPct,
         address, tax_company: taxCompany, tax_code: taxCode, tax_email: taxEmail
       };
       if (portalPin) payload.portal_pin = portalPin;

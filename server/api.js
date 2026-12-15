@@ -217,7 +217,7 @@ router.get('/customers', (req, res) => {
 
 router.post('/customers', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, notes, contacts } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes, contacts } = req.body;
     const id = generateId('kh');
     const autoCode = code || `KH${Date.now().toString().slice(-4)}`;
     const showCod = (default_show_cod === 0 || default_show_cod === '0' || default_show_cod === false) ? 0 : 1;
@@ -225,14 +225,15 @@ router.post('/customers', (req, res) => {
     const validTiers = ['', 'STANDARD', 'SILVER', 'GOLD', 'DIAMOND'];
     const parsedTier = validTiers.includes(String(tier_override || '')) ? String(tier_override || '') : '';
     const parsedPriceListId = (price_list_id && price_list_id !== 'DEFAULT') ? String(price_list_id).trim() : null;
+    const parsedCommPct = Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0));
     const { hashPin } = require('./portal');
     const pinHash = (portal_pin && String(portal_pin).trim().length >= 4) ? hashPin(String(portal_pin).trim()) : null;
 
     const insert = db.prepare(`
-      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, notes, created_by_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, notes || '', req.user?.id || null);
+    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, String(referrer_name || '').trim(), String(referrer_phone || '').trim(), parsedCommPct, notes || '', req.user?.id || null);
 
     // Lưu người liên hệ nếu có
     if (Array.isArray(contacts)) {
@@ -256,7 +257,7 @@ router.post('/customers', (req, res) => {
 // Cập nhật thông tin khách hàng
 router.put('/customers/:id', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, notes } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes } = req.body;
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
 
@@ -303,6 +304,9 @@ router.put('/customers/:id', (req, res) => {
         tier_override = ?,
         portal_pin_hash = ?,
         price_list_id = ?,
+        referrer_name = COALESCE(?, referrer_name),
+        referrer_phone = COALESCE(?, referrer_phone),
+        default_commission_pct = COALESCE(?, default_commission_pct),
         notes = COALESCE(?, notes)
       WHERE id = ?
     `).run(
@@ -314,6 +318,9 @@ router.put('/customers/:id', (req, res) => {
       nextTier,
       nextPinHash,
       nextPriceListId,
+      referrer_name !== undefined ? String(referrer_name || '').trim() : null,
+      referrer_phone !== undefined ? String(referrer_phone || '').trim() : null,
+      default_commission_pct !== undefined ? Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0)) : null,
       notes !== undefined ? notes : null,
       req.params.id
     );
@@ -838,6 +845,10 @@ router.post('/orders', (req, res) => {
       discount_amount = 0,
       deposit_amount = 0,
       show_cod_on_delivery,
+      referrer_name,
+      referrer_phone,
+      commission_pct,
+      commission_amount,
       notes = '',
       items = []
     } = req.body;
@@ -903,20 +914,31 @@ router.post('/orders', (req, res) => {
       }
     }
 
+    // Hoa hồng người giới thiệu (tự kế thừa từ khách hàng nếu không truyền riêng; tính trên doanh thu trước VAT)
+    const custRef = db.prepare('SELECT default_show_cod, referrer_name, referrer_phone, default_commission_pct FROM customers WHERE id = ?').get(customer_id) || {};
+    const finalRefName = String(referrer_name !== undefined ? referrer_name : (custRef.referrer_name || '')).trim();
+    const finalRefPhone = String(referrer_phone !== undefined ? referrer_phone : (custRef.referrer_phone || '')).trim();
+    const finalCommPct = Math.min(50, Math.max(0, parseFloat(commission_pct !== undefined ? commission_pct : (custRef.default_commission_pct || 0)) || 0));
+    const parsedCommAmt = (commission_amount !== undefined && commission_amount !== null && commission_amount !== '')
+      ? Math.max(0, Math.round(Number(commission_amount) || 0))
+      : Math.round(finalSellingAfterDiscount * finalCommPct / 100);
+
     const insertOrder = db.prepare(`
       INSERT INTO orders (
         id, code, type, customer_id, contact_id, status, delivery_deadline, delivery_time_text, shipping_address,
         shipping_fee, shipping_payer, shipping_method, tracking_code, recipient_name, recipient_phone, delivery_notes,
         vat_rate, vat_amount, discount_amount, total_selling, total_cost, gross_profit,
-        deposit_amount, remaining_amount, payment_status, notes, created_by, created_by_user_id, show_cod_on_delivery
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        deposit_amount, remaining_amount, payment_status, notes, created_by, created_by_user_id, show_cod_on_delivery,
+        referrer_name, referrer_phone, commission_pct, commission_amount, commission_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID')
     `);
 
     insertOrder.run(
       id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
       parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
       parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost, gross_profit,
-      parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod
+      parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod,
+      finalRefName, finalRefPhone, finalCommPct, parsedCommAmt
     );
 
     // Lưu các line items
@@ -985,6 +1007,10 @@ router.put('/orders/:id', (req, res) => {
       show_cod_on_delivery,
       vat_rate = 8,
       discount_amount = 0,
+      referrer_name,
+      referrer_phone,
+      commission_pct,
+      commission_amount,
       notes = '',
       items = []
     } = req.body;
@@ -1025,6 +1051,15 @@ router.put('/orders/:id', (req, res) => {
       ? ((show_cod_on_delivery === 0 || show_cod_on_delivery === '0' || show_cod_on_delivery === false) ? 0 : 1)
       : (order.show_cod_on_delivery !== undefined ? order.show_cod_on_delivery : 1);
 
+    const nextRefName = referrer_name !== undefined ? String(referrer_name || '').trim() : (order.referrer_name || '');
+    const nextRefPhone = referrer_phone !== undefined ? String(referrer_phone || '').trim() : (order.referrer_phone || '');
+    const nextCommPct = commission_pct !== undefined
+      ? Math.min(50, Math.max(0, parseFloat(commission_pct) || 0))
+      : (Number(order.commission_pct) || 0);
+    const nextCommAmt = (commission_amount !== undefined && commission_amount !== null && commission_amount !== '')
+      ? Math.max(0, Math.round(Number(commission_amount) || 0))
+      : Math.round(finalSellingAfterDiscount * nextCommPct / 100);
+
     // Update bảng orders
     db.prepare(`
       UPDATE orders SET
@@ -1032,6 +1067,7 @@ router.put('/orders/:id', (req, res) => {
         shipping_fee = ?, shipping_payer = ?, shipping_method = ?, tracking_code = ?, recipient_name = ?, recipient_phone = ?, delivery_notes = ?,
         vat_rate = ?, vat_amount = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
         gross_profit = ?, remaining_amount = ?, payment_status = ?, notes = ?, show_cod_on_delivery = ?,
+        referrer_name = ?, referrer_phone = ?, commission_pct = ?, commission_amount = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
@@ -1039,6 +1075,7 @@ router.put('/orders/:id', (req, res) => {
       parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
       parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost,
       gross_profit, remaining_amount, payment_status, notes, showCodVal,
+      nextRefName, nextRefPhone, nextCommPct, nextCommAmt,
       req.params.id
     );
 
@@ -1566,6 +1603,111 @@ router.get('/finance', (req, res) => {
       transactions,
       vatReport
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 7. QUẢN LÝ HOA HỒNG NGƯỜI GIỚI THIỆU (% HH)
+// ==========================================
+router.get('/finance/commissions', (req, res) => {
+  try {
+    const { referrer, status, month } = req.query || {};
+    const where = ["o.type = 'ORDER'", "COALESCE(o.status, '') != 'CANCELLED'", "(COALESCE(o.commission_amount, 0) > 0 OR (o.referrer_name IS NOT NULL AND TRIM(o.referrer_name) != ''))"];
+    const params = [];
+    if (referrer && String(referrer).trim()) {
+      where.push('o.referrer_name = ?');
+      params.push(String(referrer).trim());
+    }
+    if (status && ['UNPAID', 'PAID'].includes(status)) {
+      where.push("COALESCE(o.commission_status, 'UNPAID') = ?");
+      params.push(status);
+    }
+    if (month && /^\d{4}-\d{2}$/.test(month)) {
+      where.push("strftime('%Y-%m', datetime(o.created_at, '+7 hours')) = ?");
+      params.push(month);
+    }
+
+    const items = db.prepare(`
+      SELECT o.id, o.code, o.created_at, o.status, o.payment_status,
+        o.total_selling, o.vat_amount, o.remaining_amount,
+        o.referrer_name, o.referrer_phone, o.commission_pct, o.commission_amount,
+        COALESCE(o.commission_status, 'UNPAID') AS commission_status, o.commission_paid_at,
+        c.name AS customer_name, c.code AS customer_code
+      FROM orders o
+      LEFT JOIN customers c ON c.id = o.customer_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY o.created_at DESC
+      LIMIT 300
+    `).all(...params);
+
+    const referrers = db.prepare(`
+      SELECT DISTINCT TRIM(referrer_name) AS name, MAX(TRIM(referrer_phone)) AS phone
+      FROM (
+        SELECT referrer_name, referrer_phone FROM orders WHERE referrer_name IS NOT NULL AND TRIM(referrer_name) != ''
+        UNION ALL
+        SELECT referrer_name, referrer_phone FROM customers WHERE referrer_name IS NOT NULL AND TRIM(referrer_name) != ''
+      )
+      GROUP BY TRIM(referrer_name)
+      ORDER BY name ASC
+    `).all();
+
+    let total_commission = 0, paid_commission = 0, unpaid_commission = 0;
+    items.forEach(it => {
+      const amt = Math.round(Number(it.commission_amount) || 0);
+      total_commission += amt;
+      if (it.commission_status === 'PAID') paid_commission += amt;
+      else unpaid_commission += amt;
+    });
+
+    res.json({
+      summary: { total_commission, paid_commission, unpaid_commission, orders_count: items.length },
+      referrers,
+      items
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/finance/commissions/:orderId/pay', (req, res) => {
+  try {
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.orderId);
+    if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (order.commission_status === 'PAID') return res.status(400).json({ error: 'Hoa hồng đơn này đã được chi trả trước đó' });
+    const commAmt = Math.round(Number(order.commission_amount) || 0);
+    if (commAmt <= 0) return res.status(400).json({ error: 'Đơn hàng này không có tiền hoa hồng cần chi' });
+
+    const paymentMethod = String(req.body?.payment_method || 'BANK_TRANSFER').trim();
+    const notes = String(req.body?.notes || '').trim();
+    const txId = `tx_hh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const txNote = `Chi hoa hồng giới thiệu (${order.commission_pct || 0}%) cho ${order.referrer_name || 'Người giới thiệu'}${order.referrer_phone ? ` (${order.referrer_phone})` : ''} — đơn ${order.code}${notes ? ` • ${notes}` : ''}`;
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE orders
+        SET commission_status = 'PAID', commission_paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(order.id);
+
+      db.prepare(`
+        INSERT INTO transactions (id, type, order_id, amount, payment_method, ref_code, category, notes, transaction_date)
+        VALUES (?, 'EXPENSE_COMMISSION', ?, ?, ?, ?, 'Chi hoa hồng người giới thiệu', ?, CURRENT_TIMESTAMP)
+      `).run(txId, order.id, commAmt, paymentMethod, `HH_${order.code}`, txNote);
+    })();
+
+    logAudit(req, {
+      action: 'COMMISSION_PAID',
+      entity_type: 'ORDER',
+      entity_id: order.id,
+      entity_code: order.code,
+      summary: txNote,
+      old_value: { commission_status: 'UNPAID', commission_amount: commAmt },
+      new_value: { commission_status: 'PAID', payment_method: paymentMethod, tx_id: txId }
+    });
+
+    res.json({ success: true, tx_id: txId, order_code: order.code, commission_amount: commAmt });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

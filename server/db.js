@@ -216,6 +216,20 @@ function ensureOwnerColumns() {
       db.exec(`ALTER TABLE ${table} ADD COLUMN created_by_user_id TEXT`);
     }
   });
+
+  // Bổ sung cột quản lý % Hoa hồng Người giới thiệu (customers & orders)
+  const custCols = db.prepare('PRAGMA table_info(customers)').all().map(c => c.name);
+  if (!custCols.includes('referrer_name')) db.exec("ALTER TABLE customers ADD COLUMN referrer_name TEXT DEFAULT ''");
+  if (!custCols.includes('referrer_phone')) db.exec("ALTER TABLE customers ADD COLUMN referrer_phone TEXT DEFAULT ''");
+  if (!custCols.includes('default_commission_pct')) db.exec('ALTER TABLE customers ADD COLUMN default_commission_pct REAL DEFAULT 0');
+
+  const ordCols = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
+  if (!ordCols.includes('referrer_name')) db.exec("ALTER TABLE orders ADD COLUMN referrer_name TEXT DEFAULT ''");
+  if (!ordCols.includes('referrer_phone')) db.exec("ALTER TABLE orders ADD COLUMN referrer_phone TEXT DEFAULT ''");
+  if (!ordCols.includes('commission_pct')) db.exec('ALTER TABLE orders ADD COLUMN commission_pct REAL DEFAULT 0');
+  if (!ordCols.includes('commission_amount')) db.exec('ALTER TABLE orders ADD COLUMN commission_amount REAL DEFAULT 0');
+  if (!ordCols.includes('commission_status')) db.exec("ALTER TABLE orders ADD COLUMN commission_status TEXT DEFAULT 'UNPAID'");
+  if (!ordCols.includes('commission_paid_at')) db.exec('ALTER TABLE orders ADD COLUMN commission_paid_at DATETIME');
 }
 
 // Đơn giá ma trận tính giá 3 nhóm (In nhanh / Offset / Quảng cáo) - chỉnh sửa tại Bảng giá vật tư

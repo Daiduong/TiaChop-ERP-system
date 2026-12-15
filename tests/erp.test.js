@@ -753,3 +753,21 @@ test('Audit Log: ghi vết thao tác nhạy cảm (hủy đơn / thu tiền) và
     db.prepare('DELETE FROM audit_logs WHERE id = ?').run(id);
   }
 });
+
+// ==========================================
+// 19. KIỂM THỬ QUẢN LÝ % HOA HỒNG NGƯỜI GIỚI THIỆU
+// ==========================================
+test('Referrer Commission: đầy đủ cột referrer/commission trên bảng customers & orders', () => {
+  const cCols = db.prepare('PRAGMA table_info(customers)').all().map(c => c.name);
+  assert.ok(cCols.includes('referrer_name'));
+  assert.ok(cCols.includes('referrer_phone'));
+  assert.ok(cCols.includes('default_commission_pct'));
+
+  const oCols = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
+  assert.ok(oCols.includes('referrer_name'));
+  assert.ok(oCols.includes('referrer_phone'));
+  assert.ok(oCols.includes('commission_pct'));
+  assert.ok(oCols.includes('commission_amount'));
+  assert.ok(oCols.includes('commission_status'));
+  assert.ok(oCols.includes('commission_paid_at'));
+});

@@ -555,6 +555,10 @@ Object.assign(App, {
       // Ô deposit ẩn khi edit (không tạo giao dịch mới tự động)
       document.getElementById('form-order-deposit').value = 0;
       document.getElementById('form-order-notes').value = o.notes || '';
+      const refN = document.getElementById('form-order-referrer-name'); if (refN) refN.value = o.referrer_name || '';
+      const refP = document.getElementById('form-order-referrer-phone'); if (refP) refP.value = o.referrer_phone || '';
+      const commP = document.getElementById('form-order-commission-pct'); if (commP) commP.value = o.commission_pct || 0;
+      const commA = document.getElementById('form-order-commission-amount'); if (commA) commA.value = o.commission_amount || 0;
 
       // Điền items
       const container = document.getElementById('order-items-container');
@@ -627,6 +631,10 @@ Object.assign(App, {
       document.getElementById('form-order-vat-rate').value = o.vat_rate ?? 8;
       document.getElementById('form-order-deposit').value = 0;
       document.getElementById('form-order-notes').value = o.notes || '';
+      const refN = document.getElementById('form-order-referrer-name'); if (refN) refN.value = o.referrer_name || '';
+      const refP = document.getElementById('form-order-referrer-phone'); if (refP) refP.value = o.referrer_phone || '';
+      const commP = document.getElementById('form-order-commission-pct'); if (commP) commP.value = o.commission_pct || 0;
+      const commA = document.getElementById('form-order-commission-amount'); if (commA) commA.value = o.commission_amount || 0;
 
       const container = document.getElementById('order-items-container');
       container.innerHTML = '';
@@ -786,6 +794,16 @@ Object.assign(App, {
     const showCodCheckbox = document.getElementById('form-order-show-cod');
     if (showCodCheckbox && customer.default_show_cod !== undefined && customer.default_show_cod !== null) {
       showCodCheckbox.checked = customer.default_show_cod ? true : false;
+    }
+
+    // Tự động điền Người giới thiệu & % HH mặc định của khách hàng khi tạo đơn mới
+    if (this.state.orderModalMode !== 'EDIT') {
+      const refN = document.getElementById('form-order-referrer-name');
+      const refP = document.getElementById('form-order-referrer-phone');
+      const commP = document.getElementById('form-order-commission-pct');
+      if (refN) refN.value = customer.referrer_name || '';
+      if (refP) refP.value = customer.referrer_phone || '';
+      if (commP) commP.value = customer.default_commission_pct || 0;
     }
 
     this.calculateOrderTotals();
@@ -1157,6 +1175,21 @@ Object.assign(App, {
     document.getElementById('order-calc-grand-total').textContent = this.formatCurrency(grandTotal);
     document.getElementById('order-calc-total-cost').textContent = this.formatCurrency(totalCost + shopShippingCost);
     document.getElementById('order-calc-gross-profit').textContent = this.formatCurrency(grossProfit);
+
+    // Tự tính tiền hoa hồng người giới thiệu theo % trên doanh thu trước VAT
+    const commPct = Math.max(0, parseFloat(document.getElementById('form-order-commission-pct')?.value) || 0);
+    const commAmtEl = document.getElementById('form-order-commission-amount');
+    const commCalc = Math.round(afterDiscount * commPct / 100);
+    if (commAmtEl && document.activeElement !== commAmtEl) {
+      commAmtEl.value = commCalc;
+    }
+    const displayComm = commAmtEl ? (Number(commAmtEl.value) || 0) : commCalc;
+    const commRow = document.getElementById('order-calc-commission-row');
+    const commTxt = document.getElementById('order-calc-commission');
+    if (commRow && commTxt) {
+      commRow.style.display = displayComm > 0 ? 'flex' : 'none';
+      commTxt.textContent = `${this.formatCurrency(displayComm)}${commPct > 0 ? ` (${commPct}%)` : ''}`;
+    }
   },
 
   async saveOrder() {
@@ -1234,6 +1267,10 @@ Object.assign(App, {
         show_cod_on_delivery: showCodOnDelivery,
         discount_amount: discount,
         vat_rate: vatRate,
+        referrer_name: (document.getElementById('form-order-referrer-name')?.value || '').trim(),
+        referrer_phone: (document.getElementById('form-order-referrer-phone')?.value || '').trim(),
+        commission_pct: parseFloat(document.getElementById('form-order-commission-pct')?.value) || 0,
+        commission_amount: parseFloat(document.getElementById('form-order-commission-amount')?.value) || 0,
         notes,
         items
       };

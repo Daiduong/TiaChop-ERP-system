@@ -1691,6 +1691,64 @@
             </div>
           </div>
 
+          <!-- Quản Lý Hoa Hồng Người Giới Thiệu (% HH) -->
+          <div class="card-panel" style="margin-top:24px;" id="finance-commissions-panel">
+            <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">🤝 Quản Lý Hoa Hồng Người Giới Thiệu (% HH)</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">Theo dõi % hoa hồng theo từng người giới thiệu (tính trên doanh thu trước VAT), trạng thái thanh toán đơn và xác nhận chi trả hoa hồng vào sổ quỹ.</p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <select id="comm-filter-referrer" class="form-control form-control-sm" style="width:180px;" onchange="App.loadCommissions()">
+                  <option value="">Tất cả người giới thiệu</option>
+                </select>
+                <select id="comm-filter-status" class="form-control form-control-sm" style="width:145px;" onchange="App.loadCommissions()">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="UNPAID">⏳ Chưa chi HH</option>
+                  <option value="PAID">✅ Đã chi HH</option>
+                </select>
+                <input type="month" id="comm-filter-month" class="form-control form-control-sm" style="width:150px;" onchange="App.loadCommissions()">
+                <button class="btn btn-secondary btn-sm" onclick="App.loadCommissions()">🔄 Làm mới</button>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom:14px;">
+              <div style="padding:10px 14px; border-radius:8px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25);">
+                <div style="font-size:11px; color:var(--text-muted); font-weight:600;">TỔNG HH PHÁT SINH</div>
+                <div id="comm-kpi-total" style="font-size:18px; font-weight:800; color:#38bdf8; margin-top:2px;">0 đ</div>
+              </div>
+              <div style="padding:10px 14px; border-radius:8px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.25);">
+                <div style="font-size:11px; color:var(--text-muted); font-weight:600;">ĐÃ CHI TRẢ HH</div>
+                <div id="comm-kpi-paid" style="font-size:18px; font-weight:800; color:#4ade80; margin-top:2px;">0 đ</div>
+              </div>
+              <div style="padding:10px 14px; border-radius:8px; background:rgba(245,158,11,0.1); border:1px solid rgba(251,191,36,0.3);">
+                <div style="font-size:11px; color:var(--text-muted); font-weight:600;">CÒN PHẢI CHI TRẢ</div>
+                <div id="comm-kpi-unpaid" style="font-size:18px; font-weight:800; color:#fbbf24; margin-top:2px;">0 đ</div>
+              </div>
+            </div>
+
+            <div class="table-responsive" style="max-height:320px; overflow-y:auto;">
+              <table class="data-table" id="finance-commissions-table">
+                <thead>
+                  <tr>
+                    <th>Mã Đơn / Ngày</th>
+                    <th>Khách Hàng</th>
+                    <th>Người Giới Thiệu</th>
+                    <th style="text-align:right;">DT Trước VAT</th>
+                    <th style="text-align:center;">% HH</th>
+                    <th style="text-align:right;">Tiền Hoa Hồng</th>
+                    <th>TT Đơn</th>
+                    <th>TT Chi HH</th>
+                    <th>Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody id="finance-commissions-tbody">
+                  <tr><td colspan="9" style="text-align:center; padding:20px; color:var(--text-muted);">Đang tải danh sách hoa hồng...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- Báo cáo công nợ / Đề nghị thanh toán -->
           <div class="card-panel" style="margin-top:24px;" id="report-panel">
             <div class="panel-header">
@@ -3259,6 +3317,33 @@
                 <span>Lợi Nhuận Gộp:</span>
                 <span id="order-calc-gross-profit">0 đ</span>
               </div>
+              <div id="order-calc-commission-row" style="display: none; justify-content: space-between; color: #c084fc; font-weight: 600;">
+                <span>Hoa Hồng Giới Thiệu:</span>
+                <span id="order-calc-commission">0 đ</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hoa hồng người giới thiệu (% HH) -->
+          <div style="margin-top: 12px; padding: 12px; border-radius: var(--radius-md); background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(192, 132, 252, 0.25);">
+            <div style="font-size: 12.5px; font-weight: 700; color: #c084fc; margin-bottom: 8px;">🤝 Hoa Hồng Người Giới Thiệu (tùy chọn — tính trên doanh thu trước VAT)</div>
+            <div style="display:grid; grid-template-columns: 1.4fr 1.2fr 0.7fr 1fr; gap: 10px;">
+              <div>
+                <label class="form-label" style="font-size:11px;">Tên Người Giới Thiệu</label>
+                <input type="text" id="form-order-referrer-name" class="form-control form-control-sm" placeholder="VD: Anh Minh / Chị Lan...">
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11px;">SĐT / STK Nhận HH</label>
+                <input type="text" id="form-order-referrer-phone" class="form-control form-control-sm" placeholder="SĐT hoặc số TK">
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11px;">% HH</label>
+                <input type="number" id="form-order-commission-pct" class="form-control form-control-sm" value="0" min="0" max="50" step="0.5" oninput="App.calculateOrderTotals()">
+              </div>
+              <div>
+                <label class="form-label" style="font-size:11px;">Tiền HH Dự Kiến (đ)</label>
+                <input type="number" id="form-order-commission-amount" class="form-control form-control-sm" value="0" min="0" step="1000" placeholder="Tự tính theo %">
+              </div>
             </div>
           </div>
 
@@ -3509,6 +3594,24 @@
             <label class="form-label">Mã PIN Cổng Đặt In (/portal)</label>
             <input type="password" id="cust-portal-pin" class="form-control" autocomplete="new-password" placeholder="Nhập PIN mới (≥4 ký tự) hoặc để trống">
             <div id="cust-portal-pin-hint" style="font-size:11px; color:var(--text-muted); margin-top:3px;">Khách dùng SĐT + PIN này để đăng nhập Web-to-Print</div>
+          </div>
+        </div>
+
+        <div style="margin-top: 14px; padding: 12px; background: rgba(168, 85, 247, 0.06); border: 1px solid rgba(192, 132, 252, 0.25); border-radius: var(--radius-md);">
+          <h4 style="font-size: 13px; font-weight: 700; color: #c084fc; margin-bottom: 8px;">🤝 Người Giới Thiệu &amp; % Hoa Hồng Mặc Định (Tùy chọn)</h4>
+          <div style="display:grid; grid-template-columns: 1.3fr 1.2fr 0.7fr; gap: 10px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Tên Người Giới Thiệu</label>
+              <input type="text" id="cust-referrer-name" class="form-control" placeholder="VD: Anh Minh">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">SĐT / STK Người GT</label>
+              <input type="text" id="cust-referrer-phone" class="form-control" placeholder="SĐT hoặc STK">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">% HH Mặc Định</label>
+              <input type="number" id="cust-commission-pct" class="form-control" value="0" min="0" max="50" step="0.5">
+            </div>
           </div>
         </div>
 
@@ -4535,7 +4638,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261215_4';
+      var v = '20261215_5';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

@@ -578,15 +578,14 @@ function calcDigital(input, P) {
     });
   } else {
     // 1) Tiền in trên giấy (đơn giá theo khổ & bậc số lượng, 1 mặt; không cán / có cán)
+    // Tính mượt theo số lượt × đơn giá bậc (đơn nhỏ đã được bảo vệ bởi giá tối thiểu DIG_MIN_ORDER, tránh nhảy vọt vô lý ở ≤5 lượt)
     const printUnit = sheet.print[hasLam ? 'lam' : 'plain'][tierIdx];
-    let printCost;
-    if (impressions <= 5) {
-      printCost = sheet.lot; // ≤5 tờ: tiền lô cố định
-      lines.push({ group: 'In', name: `In ${impressions} lượt ${sheet.label} — tiền lô cố định`, cost: printCost });
-    } else {
-      printCost = impressions * printUnit;
-      lines.push({ group: 'In', name: `In ${sides === 2 ? '2 mặt' : '1 mặt'}${hasLam ? ' + cán' : ''} (${sheets} tờ × ${sides} mặt = ${impressions} lượt × ${fmt(printUnit)}, bậc ${tierLabel})`, cost: round(printCost) });
-    }
+    const printCost = impressions * printUnit;
+    lines.push({
+      group: 'In',
+      name: `In ${sides === 2 ? '2 mặt' : '1 mặt'}${hasLam ? ' + cán' : ''} (${sheets} tờ × ${sides} mặt = ${impressions} lượt × ${fmt(printUnit)}, bậc ${tierLabel})`,
+      cost: round(printCost)
+    });
     if (hasLam && lamSides === 2) {
       lines.push({ group: 'Gia công', name: `Phụ phí cán 2 mặt (${sheets} tờ × ${fmt(sheet.lamSurcharge)})`, cost: round(sheets * sheet.lamSurcharge) });
     }
