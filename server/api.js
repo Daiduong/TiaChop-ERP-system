@@ -1713,4 +1713,233 @@ router.post('/finance/commissions/:orderId/pay', (req, res) => {
   }
 });
 
+// ==========================================
+// BẢNG KÊ CHI TRẢ HOA HỒNG (COMMISSION STATEMENTS)
+// ==========================================
+db.exec(`
+  CREATE TABLE IF NOT EXISTS commission_statements (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    referrer_name TEXT NOT NULL,
+    referrer_phone TEXT DEFAULT '',
+    bank_info TEXT DEFAULT '',
+    period_label TEXT DEFAULT '',
+    orders_count INTEGER DEFAULT 0,
+    total_revenue_before_vat REAL DEFAULT 0,
+    total_commission REAL DEFAULT 0,
+    status TEXT DEFAULT 'DRAFT',
+    payment_method TEXT DEFAULT '',
+    tx_id TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    paid_at DATETIME,
+    created_by TEXT DEFAULT '',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS commission_statement_orders (
+    statement_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    commission_amount REAL DEFAULT 0,
+    PRIMARY KEY (statement_id, order_id)
+  );
+`);
+
+router.get('/finance/commission-statements', (req, res) => {
+  try {
+    const rows = db.prepare(`
+      SELECT * FROM commission_statements
+      ORDER BY created_at DESC
+      LIMIT 100
+    `).all();
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/finance/commission-statements', (req, res) => {
+  try {
+    const b = req.body || {};
+    const orderIds = Array.isArray(b.order_ids) ? [...new Set(b.order_ids.filter(Boolean))] : [];
+    if (!orderIds.length) return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 đơn hàng chưa chi hoa hồng' });
+
+    const placeholders = orderIds.map(() => '?').join(',');
+    const orders = db.prepare(`
+      SELECT id, code, total_selling, vat_amount, referrer_name, referrer_phone,
+        commission_pct, commission_amount, COALESCE(commission_status, 'UNPAID') AS commission_status,
+        payment_status, created_at
+      FROM orders
+      WHERE id IN (${placeholders}) AND type = 'ORDER' AND COALESCE(status, '') != 'CANCELLED'
+    `).all(...orderIds);
+
+    if (!orders.length) return res.status(404).json({ error: 'Không tìm thấy đơn hàng hợp lệ' });
+
+    const eligible = orders.filter(o => o.commission_status !== 'PAID' && (Number(o.commission_amount) || 0) > 0);
+    if (!eligible.length) return res.status(400).json({ error: 'Các đơn đã chọn đều đã chi hoa hồng hoặc không có tiền hoa hồng' });
+
+    // Kiểm tra cùng 1 người giới thiệu (tránh gộp nhầm 2 người khác nhau vào 1 bảng kê chi)
+    const refNames = [...new Set(eligible.map(o => String(o.referrer_name || '').trim()).filter(Boolean))];
+    if (refNames.length > 1) {
+      return res.status(400).json({ error: `Đang chọn đơn của nhiều người giới thiệu (${refNames.join(', ')}). Vui lòng lọc & chọn đơn của cùng 1 người để lập bảng kê chi.` });
+    }
+
+    const referrerName = refNames[0] || String(b.referrer_name || 'Người giới thiệu').trim();
+    const referrerPhone = String(b.referrer_phone || eligible.find(o => o.referrer_phone)?.referrer_phone || '').trim();
+
+    // Tự động tra STK ngân hàng từ bảng partners nếu khớp SĐT hoặc tên
+    let bankInfo = String(b.bank_info || '').trim();
+    if (!bankInfo) {
+      try {
+        const pt = referrerPhone
+          ? db.prepare('SELECT bank_info FROM partners WHERE phone = ? LIMIT 1').get(referrerPhone)
+          : db.prepare('SELECT bank_info FROM partners WHERE name = ? LIMIT 1').get(referrerName);
+        if (pt && pt.bank_info) bankInfo = pt.bank_info;
+      } catch (_) {}
+    }
+
+    let totalRevBeforeVat = 0;
+    let totalComm = 0;
+    eligible.forEach(o => {
+      totalRevBeforeVat += Math.max(0, (Number(o.total_selling) || 0) - (Number(o.vat_amount) || 0));
+      totalComm += Math.round(Number(o.commission_amount) || 0);
+    });
+
+    const now = new Date();
+    const ym = `${String(now.getFullYear()).slice(-2)}${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const cntToday = db.prepare("SELECT COUNT(*) AS c FROM commission_statements WHERE code LIKE ?").get(`BK_HH${ym}%`).c || 0;
+    const code = `BK_HH${ym}_${String(cntToday + 1).padStart(2, '0')}`;
+    const id = `bkhh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const periodLabel = String(b.period_label || `Tháng ${now.getMonth() + 1}/${now.getFullYear()}`).trim();
+    const notes = String(b.notes || '').trim();
+    const createdBy = req.user?.full_name || req.user?.username || 'Admin';
+
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO commission_statements (
+          id, code, referrer_name, referrer_phone, bank_info, period_label,
+          orders_count, total_revenue_before_vat, total_commission, status, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?)
+      `).run(id, code, referrerName, referrerPhone, bankInfo, periodLabel, eligible.length, Math.round(totalRevBeforeVat), totalComm, notes, createdBy);
+
+      const insOrd = db.prepare('INSERT OR IGNORE INTO commission_statement_orders (statement_id, order_id, commission_amount) VALUES (?, ?, ?)');
+      eligible.forEach(o => insOrd.run(id, o.id, Math.round(Number(o.commission_amount) || 0)));
+    })();
+
+    logAudit(req, {
+      action: 'COMMISSION_STATEMENT_CREATED',
+      entity_type: 'COMMISSION_STATEMENT',
+      entity_id: id,
+      entity_code: code,
+      summary: `Lập bảng kê chi hoa hồng ${code} cho ${referrerName} (${eligible.length} đơn • ${totalComm.toLocaleString('vi-VN')} đ)`
+    });
+
+    const created = db.prepare('SELECT * FROM commission_statements WHERE id = ?').get(id);
+    res.status(201).json({ success: true, statement: created });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/finance/commission-statements/:id', (req, res) => {
+  try {
+    const st = db.prepare('SELECT * FROM commission_statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê hoa hồng' });
+    const orders = db.prepare(`
+      SELECT o.id, o.code, o.created_at, o.status, o.payment_status,
+        o.total_selling, o.vat_amount, o.commission_pct, o.commission_amount,
+        COALESCE(o.commission_status, 'UNPAID') AS commission_status,
+        c.name AS customer_name, c.code AS customer_code
+      FROM commission_statement_orders cso
+      JOIN orders o ON o.id = cso.order_id
+      LEFT JOIN customers c ON c.id = o.customer_id
+      WHERE cso.statement_id = ?
+      ORDER BY o.created_at ASC
+    `).all(st.id);
+
+    const companyRows = db.prepare("SELECT key, value FROM settings WHERE key IN ('company_name', 'company_address', 'company_phone', 'company_hotline', 'company_tax_code', 'company_bank_info')").all();
+    const company = {};
+    companyRows.forEach(r => { company[r.key] = r.value; });
+
+    res.json({ statement: st, orders, company });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/finance/commission-statements/:id/pay', (req, res) => {
+  try {
+    const st = db.prepare('SELECT * FROM commission_statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê hoa hồng' });
+    if (st.status === 'PAID') return res.status(400).json({ error: 'Bảng kê hoa hồng này đã được xác nhận chi trả trước đó' });
+
+    const linkedOrders = db.prepare(`
+      SELECT o.id, o.code, o.commission_amount, COALESCE(o.commission_status, 'UNPAID') AS commission_status
+      FROM commission_statement_orders cso
+      JOIN orders o ON o.id = cso.order_id
+      WHERE cso.statement_id = ?
+    `).all(st.id);
+
+    const unpaidOrders = linkedOrders.filter(o => o.commission_status !== 'PAID' && (Number(o.commission_amount) || 0) > 0);
+    const payAmount = unpaidOrders.length
+      ? unpaidOrders.reduce((s, o) => s + Math.round(Number(o.commission_amount) || 0), 0)
+      : Math.round(Number(st.total_commission) || 0);
+    if (payAmount <= 0) return res.status(400).json({ error: 'Không còn khoản hoa hồng chưa chi nào trong bảng kê này' });
+
+    const paymentMethod = String(req.body?.payment_method || 'BANK_TRANSFER').trim();
+    const notes = String(req.body?.notes || '').trim();
+    const txId = `tx_bkhh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const orderCodes = unpaidOrders.map(o => o.code).join(', ');
+    const txNote = `Chi hoa hồng theo bảng kê ${st.code} cho ${st.referrer_name}${st.referrer_phone ? ` (${st.referrer_phone})` : ''} (${unpaidOrders.length} đơn: ${orderCodes})${notes ? ` • ${notes}` : ''}`;
+
+    db.transaction(() => {
+      const updOrd = db.prepare(`
+        UPDATE orders
+        SET commission_status = 'PAID', commission_paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `);
+      unpaidOrders.forEach(o => updOrd.run(o.id));
+
+      db.prepare(`
+        INSERT INTO transactions (id, type, order_id, amount, payment_method, ref_code, category, notes, transaction_date)
+        VALUES (?, 'EXPENSE_COMMISSION', ?, ?, ?, ?, 'Chi hoa hồng theo bảng kê', ?, CURRENT_TIMESTAMP)
+      `).run(txId, unpaidOrders[0]?.id || null, payAmount, paymentMethod, st.code, txNote);
+
+      db.prepare(`
+        UPDATE commission_statements
+        SET status = 'PAID', payment_method = ?, tx_id = ?, paid_at = CURRENT_TIMESTAMP,
+            notes = CASE WHEN ? != '' THEN ? ELSE notes END
+        WHERE id = ?
+      `).run(paymentMethod, txId, notes, notes, st.id);
+    })();
+
+    logAudit(req, {
+      action: 'COMMISSION_STATEMENT_PAID',
+      entity_type: 'COMMISSION_STATEMENT',
+      entity_id: st.id,
+      entity_code: st.code,
+      summary: txNote,
+      old_value: { status: 'DRAFT' },
+      new_value: { status: 'PAID', amount: payAmount, tx_id: txId, orders_paid: unpaidOrders.length }
+    });
+
+    res.json({ success: true, statement_code: st.code, paid_amount: payAmount, orders_paid: unpaidOrders.length, tx_id: txId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/finance/commission-statements/:id', (req, res) => {
+  try {
+    const st = db.prepare('SELECT * FROM commission_statements WHERE id = ?').get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê' });
+    if (st.status === 'PAID') return res.status(400).json({ error: 'Không thể xóa bảng kê đã xác nhận chi trả' });
+    db.transaction(() => {
+      db.prepare('DELETE FROM commission_statement_orders WHERE statement_id = ?').run(st.id);
+      db.prepare('DELETE FROM commission_statements WHERE id = ?').run(st.id);
+    })();
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;

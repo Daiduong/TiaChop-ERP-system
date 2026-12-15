@@ -396,6 +396,43 @@
       margin-bottom: 16px;
     }
 
+    /* Quick Auto-Fill Bar */
+    .portal-quick-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: #f0f9ff;
+      border: 1.5px solid #7dd3fc;
+      border-radius: 12px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+    }
+
+    .portal-quick-bar input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: #fff;
+      border: 1px solid #bae6fd;
+      border-radius: 8px;
+      padding: 8px 11px;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    .portal-quick-bar input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.12);
+    }
+
+    .portal-quick-status {
+      display: none;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--green);
+      margin: -4px 0 12px 4px;
+    }
+
     /* Compact File Upload Row */
     .upload-row {
       display: flex;
@@ -832,6 +869,16 @@
       <div class="grid-2">
         <!-- Cột trái: 3 bước gọn gàng -->
         <div class="card">
+          <!-- Ô TỰ ĐIỀN NHANH -->
+          <div class="portal-quick-bar">
+            <input type="text" id="wp-quick-input"
+              placeholder="⚡ Nhập nhanh nhu cầu: VD '500 tờ rơi A5 C150 2 mặt', '1000 tem decal sữa 5x5cm', '10 hộp namecard', '2 bạt hiflex 2x1m'..."
+              onkeydown="if(event.key==='Enter'){event.preventDefault();Portal.quickAutoFill();}">
+            <button type="button" class="btn btn-primary btn-sm" style="white-space:nowrap; padding:8px 13px;"
+              onclick="Portal.quickAutoFill()">⚡ Tự Điền</button>
+          </div>
+          <div id="wp-quick-status" class="portal-quick-status"></div>
+
           <!-- BƯỚC 1: CHỌN SẢN PHẨM -->
           <div class="step-header">
             <div class="step-title"><span class="step-num">1</span> Chọn ấn phẩm cần in</div>
@@ -1190,7 +1237,7 @@
     </div>
   </div>
 
-  <script src="/js/portal.js"></script>
+  <script src="/js/portal.js?v=20261215_9"></script>
 </body>
 
 </html>

@@ -75,6 +75,7 @@ const loginRateLimiter = createRateLimiter({
 });
 app.use('/api/auth/login', loginRateLimiter);
 app.use('/api/portal/auth/login', loginRateLimiter);
+app.use('/api/partner/auth/login', loginRateLimiter);
 
 // Mount API routes
 const adminRoutes = require('./admin'); // tạo bảng users trước
@@ -89,11 +90,25 @@ const portal = require('./portal');
 const autopilot = require('./autopilot');
 const fanpageAI = require('./fanpage_ai');
 const reorder = require('./reorder');
+const supplierPortal = require('./supplier_portal');
+const partnerPortal = require('./partner_portal');
 
 // Cổng Web-to-Print cho khách hàng (sử dụng cookie phiên riêng tc_portal_session)
 app.use('/api/portal', portal.router);
 app.get(['/portal', '/portal/'], (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'portal.html'));
+});
+
+// Tầng 1: Cổng Xưởng Đối Tác (/supplier?token=...) — 1-click nhận bài & báo xong
+app.use('/api/supplier-portal', supplierPortal.router);
+app.get(['/supplier', '/supplier/'], (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'supplier.html'));
+});
+
+// Tầng 2: Cổng Đối Tác / Designer / Agency (/partner) — Báo giá White-Label & Hoa hồng
+app.use('/api/partner', partnerPortal.router);
+app.get(['/partner', '/partner/'], (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'partner.html'));
 });
 
 // Webhook thanh toán VietQR (SePay / Casso) - xác thực bằng vietqr_webhook_secret

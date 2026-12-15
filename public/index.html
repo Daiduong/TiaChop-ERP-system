@@ -1699,6 +1699,8 @@
                 <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">Theo dõi % hoa hồng theo từng người giới thiệu (tính trên doanh thu trước VAT), trạng thái thanh toán đơn và xác nhận chi trả hoa hồng vào sổ quỹ.</p>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <a href="/partner" target="_blank" class="btn btn-primary btn-sm" style="text-decoration:none;">🤝 Mở Cổng Đối Tác</a>
+                <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard?.writeText(window.location.origin + '/partner').then(() => App.toast ? App.toast('Đã copy link Cổng Đối Tác (/partner) để gửi mời Designer/Agency!', 'success') : alert('Đã copy: ' + window.location.origin + '/partner'))" title="Copy link /partner gửi cho Designer / Agency đăng ký">📋 Copy Link Mời</button>
                 <select id="comm-filter-referrer" class="form-control form-control-sm" style="width:180px;" onchange="App.loadCommissions()">
                   <option value="">Tất cả người giới thiệu</option>
                 </select>
@@ -1727,10 +1729,21 @@
               </div>
             </div>
 
+            <!-- Thanh chọn lập bảng kê chi hoa hồng -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 12px; margin-bottom:10px; border-radius:8px; background:rgba(124,58,237,0.1); border:1px solid rgba(192,132,252,0.3);">
+              <div style="font-size:12.5px; color:var(--text-primary);">
+                <span id="comm-selected-info">☑️ Tick chọn các đơn <strong>chưa chi HH</strong> của cùng 1 người giới thiệu để lập Bảng Kê Chi Hoa Hồng.</span>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button class="btn btn-primary btn-sm" id="btn-create-comm-statement" style="background:#7c3aed; border-color:transparent;" onclick="App.createCommissionStatement()">📋 Lập Bảng Kê Chi HH</button>
+              </div>
+            </div>
+
             <div class="table-responsive" style="max-height:320px; overflow-y:auto;">
               <table class="data-table" id="finance-commissions-table">
                 <thead>
                   <tr>
+                    <th style="width:34px; text-align:center;"><input type="checkbox" id="comm-select-all" onchange="App.toggleAllCommissionRows(this.checked)" title="Chọn tất cả đơn chưa chi HH"></th>
                     <th>Mã Đơn / Ngày</th>
                     <th>Khách Hàng</th>
                     <th>Người Giới Thiệu</th>
@@ -1743,9 +1756,38 @@
                   </tr>
                 </thead>
                 <tbody id="finance-commissions-tbody">
-                  <tr><td colspan="9" style="text-align:center; padding:20px; color:var(--text-muted);">Đang tải danh sách hoa hồng...</td></tr>
+                  <tr><td colspan="10" style="text-align:center; padding:20px; color:var(--text-muted);">Đang tải danh sách hoa hồng...</td></tr>
                 </tbody>
               </table>
+            </div>
+
+            <!-- Danh sách Bảng Kê Chi Trả Hoa Hồng đã lập -->
+            <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--border-subtle);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <div>
+                  <h3 style="font-size:14.5px; font-weight:700; margin:0;">📑 Bảng Kê Chi Trả Hoa Hồng Đã Lập</h3>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">In bảng kê gửi đối soát với Đối tác / CTV và xác nhận chi trả 1 lần vào Sổ Quỹ.</div>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="App.loadCommissionStatements()">🔄 Tải lại bảng kê</button>
+              </div>
+              <div class="table-responsive" style="max-height:260px; overflow-y:auto;">
+                <table class="data-table" id="finance-comm-statements-table">
+                  <thead>
+                    <tr>
+                      <th>Mã Bảng Kê / Kỳ</th>
+                      <th>Người Nhận HH &amp; STK</th>
+                      <th style="text-align:center;">Số Đơn</th>
+                      <th style="text-align:right;">DT Trước VAT</th>
+                      <th style="text-align:right;">Tổng Chi HH</th>
+                      <th>Trạng Thái</th>
+                      <th>Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="finance-comm-statements-tbody">
+                    <tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">Chưa có bảng kê chi hoa hồng nào.</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
@@ -2234,7 +2276,69 @@
             <button class="filter-btn" data-admin-sub="channels">📡 Kênh Kết Nối (FB/Zalo)</button>
             <button class="filter-btn" data-admin-sub="telegram">🤖 Thông Báo Telegram</button>
             <button class="filter-btn" data-admin-sub="tiers">💎 Phân Hạng &amp; Web-to-Print</button>
+            <button class="filter-btn" data-admin-sub="commissions">🤝 Hoa Hồng &amp; Đối Tác (% HH)</button>
             <button class="filter-btn" data-admin-sub="backup">💾 Sao Lưu & Khôi Phục Dữ Liệu</button>
+          </div>
+
+          <!-- CẤU HÌNH % HOA HỒNG & QUẢN LÝ ĐỐI TÁC / DESIGNER (CHỈ ADMIN) -->
+          <div class="card-panel admin-sub" id="admin-sub-commissions" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">🤝 Cấu Hình % Hoa Hồng &amp; Quản Lý Đối Tác (/partner)</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  Thiết lập % hoa hồng mặc định cho Đối tác / CTV mới đăng ký và điều chỉnh % HH riêng cho từng Đối tác / Designer.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <a href="/partner" target="_blank" class="btn btn-primary btn-sm" style="text-decoration:none;">🤝 Mở Cổng Đối Tác</a>
+                <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard?.writeText(window.location.origin + '/partner').then(() => App.toast ? App.toast('Đã copy link Cổng Đối Tác (/partner)!', 'success') : alert(window.location.origin + '/partner'))">📋 Copy Link Mời</button>
+                <button class="btn btn-secondary btn-sm" onclick="Admin.loadCommissionConfig()">🔄 Làm mới</button>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px; background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:10px; padding:14px; margin-bottom:18px;">
+              <div>
+                <label class="form-label">% Hoa hồng mặc định — Đối tác / Designer mới (/partner)</label>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <input type="number" id="admin-comm-partner-default" class="form-control" min="0" max="50" step="0.5" value="8" style="max-width:120px;">
+                  <span style="font-size:13px; color:var(--text-muted); font-weight:700;">% (trên doanh thu chưa VAT)</span>
+                </div>
+              </div>
+              <div>
+                <label class="form-label">% Hoa hồng mặc định — Người giới thiệu (Khách hàng)</label>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <input type="number" id="admin-comm-referrer-default" class="form-control" min="0" max="50" step="0.5" value="5" style="max-width:120px;">
+                  <span style="font-size:13px; color:var(--text-muted); font-weight:700;">% (gợi ý khi tạo KH)</span>
+                </div>
+              </div>
+              <div style="display:flex; flex-direction:column; justify-content:flex-end; gap:8px;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button class="btn btn-primary btn-sm" onclick="Admin.saveCommissionConfig(false)">💾 Lưu % HH Mặc Định</button>
+                  <button class="btn btn-secondary btn-sm" onclick="Admin.saveCommissionConfig(true)" title="Cập nhật % HH này cho toàn bộ Đối tác đang hoạt động">🔁 Áp dụng cho tất cả Đối tác</button>
+                </div>
+                <div id="admin-comm-status" style="font-size:12px;"></div>
+              </div>
+            </div>
+
+            <h3 style="font-size:14px; font-weight:700; margin-bottom:10px;">📋 Danh Sách Đối Tác / Designer Đã Đăng Ký</h3>
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã CTV</th>
+                    <th>Tên Đối Tác / Agency</th>
+                    <th>SĐT &amp; STK Nhận HH</th>
+                    <th>Số Đơn / Tổng HH</th>
+                    <th style="width:120px;">% Hoa Hồng</th>
+                    <th style="width:135px;">Trạng Thái</th>
+                    <th style="width:90px;">Lưu</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-partners-tbody">
+                  <tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:18px;">Đang tải danh sách đối tác...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <!-- PHÂN HẠNG KHÁCH HÀNG & WEB-TO-PRINT (CHỈ ADMIN) -->
@@ -3118,7 +3222,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261215_8';
+      var v = '20261215_11';
       var scripts = [
         '/js/app.js',
         '/js/calculator.js',

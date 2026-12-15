@@ -61,6 +61,7 @@ window.Admin = {
       this.loadZaloStatus();
     }
     if (sub === 'tiers') this.loadTiersConfig();
+    if (sub === 'commissions') this.loadCommissionConfig();
   },
 
   async api(url, method = 'GET', body) {
@@ -73,6 +74,114 @@ window.Admin = {
   },
 
   esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+
+  // ================= CẤU HÌNH % HOA HỒNG & ĐỐI TÁC =================
+  async loadCommissionConfig() {
+    const tbody = document.getElementById('admin-partners-tbody');
+    const stEl = document.getElementById('admin-comm-status');
+    if (stEl) stEl.textContent = '';
+    try {
+      const [cfgRes, listRes] = await Promise.all([
+        fetch('/api/partner/admin/config'),
+        fetch('/api/partner/admin/list')
+      ]);
+      const cfg = await cfgRes.json();
+      const partners = await listRes.json();
+      if (cfgRes.ok) {
+        const pIn = document.getElementById('admin-comm-partner-default');
+        const rIn = document.getElementById('admin-comm-referrer-default');
+        if (pIn) pIn.value = cfg.default_partner_commission_pct ?? 8;
+        if (rIn) rIn.value = cfg.default_referrer_commission_pct ?? 5;
+      }
+      if (tbody) {
+        if (!Array.isArray(partners) || partners.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">Chưa có đối tác nào đăng ký trên /partner.</td></tr>';
+        } else {
+          tbody.innerHTML = partners.map(p => `
+            <tr>
+              <td><strong style="color:var(--primary-light);">${this.esc(p.code || '')}</strong></td>
+              <td>
+                <div style="font-weight:700;">${this.esc(p.name)}</div>
+                ${p.company_name ? `<div style="font-size:11.5px; color:var(--text-muted);">${this.esc(p.company_name)}</div>` : ''}
+              </td>
+              <td style="font-size:12px;">
+                <div>📞 ${this.esc(p.phone || '')}</div>
+                <div style="color:var(--text-muted);">🏦 ${this.esc(p.bank_info || 'Chưa cập nhật')}</div>
+              </td>
+              <td style="font-size:12px;">
+                <div><strong>${Number(p.orders_count || 0)}</strong> đơn</div>
+                <div style="color:#4ade80; font-weight:700;">${new Intl.NumberFormat('vi-VN').format(Math.round(Number(p.total_commission) || 0))} đ</div>
+              </td>
+              <td>
+                <div style="display:flex; align-items:center; gap:4px;">
+                  <input type="number" id="partner-pct-${this.esc(p.id)}" class="form-control form-control-sm" min="0" max="50" step="0.5" value="${Number(p.commission_pct ?? 8)}" style="width:74px;">
+                  <span style="font-size:12px; color:var(--text-muted);">%</span>
+                </div>
+              </td>
+              <td>
+                <select id="partner-st-${this.esc(p.id)}" class="form-control form-control-sm">
+                  <option value="ACTIVE" ${p.status === 'ACTIVE' ? 'selected' : ''}>🟢 Hoạt động</option>
+                  <option value="DISABLED" ${p.status === 'DISABLED' ? 'selected' : ''}>🔴 Tạm khóa</option>
+                </select>
+              </td>
+              <td>
+                <button class="btn btn-primary btn-sm" onclick="Admin.savePartnerCommission('${this.esc(p.id)}')">💾 Lưu</button>
+              </td>
+            </tr>
+          `).join('');
+        }
+      }
+    } catch (err) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:#f87171;">Lỗi tải dữ liệu: ${this.esc(err.message)}</td></tr>`;
+    }
+  },
+
+  async saveCommissionConfig(applyToAll) {
+    const partnerPct = Number(document.getElementById('admin-comm-partner-default')?.value ?? 8);
+    const referrerPct = Number(document.getElementById('admin-comm-referrer-default')?.value ?? 5);
+    if (applyToAll && !confirm(`Áp dụng mức hoa hồng ${partnerPct}% cho TẤT CẢ Đối tác đang hoạt động?`)) return;
+    const stEl = document.getElementById('admin-comm-status');
+    try {
+      const res = await fetch('/api/partner/admin/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          default_partner_commission_pct: partnerPct,
+          default_referrer_commission_pct: referrerPct,
+          apply_to_all_partners: !!applyToAll
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu cấu hình');
+      const msg = applyToAll
+        ? `✅ Đã lưu & cập nhật ${data.default_partner_commission_pct}% cho ${data.updated_partners} đối tác!`
+        : `✅ Đã lưu % HH mặc định (Đối tác: ${data.default_partner_commission_pct}% • Người giới thiệu: ${data.default_referrer_commission_pct}%)`;
+      if (stEl) { stEl.style.color = '#4ade80'; stEl.textContent = msg; }
+      if (window.App?.toast) App.toast(msg, 'success');
+      if (applyToAll) this.loadCommissionConfig();
+    } catch (err) {
+      if (stEl) { stEl.style.color = '#f87171'; stEl.textContent = '❌ ' + err.message; }
+    }
+  },
+
+  async savePartnerCommission(partnerId) {
+    const pct = Number(document.getElementById(`partner-pct-${partnerId}`)?.value ?? 8);
+    const status = document.getElementById(`partner-st-${partnerId}`)?.value || 'ACTIVE';
+    try {
+      const res = await fetch(`/api/partner/admin/${encodeURIComponent(partnerId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commission_pct: pct, status })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật đối tác');
+      if (window.App?.toast) App.toast(`✅ Đã cập nhật % HH = ${pct}% (${status === 'ACTIVE' ? 'Hoạt động' : 'Tạm khóa'})`, 'success');
+      else alert(`Đã cập nhật % HH = ${pct}%!`);
+    } catch (err) {
+      if (window.App?.toast) App.toast('❌ ' + err.message, 'error');
+      else alert('❌ ' + err.message);
+    }
+  },
 
   // ================= USERS =================
   async loadUsers() {

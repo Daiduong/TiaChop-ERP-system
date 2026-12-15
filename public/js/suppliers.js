@@ -43,6 +43,12 @@ Object.assign(App, {
               <span style="font-size:12px; color:var(--text-dim);">Tổng tiền đã làm:</span>
               <span style="font-weight:700; color:var(--accent-amber);">${this.formatCurrency(s.total_worked_amount)}</span>
             </div>
+            ${s.portal_token ? `
+            <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-sm btn-primary" style="flex:1; font-size:11.5px;" onclick="App.copySupplierPortalLink('${s.portal_token}', '${(s.name || '').replace(/'/g, "\\'")}')">🔗 Copy Link Cổng Xưởng</button>
+              <a class="btn btn-sm btn-secondary" style="font-size:11.5px; text-decoration:none;" href="/supplier?token=${encodeURIComponent(s.portal_token)}" target="_blank" title="Mở thử Cổng Xưởng">👁️</a>
+              <button class="btn btn-sm btn-secondary" style="font-size:11.5px;" onclick="App.regenerateSupplierPortalLink('${s.id}', '${(s.name || '').replace(/'/g, "\\'")}')" title="Tạo mã link mới (vô hiệu link cũ)">🔄</button>
+            </div>` : ''}
           </div>
         `).join('');
       }
@@ -51,6 +57,33 @@ Object.assign(App, {
       await this.loadSupplierJobs();
     } catch (err) {
       console.error('Error loading suppliers:', err);
+    }
+  },
+
+  copySupplierPortalLink(token, supplierName) {
+    const url = `${window.location.origin}/supplier?token=${encodeURIComponent(token)}`;
+    const copyDone = () => {
+      if (this.toast) this.toast(`Đã copy link Cổng Xưởng cho "${supplierName}"! Gửi qua Zalo cho xưởng để nhận bài & báo xong 1-click.`, 'success');
+      else alert(`Đã copy link:\n${url}`);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(copyDone).catch(() => prompt('Copy link Cổng Xưởng:', url));
+    } else {
+      prompt('Copy link Cổng Xưởng:', url);
+    }
+  },
+
+  async regenerateSupplierPortalLink(supplierId, supplierName) {
+    if (!confirm(`Tạo lại link Cổng Xưởng mới cho "${supplierName}"?\nLink cũ sẽ không còn truy cập được nữa.`)) return;
+    try {
+      const res = await fetch(`/api/supplier-portal/admin/regenerate-token/${encodeURIComponent(supplierId)}`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi tạo lại link');
+      if (this.toast) this.toast(`Đã tạo link mới cho "${supplierName}"`, 'success');
+      await this.loadSuppliers();
+    } catch (err) {
+      if (this.toast) this.toast('Lỗi: ' + err.message, 'error');
+      else alert('Lỗi: ' + err.message);
     }
   },
 

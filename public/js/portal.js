@@ -105,6 +105,169 @@ window.Portal = {
     this.triggerQuote();
   },
 
+  quickAutoFill() {
+    const inputEl = document.getElementById('wp-quick-input');
+    const statusEl = document.getElementById('wp-quick-status');
+    const raw = (inputEl?.value || '').trim();
+    if (!raw) {
+      if (statusEl) statusEl.style.display = 'none';
+      return;
+    }
+    const s = raw.toLowerCase();
+    const picked = [];
+
+    // 1. Nhận diện loại sản phẩm & chọn card tương ứng
+    let cardKey = 'custom';
+    let customName = '';
+    let lfMat = null;
+    let decalPref = null;
+    let isDocSpiral = false;
+
+    if (/namecard|danh thiếp|card visit/.test(s)) {
+      cardKey = 'namecard'; picked.push('Namecard');
+    } else if (/tem|sticker|decal|nhãn/.test(s) && !/khổ lớn|bạt|standee|formex/.test(s)) {
+      cardKey = 'sticker';
+      if (/vỡ|bảo hành/.test(s)) { decalPref = 'DECAL_VO'; picked.push('Decal Vỡ'); }
+      else if (/7 màu|bảy màu|hologram/.test(s)) { decalPref = 'DECAL_7MAU'; picked.push('Decal 7 Màu'); }
+      else if (/xi bạc/.test(s)) { decalPref = 'DECAL_XIBAC'; picked.push('Decal Xi Bạc'); }
+      else if (/decal trong/.test(s)) { decalPref = 'DECAL_TRONG'; picked.push('Decal Trong'); }
+      else if (/sữa|nhựa/.test(s)) { decalPref = 'DECAL_SUA'; picked.push('Decal Nhựa Sữa'); }
+      else { decalPref = 'DECAL_GIAY'; picked.push('Tem Decal'); }
+    } else if (/standee|hiflex|bạt|\bpp\b|backdrop|canvas|backlit|hộp đèn|vải silk|poster/.test(s)) {
+      cardKey = 'banner';
+      if (/standee/.test(s)) { lfMat = 'PP'; customName = 'Standee PP'; picked.push('Standee PP'); }
+      else if (/pp ngoài trời/.test(s)) { lfMat = 'PP_OUTDOOR'; customName = 'PP Ngoài trời'; picked.push('PP Ngoài trời'); }
+      else if (/\bpp\b/.test(s)) { lfMat = 'PP'; customName = 'In PP'; picked.push('PP'); }
+      else if (/đế xám/.test(s)) { lfMat = 'HIFLEX_GRAY'; customName = 'Bạt Hiflex Đế Xám'; picked.push('Hiflex Đế Xám'); }
+      else if (/backlit|hộp đèn/.test(s)) { lfMat = 'BACKLIT'; customName = 'Backlit Film'; picked.push('Backlit Film'); }
+      else if (/canvas/.test(s)) { lfMat = 'CANVAS'; customName = 'Tranh Canvas'; picked.push('Canvas'); }
+      else if (/silk/.test(s)) { lfMat = 'SILK'; customName = 'Vải Silk'; picked.push('Vải Silk'); }
+      else if (/poster/.test(s)) { lfMat = 'POSTER'; customName = 'Poster'; picked.push('Poster'); }
+      else { lfMat = 'HIFLEX'; customName = 'Bạt Hiflex'; picked.push('Bạt Hiflex'); }
+    } else if (/lò xo|tài liệu|đóng cuốn/.test(s)) {
+      cardKey = 'custom'; isDocSpiral = true; customName = 'Tài liệu đóng lò xo'; picked.push('Tài liệu lò xo');
+    } else if (/menu/.test(s)) {
+      cardKey = 'custom'; customName = 'Menu'; picked.push('Menu');
+    } else if (/voucher|phiếu/.test(s)) {
+      cardKey = 'custom'; customName = 'Voucher / Phiếu'; picked.push('Voucher');
+    } else if (/\ba4\b/.test(s)) {
+      cardKey = 'flyer_a4'; picked.push('Tờ rơi A4');
+    } else if (/\ba5\b/.test(s)) {
+      cardKey = 'flyer_a5'; picked.push('Tờ rơi A5');
+    } else {
+      cardKey = 'custom'; customName = raw.slice(0, 40);
+    }
+
+    this.selectProductCard(cardKey);
+    if (isDocSpiral) {
+      document.getElementById('wp-group').value = 'DOCUMENT_SPIRAL';
+      this.onGroupChange(false);
+      this.state.unit = 'cuốn';
+      const uLbl = document.getElementById('wp-qty-unit-label');
+      if (uLbl) uLbl.textContent = 'cuốn';
+    }
+    if (customName) document.getElementById('wp-name').value = customName;
+    if (lfMat) {
+      const lfSel = document.getElementById('wp-lf-material');
+      if (lfSel) lfSel.value = lfMat;
+      if (/standee/.test(s)) {
+        document.getElementById('wp-width').value = 800;
+        document.getElementById('wp-height').value = 1800;
+      }
+    }
+
+    // 2. Nhận diện kích thước (5x5cm, 8.5x12cm, 90x54mm, 2x1m, A3/A4/A5/A6)
+    const dimMatch = s.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/i);
+    if (dimMatch) {
+      const n1 = parseFloat(dimMatch[1].replace(',', '.'));
+      const n2 = parseFloat(dimMatch[2].replace(',', '.'));
+      const u = (dimMatch[3] || '').toLowerCase();
+      let wMm, hMm;
+      if (u === 'mm') { wMm = Math.round(n1); hMm = Math.round(n2); }
+      else if (u === 'm') { wMm = Math.round(n1 * 1000); hMm = Math.round(n2 * 1000); }
+      else if (u === 'cm' || (n1 <= 60 && n2 <= 60)) { wMm = Math.round(n1 * 10); hMm = Math.round(n2 * 10); }
+      else { wMm = Math.round(n1); hMm = Math.round(n2); }
+      if (wMm > 0 && hMm > 0) {
+        document.getElementById('wp-width').value = wMm;
+        document.getElementById('wp-height').value = hMm;
+        picked.push(`${wMm}×${hMm}mm`);
+        if (document.getElementById('wp-group').value === 'DIGITAL' && (Math.min(wMm, hMm) > 325 || Math.max(wMm, hMm) > 430)) {
+          document.getElementById('wp-group').value = 'LARGE_FORMAT';
+          this.onGroupChange(false);
+        }
+      }
+    } else if (/\ba6\b/.test(s)) {
+      document.getElementById('wp-width').value = 105; document.getElementById('wp-height').value = 148; picked.push('A6');
+    } else if (/\ba3\b/.test(s)) {
+      document.getElementById('wp-width').value = 297; document.getElementById('wp-height').value = 420; picked.push('A3');
+    }
+
+    // 3. Nhận diện số lượng
+    const cleaned = s
+      .replace(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/gi, ' ')
+      .replace(/\b(?:[cfi]\s*\d{2,3}|iv\s*\d{2,3}|b\s*300)\b/gi, ' ')
+      .replace(/\b[12]\s*mặt\b/gi, ' ')
+      .replace(/\ba[3456]\b/gi, ' ');
+    const qtyMatch = cleaned.match(/(\d+(?:[.,]\d{3})+|\d+)\s*(tờ|con|cái|hộp|cuốn|bộ|tấm|tem|phiếu|chiếc)?/);
+    if (qtyMatch) {
+      const q = parseInt(qtyMatch[1].replace(/[.,]/g, ''), 10);
+      if (q > 0) {
+        document.getElementById('wp-qty').value = q;
+        picked.push(`SL ${q.toLocaleString('vi-VN')}`);
+      }
+    }
+
+    // 4. Nhận diện chất liệu giấy / decal, số mặt, cán màng, gia công & tốc độ giao
+    const grp = document.getElementById('wp-group').value;
+    if (grp === 'DIGITAL') {
+      const pSel = document.getElementById('wp-paper');
+      const setPaperIfExists = code => {
+        if (!pSel) return false;
+        const opt = [...pSel.options].find(o => o.value === code || o.value.toUpperCase() === code.toUpperCase());
+        if (opt) { pSel.value = opt.value; return true; }
+        return false;
+      };
+      if (decalPref) {
+        if (!setPaperIfExists(decalPref)) setPaperIfExists('DECAL');
+      } else {
+        const pMap = [
+          [/\bc\s*100\b/, 'C100'], [/\bc\s*150\b/, 'C150'], [/\bc\s*200\b/, 'C200'],
+          [/\bc\s*250\b/, 'C250'], [/\bc\s*300\b/, 'C300'], [/\bf\s*80\b/, 'F80'],
+          [/\bf\s*100\b/, 'F100'], [/\bf\s*120\b/, 'F120'], [/ivory|i\s*300/, 'I300'], [/kraft/, 'KRAFT250']
+        ];
+        for (const [rx, code] of pMap) {
+          if (rx.test(s) && setPaperIfExists(code)) { picked.push(code); break; }
+        }
+      }
+      if (/1\s*mặt/.test(s)) { document.getElementById('wp-sides').value = '1'; picked.push('1 mặt'); }
+      else if (/2\s*mặt/.test(s)) { document.getElementById('wp-sides').value = '2'; picked.push('2 mặt'); }
+
+      if (/cán mờ\s*2|mờ\s*2\s*m/.test(s)) { document.getElementById('wp-lam').value = 'MATTE_2S'; picked.push('Cán mờ 2M'); }
+      else if (/cán mờ/.test(s)) { document.getElementById('wp-lam').value = 'MATTE_1S'; picked.push('Cán mờ 1M'); }
+      else if (/cán bóng\s*2|bóng\s*2\s*m/.test(s)) { document.getElementById('wp-lam').value = 'GLOSS_2S'; picked.push('Cán bóng 2M'); }
+      else if (/cán bóng/.test(s)) { document.getElementById('wp-lam').value = 'GLOSS_1S'; picked.push('Cán bóng 1M'); }
+
+      if (/bế|demi/.test(s)) { document.getElementById('wp-diecut').checked = true; picked.push('Bế demi'); }
+      if (/cấn|gấp/.test(s) && !/lấy gấp|in gấp/.test(s)) { document.getElementById('wp-fold').checked = true; picked.push('Cấn gấp'); }
+    }
+
+    if (/lấy gấp|in gấp|trong ngày|lấy liền/.test(s)) {
+      this.setDeliverySpeed('rush');
+      picked.push('⚡ Lấy gấp');
+    } else {
+      this.setDeliverySpeed('standard');
+    }
+
+    this.toggleAdvancedSpecs(false);
+    this.onCustomQtyInput();
+    this.updateSpecSummary();
+
+    if (statusEl) {
+      statusEl.textContent = `✅ Đã tự điền: ${picked.join(' • ')}`;
+      statusEl.style.display = 'block';
+    }
+  },
+
   renderQtyChips(qtys, unit, activeQty) {
     const el = document.getElementById('portal-qty-chips');
     if (!el) return;

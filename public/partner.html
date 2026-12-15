@@ -1,0 +1,1038 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cổng Đối Tác &amp; Designer — In Tia Chớp Partner</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:rgba(148,163,184,0.22); --text:#f1f5f9; --muted:#94a3b8; --blue:#38bdf8; --purple:#c084fc; --green:#4ade80; --amber:#fbbf24; --rose:#f87171; }
+    * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
+    body { background:var(--bg); color:var(--text); min-height:100vh; padding:16px; }
+    .wrap { max-width:1080px; margin:0 auto; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
+    .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .row-main { display:grid; grid-template-columns:1.25fr 0.85fr; gap:14px; align-items:start; }
+    @media(max-width:820px){ .row, .row-main{ grid-template-columns:1fr; } }
+    label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; font-weight:600; }
+    input, select, textarea { width:100%; background:#0f172a; border:1px solid var(--border); color:var(--text); border-radius:8px; padding:8px 10px; font-size:13px; margin-bottom:10px; }
+    textarea { resize:vertical; min-height:96px; line-height:1.45; }
+    .btn { border:none; border-radius:8px; padding:9px 14px; font-size:13px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; transition:opacity .15s; }
+    .btn:hover { opacity:0.92; }
+    .btn-primary { background:#7c3aed; color:#fff; }
+    .btn-blue { background:#0284c7; color:#fff; }
+    .btn-green { background:#16a34a; color:#fff; }
+    .btn-amber { background:#d97706; color:#fff; }
+    .btn-ghost { background:rgba(148,163,184,0.16); color:var(--text); }
+    .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+    .tab-btn { padding:8px 14px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--muted); cursor:pointer; font-weight:700; font-size:13px; }
+    .tab-btn.active { background:#7c3aed; border-color:#a855f7; color:#fff; }
+    .mode-switch { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; }
+    @media(max-width:640px){ .mode-switch{ grid-template-columns:1fr; } }
+    .mode-btn { padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:rgba(15,23,42,0.55); color:var(--muted); cursor:pointer; text-align:left; }
+    .mode-btn.active { border-color:#38bdf8; background:rgba(56,189,248,0.14); color:var(--text); }
+    .mode-btn.active-custom { border-color:#f59e0b; background:rgba(245,158,11,0.14); color:var(--text); }
+    .quick-bar { display:flex; gap:8px; align-items:center; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:8px; margin-bottom:10px; }
+    .quick-bar input { margin-bottom:0; flex:1; border-color:rgba(56,189,248,0.3); }
+    .quick-bar .btn { white-space:nowrap; padding:8px 12px; }
+    .fin-grid { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+    .fin-chip { display:inline-flex; align-items:center; gap:5px; background:#0f172a; border:1px solid var(--border); border-radius:8px; padding:5px 9px; font-size:12px; color:var(--text); cursor:pointer; user-select:none; }
+    .fin-chip input { width:auto; margin:0; accent-color:#38bdf8; }
+    .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; margin-bottom:14px; }
+    .kpi { background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:10px; padding:12px; }
+    table { width:100%; border-collapse:collapse; font-size:12.5px; }
+    th, td { padding:9px 8px; border-bottom:1px solid var(--border); text-align:left; }
+    th { color:var(--muted); font-size:11.5px; }
+    .badge { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; display:inline-block; }
+    .b-ok { background:rgba(34,197,94,0.18); color:var(--green); }
+    .b-wait { background:rgba(245,158,11,0.18); color:var(--amber); }
+    .b-info { background:rgba(56,189,248,0.18); color:var(--blue); }
+    .b-purple { background:rgba(192,132,252,0.2); color:var(--purple); }
+    .hint-box { background:rgba(245,158,11,0.1); border:1px dashed rgba(251,191,36,0.4); border-radius:8px; padding:10px 12px; font-size:12px; color:#fde68a; line-height:1.5; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- LOGIN / REGISTER VIEW -->
+    <div id="auth-view" style="max-width:440px; margin:48px auto; display:none;">
+      <div class="card">
+        <div style="text-align:center; margin-bottom:14px;">
+          <div style="font-size:12px; color:var(--purple); font-weight:800;">🤝 IN TIA CHỚP PARTNER NETWORK</div>
+          <h1 style="font-size:20px; margin-top:4px;">Cổng Đối Tác / Designer / Agency</h1>
+          <p style="font-size:12px; color:var(--muted); margin-top:4px;">Báo giá 10 giây • Xuất báo giá White-label logo riêng • Nhận hoa hồng tự động từng đơn</p>
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:12px;">
+          <button class="btn btn-primary" style="flex:1;" id="btn-mode-login" onclick="setAuthMode('login')">Đăng Nhập</button>
+          <button class="btn btn-ghost" style="flex:1;" id="btn-mode-reg" onclick="setAuthMode('register')">Đăng Ký Đối Tác</button>
+        </div>
+        <div id="reg-only" style="display:none;">
+          <label>Họ tên / Tên Designer *</label>
+          <input id="p-name" placeholder="VD: Nguyễn Minh Design">
+          <label>Tên Agency / Studio (hiển thị trên báo giá White-label)</label>
+          <input id="p-company" placeholder="VD: Minh Creative Studio">
+          <label>STK ngân hàng nhận hoa hồng</label>
+          <input id="p-bank" placeholder="VD: VCB 0123456789 - NGUYEN MINH">
+        </div>
+        <label>Số điện thoại *</label>
+        <input id="p-phone" placeholder="09xxxxxxxx">
+        <label>Mã PIN (≥4 ký tự) *</label>
+        <input id="p-pin" type="password" placeholder="••••">
+        <div id="auth-err" style="color:var(--rose); font-size:12px; margin-bottom:8px;"></div>
+        <button class="btn btn-primary" style="width:100%;" onclick="submitAuth()">Tiếp Tục →</button>
+      </div>
+    </div>
+
+    <!-- MAIN PARTNER APP -->
+    <div id="app-view" style="display:none;">
+      <div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <div style="font-size:11.5px; color:var(--purple); font-weight:800;">🤝 CỔNG ĐỐI TÁC / DESIGNER — IN TIA CHỚP</div>
+          <h2 id="partner-title" style="font-size:18px; margin-top:2px;">—</h2>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <span class="badge b-ok" id="partner-comm-badge" style="font-size:12px; padding:5px 10px;">Hoa hồng: 8%</span>
+          <button class="btn btn-ghost" onclick="logout()">Đăng xuất</button>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-t="quote" onclick="switchTab('quote')">⚡ Tính Giá &amp; Đặt In Hộ Khách</button>
+        <button class="tab-btn" data-t="orders" onclick="switchTab('orders')">📦 Đơn Hàng &amp; Hoa Hồng</button>
+        <button class="tab-btn" data-t="profile" onclick="switchTab('profile')">🎨 Cấu Hình White-Label &amp; STK</button>
+      </div>
+
+      <!-- TAB 1: QUOTE & ORDER -->
+      <div id="tab-quote">
+        <!-- CHỌN CHẾ ĐỘ: TÍNH GIÁ NHANH vs YÊU CẦU PHỨC TẠP -->
+        <div class="mode-switch">
+          <button type="button" class="mode-btn active" id="btn-order-auto" onclick="setOrderMode('auto')">
+            <div style="font-size:13.5px; font-weight:800;">⚡ Tính Giá Nhanh &amp; Chốt Đơn Ngay</div>
+            <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">Đầy đủ Giấy KTS/Offset, Decal, Khổ lớn, Tài liệu lò xo &amp; gia công</div>
+          </button>
+          <button type="button" class="mode-btn" id="btn-order-custom" onclick="setOrderMode('custom')">
+            <div style="font-size:13.5px; font-weight:800;">📝 Yêu Cầu Phức Tạp / Không Có Mẫu</div>
+            <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">Hộp cứng, túi giấy, ép kim, nhiều món… gửi mô tả để NV báo giá &amp; tạo đơn</div>
+          </button>
+        </div>
+
+        <div class="row-main">
+          <!-- CỘT TRÁI: THÔNG SỐ SẢN PHẨM HOẶC MÔ TẢ TỰ DO + THÔNG TIN KHÁCH -->
+          <div class="card">
+            <!-- FORM A: TÍNH GIÁ TỰ ĐỘNG (TỰ ĐIỀN NHANH + DANH SÁCH SẢN PHẨM HỢP NHẤT) -->
+            <div id="form-auto">
+              <h3 style="font-size:15px; margin-bottom:10px;">1. Thông số ấn phẩm</h3>
+
+              <!-- Ô TỰ ĐIỀN NHANH -->
+              <div class="quick-bar">
+                <input id="q-quick-input" placeholder="⚡ Dán yêu cầu khách: VD '1000 tờ rơi A5 C150 2 mặt', '500 tem decal sữa 5x5cm', '2 standee 80x180cm', '20 cuốn tài liệu A4 60 trang lò xo'..." onkeydown="if(event.key==='Enter'){event.preventDefault();quickAutoFill();}">
+                <button type="button" class="btn btn-blue" onclick="quickAutoFill()">⚡ Tự Điền</button>
+              </div>
+              <div id="q-quick-status" style="display:none; font-size:12px; color:var(--green); margin:-4px 0 10px 2px;"></div>
+
+              <!-- CHỌN SẢN PHẨM HỢP NHẤT (TỰ ĐỘNG CHUYỂN FORM PHÙ HỢP) -->
+              <div class="row">
+                <div>
+                  <label>Sản phẩm</label>
+                  <select id="q-product" onchange="applyProductPreset()">
+                    <optgroup label="📄 Ấn phẩm giấy (KTS / Offset)">
+                      <option value="flyer_a5">Tờ rơi A5 (14.8 × 21 cm • C150)</option>
+                      <option value="flyer_a4">Tờ rơi A4 (21 × 29.7 cm • C150)</option>
+                      <option value="namecard">Namecard C300 mờ 2M (hộp 100 cái)</option>
+                      <option value="voucher">Voucher / Thẻ tích điểm (20 × 7 cm)</option>
+                      <option value="tag">Thẻ treo / Tag sản phẩm (9 × 5.4 cm)</option>
+                      <option value="letterhead">Giấy tiêu đề Letterhead A4 (F100)</option>
+                      <option value="folder">Folder kẹp tài liệu A4 (C300)</option>
+                      <option value="envelope_s">Bao thư nhỏ 12 × 22 cm (F100)</option>
+                      <option value="envelope_m">Bao thư trung 16 × 23 cm (F120)</option>
+                      <option value="envelope_l">Bao thư lớn A4 25 × 34 cm (F120)</option>
+                      <option value="red_envelope">Bao lì xì (8 × 16 cm • C150)</option>
+                      <option value="catalogue">Catalogue Offset A4 đóng kim</option>
+                      <option value="custom_paper">Ấn phẩm giấy kích thước tùy chỉnh</option>
+                    </optgroup>
+                    <optgroup label="🏷️ Tem / Sticker / Decal">
+                      <option value="decal_giay">Tem / Sticker Decal Giấy bế demi</option>
+                      <option value="decal_sua">Tem Decal Nhựa Sữa (Chống nước)</option>
+                      <option value="decal_trong">Tem Decal Nhựa Trong Suốt</option>
+                      <option value="decal_xibac">Tem Decal Xi Bạc</option>
+                      <option value="decal_7mau">Tem Decal 7 Màu Hologram</option>
+                      <option value="decal_vo">Tem Decal Vỡ Bảo Hành</option>
+                    </optgroup>
+                    <optgroup label="🖼️ In Quảng Cáo Khổ Lớn">
+                      <option value="lf_standee">Standee PP (80 × 180 cm)</option>
+                      <option value="lf_hiflex">Bạt Hiflex / Băng rôn / Backdrop</option>
+                      <option value="lf_pp_out">PP Ngoài Trời / Bồi Formex</option>
+                      <option value="lf_decal">Decal Sữa / Trong Khổ Lớn</option>
+                      <option value="lf_backlit">Backlit Film Hộp Đèn</option>
+                      <option value="lf_canvas">Tranh Canvas / Vải Silk / Poster</option>
+                    </optgroup>
+                    <optgroup label="📚 Tài Liệu &amp; Đóng Lò Xo">
+                      <option value="doc_a4">Tài liệu A4 đóng lò xo</option>
+                      <option value="doc_a5">Tài liệu A5 đóng lò xo</option>
+                      <option value="doc_a3">Tài liệu A3 đóng lò xo</option>
+                    </optgroup>
+                  </select>
+                </div>
+                <div id="speed-wrap">
+                  <label>Tốc độ in / Phương pháp</label>
+                  <select id="q-speed" onchange="calcQuote()">
+                    <option value="standard">📦 Giao tiêu chuẩn (Tự tối ưu KTS / Offset)</option>
+                    <option value="urgent">⚡ Lấy gấp trong ngày (In nhanh KTS)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- NHÓM 1: GIẤY KTS & OFFSET -->
+              <div id="grp-PAPER">
+                <div class="row">
+                  <div><label>Rộng (mm)</label><input id="q-w" type="number" value="148" oninput="calcQuote()"></div>
+                  <div><label>Cao (mm)</label><input id="q-h" type="number" value="210" oninput="calcQuote()"></div>
+                </div>
+                <div class="row">
+                  <div><label id="lbl-qty">Số lượng (tờ)</label><input id="q-qty" type="number" value="1000" min="1" oninput="calcQuote()"></div>
+                  <div>
+                    <label>Chất liệu giấy</label>
+                    <select id="q-paper" onchange="calcQuote()">
+                      <option value="C100">Couche 100 gsm</option>
+                      <option value="C150" selected>Couche 150 gsm</option>
+                      <option value="C200">Couche 200 gsm</option>
+                      <option value="C250">Couche 250 gsm</option>
+                      <option value="C300">Couche 300 gsm</option>
+                      <option value="F80">Fort 80 gsm</option>
+                      <option value="F100">Fort 100 gsm</option>
+                      <option value="F120">Fort 120 gsm</option>
+                      <option value="I300">Ivory 300 gsm</option>
+                      <option value="B300">Bristol 300 gsm</option>
+                      <option value="KRAFT250">Giấy Kraft 250 gsm</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row">
+                  <div>
+                    <label>Số mặt in</label>
+                    <select id="q-sides" onchange="calcQuote()"><option value="2">In 2 mặt</option><option value="1">In 1 mặt</option></select>
+                  </div>
+                  <div>
+                    <label>Cán màng bảo vệ</label>
+                    <select id="q-lam" onchange="calcQuote()">
+                      <option value="NONE">Không cán</option>
+                      <option value="MATTE_1S">Cán mờ 1 mặt</option>
+                      <option value="MATTE_2S">Cán mờ 2 mặt</option>
+                      <option value="GLOSS_1S">Cán bóng 1 mặt</option>
+                      <option value="GLOSS_2S">Cán bóng 2 mặt</option>
+                    </select>
+                  </div>
+                </div>
+                <label>Gia công sau in (chọn nhiều nếu cần)</label>
+                <div class="fin-grid" id="fin-PAPER">
+                  <label class="fin-chip"><input type="checkbox" value="CORNER_ROUND" onchange="calcQuote()"> Bo 4 góc</label>
+                  <label class="fin-chip"><input type="checkbox" value="FOLD" onchange="calcQuote()"> Cấn / Gấp</label>
+                  <label class="fin-chip"><input type="checkbox" value="STAPLE_SADDLE" onchange="calcQuote()"> Bấm kim giữa</label>
+                  <label class="fin-chip"><input type="checkbox" value="SPIRAL_BIND" onchange="calcQuote()"> Đóng lò xo</label>
+                  <label class="fin-chip"><input type="checkbox" value="GLUE_BIND_A4" onchange="calcQuote()"> Ép keo nhiệt A4</label>
+                  <label class="fin-chip"><input type="checkbox" value="GLUE_BIND_A5" onchange="calcQuote()"> Ép keo nhiệt A5</label>
+                </div>
+              </div>
+
+              <!-- NHÓM 2: TEM / STICKER / DECAL -->
+              <div id="grp-DECAL" style="display:none;">
+                <div class="row">
+                  <div>
+                    <label>Loại chất liệu Decal</label>
+                    <select id="d-paper" onchange="calcQuote()">
+                      <option value="DECAL_GIAY">Decal Giấy (Phổ thông)</option>
+                      <option value="DECAL_SUA">Decal Nhựa Sữa (Chống nước)</option>
+                      <option value="DECAL_TRONG">Decal Nhựa Trong Suốt</option>
+                      <option value="DECAL_XIBAC">Decal Xi Bạc (Tem máy móc)</option>
+                      <option value="DECAL_7MAU">Decal 7 Màu Hologram</option>
+                      <option value="DECAL_VO">Decal Vỡ Bảo Hành</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Cán màng bảo vệ</label>
+                    <select id="d-lam" onchange="calcQuote()">
+                      <option value="NONE">Không cán</option>
+                      <option value="GLOSS_1S" selected>Cán bóng 1 mặt</option>
+                      <option value="MATTE_1S">Cán mờ 1 mặt</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row">
+                  <div><label>Rộng tem (mm)</label><input id="d-w" type="number" value="50" oninput="calcQuote()"></div>
+                  <div><label>Cao tem (mm)</label><input id="d-h" type="number" value="50" oninput="calcQuote()"></div>
+                </div>
+                <div class="row">
+                  <div><label>Số lượng (con tem)</label><input id="d-qty" type="number" value="500" min="1" oninput="calcQuote()"></div>
+                  <div>
+                    <label>Gia công bế</label>
+                    <select id="d-cut" onchange="calcQuote()">
+                      <option value="DIE_CUT_DEMI">Bế demi thành phẩm (lột dán ngay)</option>
+                      <option value="NONE">Cắt thẳng vuông (không bế demi)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <!-- NHÓM 3: IN QUẢNG CÁO KHỔ LỚN -->
+              <div id="grp-LARGE_FORMAT" style="display:none;">
+                <label>Chất liệu in khổ lớn</label>
+                <select id="lf-mat" onchange="calcQuote()">
+                  <option value="HIFLEX">Bạt Hiflex 3.2dzem (Phông nền / Băng rôn)</option>
+                  <option value="HIFLEX_GRAY">Bạt Hiflex Đế Xám (Chống xuyên sáng)</option>
+                  <option value="PP">PP Trong Nhà (Standee / Poster)</option>
+                  <option value="PP_OUTDOOR">PP Ngoài Trời (Chống nước)</option>
+                  <option value="DECAL">Decal Sữa / Decal Trong Khổ Lớn</option>
+                  <option value="DECAL_MILK_LAM">Decal Trong Cán Sữa</option>
+                  <option value="DECAL_3M">Decal 3M In Mực Dầu</option>
+                  <option value="BACKLIT">Backlit Film Trong Nhà (Hộp đèn)</option>
+                  <option value="BACKLIT_OUT">Backlit Film Ngoài Trời</option>
+                  <option value="BACKLIT_GLUE">Backlit Film Có Keo Mặt Trước</option>
+                  <option value="CANVAS">Vải Canvas In Mực Dầu (Tranh)</option>
+                  <option value="SILK">Vải Silk</option>
+                  <option value="POSTER">Poster Giấy Ảnh</option>
+                </select>
+                <div class="row">
+                  <div><label>Chiều rộng (cm)</label><input id="lf-w" type="number" value="80" min="10" oninput="calcQuote()"></div>
+                  <div><label>Chiều cao (cm)</label><input id="lf-h" type="number" value="180" min="10" oninput="calcQuote()"></div>
+                </div>
+                <label>Số lượng (tấm / bộ)</label>
+                <input id="lf-qty" type="number" value="2" min="1" oninput="calcQuote()">
+                <label>Gia công khổ lớn (chọn nhiều nếu cần)</label>
+                <div class="fin-grid" id="fin-LF">
+                  <label class="fin-chip"><input type="checkbox" value="LAMINATE" onchange="calcQuote()"> Cán màng bóng/mờ</label>
+                  <label class="fin-chip"><input type="checkbox" value="MOUNT_FOAM" onchange="calcQuote()"> Bồi Formex / Format</label>
+                  <label class="fin-chip"><input type="checkbox" value="CONTOUR_CUT" onchange="calcQuote()"> Cắt bế theo viền</label>
+                  <label class="fin-chip"><input type="checkbox" value="EYELET" onchange="calcQuote()"> Đóng khoen 4 góc</label>
+                  <label class="fin-chip"><input type="checkbox" value="HEM" onchange="calcQuote()"> Dán biên / Xỏ cây</label>
+                  <label class="fin-chip"><input type="checkbox" value="STANDEE" onchange="calcQuote()"> Kèm chân Standee</label>
+                  <label class="fin-chip"><input type="checkbox" value="FRAME" onchange="calcQuote()"> Khung sắt / nhôm</label>
+                  <label class="fin-chip"><input type="checkbox" value="LIGHTBOX" onchange="calcQuote()"> Hộp đèn</label>
+                  <label class="fin-chip"><input type="checkbox" value="INSTALL" onchange="calcQuote()"> Vận chuyển &amp; Lắp đặt</label>
+                </div>
+              </div>
+
+              <!-- NHÓM 4: TÀI LIỆU & ĐÓNG LÒ XO -->
+              <div id="grp-DOCUMENT_SPIRAL" style="display:none;">
+                <div class="row">
+                  <div>
+                    <label>Khổ tài liệu</label>
+                    <select id="doc-size" onchange="calcQuote()">
+                      <option value="A4">Khổ A4 (21 × 29.7 cm)</option>
+                      <option value="A5">Khổ A5 (14.8 × 21 cm)</option>
+                      <option value="A3">Khổ A3 (29.7 × 42 cm)</option>
+                    </select>
+                  </div>
+                  <div><label>Số lượng (cuốn)</label><input id="doc-qty" type="number" value="20" min="1" oninput="calcQuote()"></div>
+                </div>
+                <div class="row">
+                  <div><label>Số trang ruột / cuốn</label><input id="doc-pages" type="number" value="60" min="2" oninput="calcQuote()"></div>
+                  <div>
+                    <label>Chế độ in ruột</label>
+                    <select id="doc-print" onchange="calcQuote()">
+                      <option value="2 mặt Trắng Đen">2 mặt Trắng Đen (F80)</option>
+                      <option value="1 mặt Trắng Đen">1 mặt Trắng Đen (F80)</option>
+                      <option value="2 mặt Màu">2 mặt In Màu KTS</option>
+                      <option value="1 mặt Màu">1 mặt In Màu KTS</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="row">
+                  <div>
+                    <label>Loại bìa</label>
+                    <select id="doc-cover" onchange="calcQuote()">
+                      <option value="Bìa cứng">Bìa cứng in màu (C300 / Ivory 300)</option>
+                      <option value="Bìa mềm">Bìa mềm in màu</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>Đóng kính / Mica bảo vệ</label>
+                    <select id="doc-glass" onchange="calcQuote()">
+                      <option value="1">Có đóng kính / mica trong</option>
+                      <option value="0">Không đóng kính</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- FORM B: YÊU CẦU PHỨC TẠP / KHÔNG CÓ MẪU -->
+            <div id="form-custom" style="display:none;">
+              <h3 style="font-size:15px; margin-bottom:6px; color:var(--amber);">1. Mô tả yêu cầu phức tạp / sản phẩm đặc biệt</h3>
+              <p style="font-size:12px; color:var(--muted); margin-bottom:10px;">
+                Dùng cho hộp cứng, túi giấy, ép kim, dập nổi, UV định hình, đơn gồm nhiều hạng mục, hoặc bất kỳ sản phẩm nào chưa có trong bảng tính tự động.
+              </p>
+              <label>Tên ấn phẩm / Hạng mục chính *</label>
+              <input id="c-title" placeholder="VD: Hộp cứng nam châm đựng quà Tết + Túi giấy ép kim logo">
+              <label>Mô tả chi tiết quy cách &amp; yêu cầu *</label>
+              <textarea id="c-desc" placeholder="Mô tả rõ kích thước, chất liệu, số mặt in, gia công đặc biệt (ép kim, bế khuôn, bồi carton, xỏ dây...), hoặc liệt kê nhiều món trong cùng đơn..."></textarea>
+              <div class="row">
+                <div><label>Số lượng dự kiến</label><input id="c-qty" type="number" value="100" min="1"></div>
+                <div><label>Đơn vị</label><input id="c-unit" value="bộ" placeholder="bộ / hộp / cái / cuốn..."></div>
+              </div>
+              <div class="row">
+                <div><label>Ngày cần hàng (Deadline)</label><input id="c-deadline" type="date"></div>
+                <div><label>Ngân sách / Giá mong muốn (tùy chọn)</label><input id="c-budget" placeholder="VD: Khoảng 5 - 7 triệu"></div>
+              </div>
+            </div>
+
+            <!-- PHẦN DÙNG CHUNG: THÔNG TIN KHÁCH & FILE GOOGLE DRIVE -->
+            <h3 style="font-size:15px; margin:10px 0 8px; padding-top:10px; border-top:1px solid var(--border);">2. Thông tin khách &amp; Link File Google Drive</h3>
+            <div class="row">
+              <div><label>Tên khách hàng *</label><input id="o-client-name" placeholder="VD: Quán Cafe ABC"></div>
+              <div><label>SĐT khách (tùy chọn)</label><input id="o-client-phone" placeholder="09xxxxxxxx"></div>
+            </div>
+            <label>Địa chỉ giao hàng</label>
+            <input id="o-address" placeholder="Số nhà, quận/huyện, TP.HCM">
+            <label>Link file thiết kế / ảnh mẫu (Google Drive — bật "Bất kỳ ai có link")</label>
+            <input id="o-file" placeholder="https://drive.google.com/file/d/...">
+            <label>Ghi chú đơn hàng</label>
+            <input id="o-notes" placeholder="VD: Giao ẩn danh không kẹp hóa đơn In Tia Chớp">
+          </div>
+
+          <!-- CỘT PHẢI: PANEL BÁO GIÁ TỰ ĐỘNG HOẶC PANEL GỬI YÊU CẦU PHỨC TẠP -->
+          <div class="card">
+            <!-- RIGHT A: AUTO QUOTE -->
+            <div id="right-auto">
+              <h3 style="font-size:15px; margin-bottom:10px;">💰 Báo Giá &amp; Hoa Hồng Của Bạn</h3>
+              <div id="quote-error-box" style="display:none; background:rgba(248,113,113,0.14); border:1px solid rgba(248,113,113,0.4); border-radius:10px; padding:12px; margin-bottom:12px; font-size:12.5px;">
+                <strong style="color:var(--rose);">⚠️ Quy cách này không tính giá tự động được:</strong>
+                <div id="quote-error-msg" style="margin:4px 0 8px; color:var(--text);"></div>
+                <button type="button" class="btn btn-amber" style="width:100%;" onclick="switchToCustomWithContext()">📝 Chuyển Sang Gửi Mô Tả Cho Nhân Viên Báo Giá →</button>
+              </div>
+              <div style="background:rgba(124,58,237,0.12); border:1px solid rgba(192,132,252,0.35); border-radius:10px; padding:14px; margin-bottom:12px;">
+                <div id="r-method" style="font-size:11.5px; color:var(--amber); font-weight:700; margin-bottom:4px;">—</div>
+                <div style="font-size:12px; color:var(--muted);">Giá báo khách (chưa VAT):</div>
+                <div id="r-sub" style="font-size:26px; font-weight:800; color:var(--blue); margin:2px 0;">0 đ</div>
+                <div style="font-size:12.5px; color:var(--muted);">Gồm VAT 8%: <strong id="r-total" style="color:var(--text);">0 đ</strong> • Đơn giá: <strong id="r-unit">0 đ</strong></div>
+                <div id="r-specs" style="font-size:11.5px; color:var(--muted); margin-top:6px;"></div>
+                <div style="margin-top:10px; padding-top:10px; border-top:1px dashed rgba(192,132,252,0.35); display:flex; justify-content:space-between; align-items:center;">
+                  <span style="font-size:12.5px; color:var(--purple); font-weight:700;">🤝 Hoa hồng bạn nhận được:</span>
+                  <strong id="r-comm" style="font-size:18px; color:var(--green);">0 đ</strong>
+                </div>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <button class="btn btn-green" onclick="placeOrder()">🚀 Chốt Đơn &amp; Gửi Xưởng In Ngay</button>
+                <button class="btn btn-blue" onclick="printWhiteLabelQuote()">📄 Xuất Báo Giá White-Label (Logo Của Bạn)</button>
+                <button type="button" class="btn btn-ghost" style="font-size:12px;" onclick="switchToCustomWithContext()">📝 Có yêu cầu đặc biệt / cần NV báo giá riêng?</button>
+              </div>
+            </div>
+
+            <!-- RIGHT B: CUSTOM REQUEST -->
+            <div id="right-custom" style="display:none;">
+              <h3 style="font-size:15px; margin-bottom:10px; color:var(--amber);">📨 Gửi Yêu Cầu Cho Nhân Viên Xử Lý</h3>
+              <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(251,191,36,0.35); border-radius:10px; padding:14px; margin-bottom:12px; font-size:12.5px; line-height:1.6;">
+                <div style="font-weight:700; color:#fde68a; margin-bottom:6px;">Quy trình xử lý nhanh:</div>
+                <div>1️⃣ Bạn nhập mô tả chi tiết &amp; đính kèm link file Drive (nếu có).</div>
+                <div>2️⃣ Hệ thống tạo phiếu <strong>BG_...</strong> vào ERP &amp; báo Telegram ngay cho nhân viên kỹ thuật.</div>
+                <div>3️⃣ Nhân viên kiểm tra giá xưởng, lên báo giá &amp; tạo đơn chính thức — <strong>hoa hồng <span id="custom-comm-pct">8</span>% của bạn được tự động gắn sẵn!</strong></div>
+              </div>
+              <button class="btn btn-amber" style="width:100%; padding:11px 14px;" onclick="submitCustomRequest()">📨 Gửi Yêu Cầu Để Nhân Viên Báo Giá &amp; Tạo Đơn</button>
+              <div class="hint-box">
+                💡 Mẹo: Nếu đơn có nhiều sản phẩm khác nhau (VD: 500 hộp giấy + 500 túi giấy + 1000 thiệp cảm ơn), cứ ghi rõ từng dòng trong ô <strong>Mô tả chi tiết</strong>, nhân viên sẽ tách từng dòng đơn giúp bạn.
+              </div>
+            </div>
+
+            <div id="order-result" style="margin-top:12px; font-size:12.5px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ORDERS & COMMISSION -->
+      <div id="tab-orders" style="display:none;">
+        <div class="kpis">
+          <div class="kpi"><div style="font-size:11px; color:var(--muted);">TỔNG ĐƠN ĐÃ CHỐT</div><div id="k-cnt" style="font-size:20px; font-weight:800; margin-top:3px;">0</div></div>
+          <div class="kpi"><div style="font-size:11px; color:var(--muted);">TỔNG HOA HỒNG</div><div id="k-tot" style="font-size:20px; font-weight:800; color:var(--blue); margin-top:3px;">0 đ</div></div>
+          <div class="kpi"><div style="font-size:11px; color:var(--muted);">ĐÃ NHẬN</div><div id="k-paid" style="font-size:20px; font-weight:800; color:var(--green); margin-top:3px;">0 đ</div></div>
+          <div class="kpi"><div style="font-size:11px; color:var(--muted);">CHỜ ĐỐI SOÁT</div><div id="k-unpaid" style="font-size:20px; font-weight:800; color:var(--amber); margin-top:3px;">0 đ</div></div>
+        </div>
+        <div class="card" style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>Mã Phiếu</th><th>Khách Hàng</th><th>Sản Phẩm / Yêu Cầu</th><th>Tổng Tiền</th><th>Hoa Hồng</th><th>Tiến Độ</th><th>TT HH</th></tr></thead>
+            <tbody id="p-orders-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: WHITE-LABEL PROFILE -->
+      <div id="tab-profile" style="display:none;">
+        <div class="card" style="max-width:560px;">
+          <h3 style="font-size:15px; margin-bottom:10px;">🎨 Thông Tin Thương Hiệu Riêng (White-Label) &amp; Tài Khoản Nhận HH</h3>
+          <label>Tên Agency / Studio hiển thị trên Báo Giá gửi khách</label>
+          <input id="pf-company" placeholder="VD: Minh Creative Agency">
+          <label>Link Logo của bạn (tùy chọn)</label>
+          <input id="pf-logo" placeholder="https://...">
+          <label>Email liên hệ</label>
+          <input id="pf-email" placeholder="contact@agency.vn">
+          <label>Số tài khoản ngân hàng nhận hoa hồng</label>
+          <input id="pf-bank" placeholder="VD: Vietcombank 0123456789 - NGUYEN MINH">
+          <button class="btn btn-primary" onclick="saveProfile()">💾 Lưu Thông Tin</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let authMode = 'login';
+    let orderMode = 'auto'; // 'auto' | 'custom'
+    let activeGroup = 'PAPER'; // 'PAPER' | 'DECAL' | 'LARGE_FORMAT' | 'DOCUMENT_SPIRAL'
+    let me = null;
+    let lastQuote = null;
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const money = n => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + ' đ';
+
+    function setAuthMode(m) {
+      authMode = m;
+      document.getElementById('reg-only').style.display = m === 'register' ? 'block' : 'none';
+      document.getElementById('btn-mode-login').className = m === 'login' ? 'btn btn-primary' : 'btn btn-ghost';
+      document.getElementById('btn-mode-reg').className = m === 'register' ? 'btn btn-primary' : 'btn btn-ghost';
+    }
+
+    async function submitAuth() {
+      const errEl = document.getElementById('auth-err');
+      errEl.textContent = '';
+      const body = {
+        phone: document.getElementById('p-phone').value,
+        pin: document.getElementById('p-pin').value,
+        ...(authMode === 'register' ? {
+          name: document.getElementById('p-name').value,
+          company_name: document.getElementById('p-company').value,
+          bank_info: document.getElementById('p-bank').value
+        } : {})
+      };
+      const res = await fetch(`/api/partner/auth/${authMode}`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) { errEl.textContent = data.error || 'Lỗi xác thực'; return; }
+      enterApp(data.partner);
+    }
+
+    function enterApp(partner) {
+      me = partner;
+      document.getElementById('auth-view').style.display = 'none';
+      document.getElementById('app-view').style.display = 'block';
+      document.getElementById('partner-title').textContent = `${me.name}${me.company_name ? ' • ' + me.company_name : ''} (${me.code})`;
+      document.getElementById('partner-comm-badge').textContent = `Hoa hồng: ${me.commission_pct}%`;
+      document.getElementById('custom-comm-pct').textContent = me.commission_pct;
+      document.getElementById('pf-company').value = me.company_name || '';
+      document.getElementById('pf-logo').value = me.logo_url || '';
+      document.getElementById('pf-email').value = me.email || '';
+      document.getElementById('pf-bank').value = me.bank_info || '';
+      calcQuote();
+      loadOrders();
+    }
+
+    async function logout() {
+      await fetch('/api/partner/auth/logout', { method:'POST' });
+      location.reload();
+    }
+
+    function switchTab(t) {
+      ['quote','orders','profile'].forEach(k => {
+        document.getElementById('tab-' + k).style.display = k === t ? 'block' : 'none';
+      });
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      if (t === 'orders') loadOrders();
+    }
+
+    function setOrderMode(m) {
+      orderMode = m;
+      document.getElementById('form-auto').style.display = m === 'auto' ? 'block' : 'none';
+      document.getElementById('form-custom').style.display = m === 'custom' ? 'block' : 'none';
+      document.getElementById('right-auto').style.display = m === 'auto' ? 'block' : 'none';
+      document.getElementById('right-custom').style.display = m === 'custom' ? 'block' : 'none';
+      document.getElementById('btn-order-auto').className = 'mode-btn' + (m === 'auto' ? ' active' : '');
+      document.getElementById('btn-order-custom').className = 'mode-btn' + (m === 'custom' ? ' active-custom' : '');
+      document.getElementById('order-result').innerHTML = '';
+    }
+
+    function showGroupFields(g) {
+      activeGroup = g;
+      ['PAPER','DECAL','LARGE_FORMAT','DOCUMENT_SPIRAL'].forEach(k => {
+        document.getElementById('grp-' + k).style.display = k === g ? 'block' : 'none';
+      });
+      document.getElementById('speed-wrap').style.display = g === 'PAPER' ? 'block' : 'none';
+    }
+
+    const PRODUCT_PRESETS = {
+      // PAPER
+      flyer_a5:     { group:'PAPER', w:148, h:210, qty:1000, paper:'C150', sides:2, lam:'NONE',     unit:'tờ',  offsetProduct:'FLYER_A5' },
+      flyer_a4:     { group:'PAPER', w:210, h:297, qty:1000, paper:'C150', sides:2, lam:'NONE',     unit:'tờ',  offsetProduct:'FLYER_A4' },
+      namecard:     { group:'PAPER', w:90,  h:54,  qty:5,    paper:'C300', sides:2, lam:'MATTE_2S', unit:'hộp', offsetProduct:'NAMECARD', pcsPerUnit:100 },
+      voucher:      { group:'PAPER', w:200, h:70,  qty:500,  paper:'C300', sides:2, lam:'MATTE_2S', unit:'cái', offsetProduct:'VOUCHER' },
+      tag:          { group:'PAPER', w:90,  h:54,  qty:500,  paper:'C300', sides:2, lam:'MATTE_2S', unit:'cái', offsetProduct:'TAG' },
+      letterhead:   { group:'PAPER', w:210, h:297, qty:1000, paper:'F100', sides:1, lam:'NONE',     unit:'tờ',  offsetProduct:'LETTERHEAD' },
+      folder:       { group:'PAPER', w:220, h:310, qty:500,  paper:'C300', sides:2, lam:'MATTE_1S', unit:'cái', offsetProduct:'FOLDER' },
+      envelope_s:   { group:'PAPER', w:220, h:120, qty:1000, paper:'F100', sides:1, lam:'NONE',     unit:'cái', offsetProduct:'ENVELOPE_S' },
+      envelope_m:   { group:'PAPER', w:230, h:160, qty:1000, paper:'F120', sides:1, lam:'NONE',     unit:'cái', offsetProduct:'ENVELOPE_M' },
+      envelope_l:   { group:'PAPER', w:340, h:250, qty:1000, paper:'F120', sides:1, lam:'NONE',     unit:'cái', offsetProduct:'ENVELOPE_L' },
+      red_envelope: { group:'PAPER', w:80,  h:160, qty:1000, paper:'C150', sides:1, lam:'NONE',     unit:'cái', offsetProduct:'RED_ENVELOPE' },
+      catalogue:    { group:'PAPER', w:210, h:297, qty:500,  paper:'C150', sides:2, lam:'MATTE_1S', unit:'cuốn',offsetProduct:'CATALOGUE' },
+      custom_paper: { group:'PAPER', w:210, h:297, qty:500,  paper:'C150', sides:2, lam:'NONE',     unit:'tờ',  offsetProduct:null },
+      // DECAL
+      decal_giay:   { group:'DECAL', paper:'DECAL_GIAY',  w:50, h:50, qty:500, lam:'GLOSS_1S' },
+      decal_sua:    { group:'DECAL', paper:'DECAL_SUA',   w:50, h:50, qty:500, lam:'GLOSS_1S' },
+      decal_trong:  { group:'DECAL', paper:'DECAL_TRONG', w:50, h:50, qty:500, lam:'NONE' },
+      decal_xibac:  { group:'DECAL', paper:'DECAL_XIBAC', w:50, h:50, qty:500, lam:'NONE' },
+      decal_7mau:   { group:'DECAL', paper:'DECAL_7MAU',  w:50, h:50, qty:500, lam:'NONE' },
+      decal_vo:     { group:'DECAL', paper:'DECAL_VO',    w:30, h:20, qty:500, lam:'NONE' },
+      // LARGE FORMAT
+      lf_standee:   { group:'LARGE_FORMAT', mat:'PP',         wCm:80,  hCm:180, qty:2, fin:['STANDEE'] },
+      lf_hiflex:    { group:'LARGE_FORMAT', mat:'HIFLEX',     wCm:200, hCm:100, qty:1, fin:['EYELET'] },
+      lf_pp_out:    { group:'LARGE_FORMAT', mat:'PP_OUTDOOR', wCm:60,  hCm:90,  qty:2, fin:['MOUNT_FOAM'] },
+      lf_decal:     { group:'LARGE_FORMAT', mat:'DECAL',      wCm:100, hCm:100, qty:1, fin:[] },
+      lf_backlit:   { group:'LARGE_FORMAT', mat:'BACKLIT',    wCm:100, hCm:60,  qty:1, fin:[] },
+      lf_canvas:    { group:'LARGE_FORMAT', mat:'CANVAS',     wCm:60,  hCm:90,  qty:1, fin:[] },
+      // DOCUMENT SPIRAL
+      doc_a4:       { group:'DOCUMENT_SPIRAL', size:'A4', qty:20, pages:60 },
+      doc_a5:       { group:'DOCUMENT_SPIRAL', size:'A5', qty:20, pages:60 },
+      doc_a3:       { group:'DOCUMENT_SPIRAL', size:'A3', qty:10, pages:40 }
+    };
+
+    function setCheckedValues(containerId, vals) {
+      const set = new Set(vals || []);
+      document.querySelectorAll(`#${containerId} input[type="checkbox"]`).forEach(i => { i.checked = set.has(i.value); });
+    }
+
+    function applyProductPreset(skipCalc) {
+      const key = document.getElementById('q-product').value;
+      const p = PRODUCT_PRESETS[key];
+      if (!p) return;
+      showGroupFields(p.group);
+      if (p.group === 'PAPER') {
+        document.getElementById('q-w').value = p.w;
+        document.getElementById('q-h').value = p.h;
+        document.getElementById('q-qty').value = p.qty;
+        document.getElementById('q-paper').value = p.paper;
+        document.getElementById('q-sides').value = p.sides;
+        document.getElementById('q-lam').value = p.lam;
+        document.getElementById('lbl-qty').textContent = `Số lượng (${p.unit})`;
+        setCheckedValues('fin-PAPER', []);
+      } else if (p.group === 'DECAL') {
+        document.getElementById('d-paper').value = p.paper;
+        document.getElementById('d-w').value = p.w;
+        document.getElementById('d-h').value = p.h;
+        document.getElementById('d-qty').value = p.qty;
+        document.getElementById('d-lam').value = p.lam;
+        document.getElementById('d-cut').value = 'DIE_CUT_DEMI';
+      } else if (p.group === 'LARGE_FORMAT') {
+        document.getElementById('lf-mat').value = p.mat;
+        document.getElementById('lf-w').value = p.wCm;
+        document.getElementById('lf-h').value = p.hCm;
+        document.getElementById('lf-qty').value = p.qty;
+        setCheckedValues('fin-LF', p.fin || []);
+      } else if (p.group === 'DOCUMENT_SPIRAL') {
+        document.getElementById('doc-size').value = p.size;
+        document.getElementById('doc-qty').value = p.qty;
+        document.getElementById('doc-pages').value = p.pages;
+      }
+      if (!skipCalc) calcQuote();
+    }
+
+    function quickAutoFill() {
+      const raw = (document.getElementById('q-quick-input').value || '').trim();
+      const statusEl = document.getElementById('q-quick-status');
+      if (!raw) { statusEl.style.display = 'none'; return; }
+      const s = raw.toLowerCase();
+      const picked = [];
+
+      // Phát hiện sản phẩm quá đặc biệt -> gợi ý chuyển ngay sang Yêu Cầu Phức Tạp
+      if (/hộp cứng|hộp quà|hộp giấy|túi giấy|ép kim|ép nhũ|dập nổi|uv định hình/.test(s)) {
+        document.getElementById('c-title').value = raw.slice(0, 80);
+        document.getElementById('c-desc').value = raw;
+        setOrderMode('custom');
+        statusEl.style.display = 'none';
+        return;
+      }
+
+      // 1. Nhận diện sản phẩm & nhóm
+      let presetKey = 'custom_paper';
+      if (/namecard|danh thiếp|card visit/.test(s)) presetKey = 'namecard';
+      else if (/decal vỡ|tem vỡ|bảo hành/.test(s)) presetKey = 'decal_vo';
+      else if (/7 màu|bảy màu|hologram/.test(s)) presetKey = 'decal_7mau';
+      else if (/xi bạc/.test(s)) presetKey = 'decal_xibac';
+      else if (/decal trong/.test(s) && !/khổ lớn|bạt|standee|formex/.test(s)) presetKey = 'decal_trong';
+      else if (/decal sữa|decal nhựa/.test(s) && !/khổ lớn|bạt|standee|formex/.test(s)) presetKey = 'decal_sua';
+      else if (/tem|sticker|decal|nhãn/.test(s) && !/khổ lớn|bạt|standee|formex/.test(s)) presetKey = 'decal_giay';
+      else if (/standee/.test(s)) presetKey = 'lf_standee';
+      else if (/hiflex|bạt|băng rôn|backdrop/.test(s)) presetKey = 'lf_hiflex';
+      else if (/backlit|hộp đèn/.test(s)) presetKey = 'lf_backlit';
+      else if (/canvas|vải silk|poster/.test(s)) presetKey = 'lf_canvas';
+      else if (/\bpp\b|formex|format|fomex/.test(s)) presetKey = 'lf_pp_out';
+      else if (/lò xo|tài liệu|đóng cuốn/.test(s)) presetKey = /\ba5\b/.test(s) ? 'doc_a5' : (/\ba3\b/.test(s) ? 'doc_a3' : 'doc_a4');
+      else if (/folder|bìa hồ sơ/.test(s)) presetKey = 'folder';
+      else if (/bao thư|phong bì/.test(s)) presetKey = /lớn|a4/.test(s) ? 'envelope_l' : (/trung/.test(s) ? 'envelope_m' : 'envelope_s');
+      else if (/lì xì|li xi/.test(s)) presetKey = 'red_envelope';
+      else if (/catalogue|catalog/.test(s)) presetKey = 'catalogue';
+      else if (/voucher|phiếu/.test(s)) presetKey = 'voucher';
+      else if (/\btag\b|thẻ treo/.test(s)) presetKey = 'tag';
+      else if (/letterhead|tiêu đề/.test(s)) presetKey = 'letterhead';
+      else if (/\ba4\b/.test(s)) presetKey = 'flyer_a4';
+      else if (/\ba5\b/.test(s)) presetKey = 'flyer_a5';
+
+      document.getElementById('q-product').value = presetKey;
+      applyProductPreset(true);
+      const grp = PRODUCT_PRESETS[presetKey].group;
+      picked.push(document.getElementById('q-product').selectedOptions[0].textContent.split('(')[0].trim());
+
+      // 2. Nhận diện kích thước (8.5x12cm, 5x5cm, 90x54mm, 80x180cm, 2x3m, A3/A4/A5/A6)
+      const dimMatch = s.match(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/i);
+      if (dimMatch) {
+        const n1 = parseFloat(dimMatch[1].replace(',', '.'));
+        const n2 = parseFloat(dimMatch[2].replace(',', '.'));
+        const u = (dimMatch[3] || '').toLowerCase();
+        let wMm, hMm;
+        if (u === 'mm') { wMm = Math.round(n1); hMm = Math.round(n2); }
+        else if (u === 'm') { wMm = Math.round(n1 * 1000); hMm = Math.round(n2 * 1000); }
+        else if (u === 'cm' || (n1 <= 60 && n2 <= 60)) { wMm = Math.round(n1 * 10); hMm = Math.round(n2 * 10); }
+        else { wMm = Math.round(n1); hMm = Math.round(n2); }
+        if (wMm > 0 && hMm > 0) {
+          if (grp === 'LARGE_FORMAT') {
+            document.getElementById('lf-w').value = Math.round(wMm / 10);
+            document.getElementById('lf-h').value = Math.round(hMm / 10);
+            picked.push(`${Math.round(wMm/10)}×${Math.round(hMm/10)}cm`);
+          } else if (grp === 'DECAL') {
+            document.getElementById('d-w').value = wMm;
+            document.getElementById('d-h').value = hMm;
+            picked.push(`${wMm}×${hMm}mm`);
+          } else if (grp === 'PAPER') {
+            document.getElementById('q-w').value = wMm;
+            document.getElementById('q-h').value = hMm;
+            picked.push(`${wMm}×${hMm}mm`);
+          }
+        }
+      } else if (grp === 'PAPER' && /\ba6\b/.test(s)) {
+        document.getElementById('q-w').value = 105; document.getElementById('q-h').value = 148; picked.push('A6');
+      } else if (grp === 'PAPER' && /\ba3\b/.test(s)) {
+        document.getElementById('q-w').value = 297; document.getElementById('q-h').value = 420; picked.push('A3');
+      }
+
+      // 3. Nhận diện số trang (nếu Tài liệu lò xo)
+      const pagesMatch = s.match(/(\d+)\s*trang/);
+      if (grp === 'DOCUMENT_SPIRAL' && pagesMatch) {
+        document.getElementById('doc-pages').value = Number(pagesMatch[1]);
+        picked.push(`${pagesMatch[1]} trang`);
+      }
+
+      // 4. Nhận diện số lượng
+      const cleaned = s
+        .replace(/(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|m\b)?/gi, ' ')
+        .replace(/\b(?:[cfi]\s*\d{2,3}|iv\s*\d{2,3}|b\s*300)\b/gi, ' ')
+        .replace(/\b[12]\s*mặt\b/gi, ' ')
+        .replace(/\b\d+\s*trang\b/gi, ' ')
+        .replace(/\ba[3456]\b/gi, ' ');
+      const qtyMatch = cleaned.match(/(\d+(?:[.,]\d{3})+|\d+)\s*(tờ|con|cái|hộp|cuốn|bộ|tấm|phiếu|chiếc)?/);
+      if (qtyMatch) {
+        const q = parseInt(qtyMatch[1].replace(/[.,]/g, ''), 10);
+        if (q > 0) {
+          if (grp === 'DECAL') document.getElementById('d-qty').value = q;
+          else if (grp === 'LARGE_FORMAT') document.getElementById('lf-qty').value = q;
+          else if (grp === 'DOCUMENT_SPIRAL') document.getElementById('doc-qty').value = q;
+          else document.getElementById('q-qty').value = q;
+          picked.push(`SL ${q.toLocaleString('vi-VN')}`);
+        }
+      }
+
+      // 5. Nhận diện giấy, số mặt, cán màng, gấp/gia công
+      if (grp === 'PAPER') {
+        const pMap = [
+          [/\bc\s*100\b/, 'C100'], [/\bc\s*150\b/, 'C150'], [/\bc\s*200\b/, 'C200'], [/\bc\s*250\b/, 'C250'], [/\bc\s*300\b/, 'C300'],
+          [/\bf\s*80\b/, 'F80'], [/\bf\s*100\b/, 'F100'], [/\bf\s*120\b/, 'F120'],
+          [/ivory|i\s*300/, 'I300'], [/bristol|b\s*300/, 'B300'], [/kraft/, 'KRAFT250']
+        ];
+        for (const [rx, code] of pMap) {
+          if (rx.test(s)) { document.getElementById('q-paper').value = code; picked.push(code); break; }
+        }
+        if (/1\s*mặt/.test(s)) { document.getElementById('q-sides').value = '1'; picked.push('1 mặt'); }
+        else if (/2\s*mặt/.test(s)) { document.getElementById('q-sides').value = '2'; picked.push('2 mặt'); }
+        if (/cán mờ\s*2|mờ\s*2\s*m/.test(s)) { document.getElementById('q-lam').value = 'MATTE_2S'; picked.push('Cán mờ 2M'); }
+        else if (/cán mờ/.test(s)) { document.getElementById('q-lam').value = 'MATTE_1S'; picked.push('Cán mờ 1M'); }
+        else if (/cán bóng\s*2|bóng\s*2\s*m/.test(s)) { document.getElementById('q-lam').value = 'GLOSS_2S'; picked.push('Cán bóng 2M'); }
+        else if (/cán bóng/.test(s)) { document.getElementById('q-lam').value = 'GLOSS_1S'; picked.push('Cán bóng 1M'); }
+        if (/gấp|trong ngày|lấy liền/.test(s)) { document.getElementById('q-speed').value = 'urgent'; picked.push('Lấy gấp KTS'); }
+        const fins = [];
+        if (/bo góc|bo 4 góc/.test(s)) fins.push('CORNER_ROUND');
+        if (/cấn|gấp đôi|gấp 3/.test(s)) fins.push('FOLD');
+        if (/bấm kim/.test(s)) fins.push('STAPLE_SADDLE');
+        if (/lò xo/.test(s)) fins.push('SPIRAL_BIND');
+        if (/keo nhiệt/.test(s)) fins.push(/\ba5\b/.test(s) ? 'GLUE_BIND_A5' : 'GLUE_BIND_A4');
+        if (fins.length) setCheckedValues('fin-PAPER', fins);
+      } else if (grp === 'LARGE_FORMAT') {
+        const fins = [...(PRODUCT_PRESETS[presetKey].fin || [])];
+        if (/formex|format|fomex/.test(s) && !fins.includes('MOUNT_FOAM')) fins.push('MOUNT_FOAM');
+        if (/standee/.test(s) && !fins.includes('STANDEE')) fins.push('STANDEE');
+        if (/khoen/.test(s) && !fins.includes('EYELET')) fins.push('EYELET');
+        if (/cán màng|cán mờ|cán bóng/.test(s) && !fins.includes('LAMINATE')) fins.push('LAMINATE');
+        if (/lắp đặt/.test(s) && !fins.includes('INSTALL')) fins.push('INSTALL');
+        setCheckedValues('fin-LF', fins);
+      } else if (grp === 'DOCUMENT_SPIRAL') {
+        if (/in màu|màu/.test(s)) document.getElementById('doc-print').value = /1\s*mặt/.test(s) ? '1 mặt Màu' : '2 mặt Màu';
+        else if (/1\s*mặt/.test(s)) document.getElementById('doc-print').value = '1 mặt Trắng Đen';
+        if (/bìa mềm/.test(s)) document.getElementById('doc-cover').value = 'Bìa mềm';
+        if (/không kính|không mica/.test(s)) document.getElementById('doc-glass').value = '0';
+      }
+
+      statusEl.textContent = `✅ Đã tự điền: ${picked.join(' • ')}`;
+      statusEl.style.display = 'block';
+      calcQuote();
+    }
+
+    function getCheckedValues(containerId) {
+      return Array.from(document.querySelectorAll(`#${containerId} input:checked`)).map(i => i.value);
+    }
+
+    function collectInput() {
+      if (activeGroup === 'DECAL') {
+        const cut = document.getElementById('d-cut').value;
+        return {
+          group: 'DIGITAL',
+          width: Number(document.getElementById('d-w').value) || 50,
+          height: Number(document.getElementById('d-h').value) || 50,
+          quantity: Number(document.getElementById('d-qty').value) || 1,
+          unit: 'con',
+          paper: document.getElementById('d-paper').value,
+          printSides: 1,
+          lamination: document.getElementById('d-lam').value,
+          finishing: cut === 'DIE_CUT_DEMI' ? ['DIE_CUT_DEMI'] : []
+        };
+      }
+      if (activeGroup === 'LARGE_FORMAT') {
+        const wCm = Number(document.getElementById('lf-w').value) || 80;
+        const hCm = Number(document.getElementById('lf-h').value) || 180;
+        return {
+          group: 'LARGE_FORMAT',
+          material: document.getElementById('lf-mat').value,
+          width: Math.round(wCm * 10),
+          height: Math.round(hCm * 10),
+          quantity: Number(document.getElementById('lf-qty').value) || 1,
+          unit: 'tấm',
+          finishing: getCheckedValues('fin-LF')
+        };
+      }
+      if (activeGroup === 'DOCUMENT_SPIRAL') {
+        const size = document.getElementById('doc-size').value;
+        return {
+          group: 'DOCUMENT_SPIRAL',
+          size,
+          quantity: Number(document.getElementById('doc-qty').value) || 1,
+          unit: 'cuốn',
+          ruot: {
+            pages: Number(document.getElementById('doc-pages').value) || 20,
+            printMode: document.getElementById('doc-print').value,
+            paper: 'F80'
+          },
+          front: { paper: document.getElementById('doc-cover').value },
+          hasGlass: document.getElementById('doc-glass').value === '1'
+        };
+      }
+      // PAPER (KTS & Offset)
+      const presetKey = document.getElementById('q-product').value;
+      const preset = PRODUCT_PRESETS[presetKey] || PRODUCT_PRESETS.custom_paper;
+      const urgent = document.getElementById('q-speed').value === 'urgent';
+      return {
+        group: (!urgent && preset.offsetProduct) ? 'OFFSET' : 'DIGITAL',
+        offsetProduct: (!urgent && preset.offsetProduct) ? preset.offsetProduct : null,
+        urgent,
+        width: Number(document.getElementById('q-w').value) || 148,
+        height: Number(document.getElementById('q-h').value) || 210,
+        quantity: Number(document.getElementById('q-qty').value) || 1,
+        pcsPerUnit: preset.pcsPerUnit || 1,
+        unit: preset.unit || 'tờ',
+        paper: document.getElementById('q-paper').value,
+        printSides: Number(document.getElementById('q-sides').value) || 2,
+        lamination: document.getElementById('q-lam').value,
+        finishing: getCheckedValues('fin-PAPER')
+      };
+    }
+
+    async function calcQuote() {
+      const errBox = document.getElementById('quote-error-box');
+      const errMsg = document.getElementById('quote-error-msg');
+      try {
+        const res = await fetch('/api/partner/quote', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(collectInput())
+        });
+        const d = await res.json();
+        if (!res.ok || !d.subtotal || d.subtotal <= 0) {
+          lastQuote = null;
+          errBox.style.display = 'block';
+          errMsg.textContent = d.error || 'Chưa có bảng giá tự động cho quy cách này.';
+          document.getElementById('r-sub').textContent = 'Liên hệ NV';
+          document.getElementById('r-total').textContent = '—';
+          document.getElementById('r-unit').textContent = '—';
+          document.getElementById('r-comm').textContent = `${me ? me.commission_pct : 8}% khi chốt`;
+          return;
+        }
+        errBox.style.display = 'none';
+        lastQuote = d;
+        document.getElementById('r-method').textContent = `⚙️ ${d.groupLabel || d.group}${d.price_optimization_note ? ' • ' + d.price_optimization_note : ''}`;
+        document.getElementById('r-sub').textContent = money(d.subtotal);
+        document.getElementById('r-total').textContent = money(d.final_total);
+        document.getElementById('r-unit').textContent = `${money(d.unit_price)} / ${d.unit}`;
+        document.getElementById('r-specs').textContent = d.specs || '';
+        document.getElementById('r-comm').textContent = `${money(d.commission_amount)} (${d.commission_pct}%)`;
+      } catch (e) {
+        errBox.style.display = 'block';
+        errMsg.textContent = 'Không thể kết nối máy chủ tính giá.';
+      }
+    }
+
+    function switchToCustomWithContext() {
+      const inp = collectInput();
+      if (!document.getElementById('c-desc').value.trim()) {
+        const summary = lastQuote
+          ? `${lastQuote.productName} — SL: ${lastQuote.quantity} ${lastQuote.unit} — Quy cách: ${lastQuote.specs}\nYêu cầu bổ sung: `
+          : `Nhóm: ${activeGroup} — KT: ${inp.width || ''}x${inp.height || ''}mm — SL: ${inp.quantity || 1} ${inp.unit || ''}\nYêu cầu chi tiết: `;
+        document.getElementById('c-desc').value = summary;
+        document.getElementById('c-qty').value = inp.quantity || 1;
+        document.getElementById('c-unit').value = inp.unit || 'bộ';
+      }
+      setOrderMode('custom');
+      document.getElementById('c-title').focus();
+    }
+
+    async function placeOrder() {
+      if (!lastQuote) return switchToCustomWithContext();
+      const client_name = document.getElementById('o-client-name').value.trim();
+      if (!client_name) return alert('Vui lòng nhập tên khách hàng!');
+      const res = await fetch('/api/partner/orders', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          ...collectInput(),
+          client_name,
+          client_phone: document.getElementById('o-client-phone').value.trim(),
+          shipping_address: document.getElementById('o-address').value.trim(),
+          file_url: document.getElementById('o-file').value.trim(),
+          notes: document.getElementById('o-notes').value.trim()
+        })
+      });
+      const d = await res.json();
+      if (!res.ok) return alert('❌ ' + (d.error || 'Lỗi đặt in'));
+      document.getElementById('order-result').innerHTML = `
+        <div style="background:rgba(34,197,94,0.14); border:1px solid rgba(74,222,128,0.4); border-radius:8px; padding:10px;">
+          <strong style="color:var(--green);">✅ Đã tạo đơn ${esc(d.order_code)} thành công!</strong><br>
+          Tổng thanh toán: <strong>${money(d.grand_total)}</strong> • Hoa hồng của bạn: <strong style="color:var(--purple);">${money(d.commission_amount)}</strong>
+        </div>`;
+      loadOrders();
+    }
+
+    async function submitCustomRequest() {
+      const title = document.getElementById('c-title').value.trim();
+      const description = document.getElementById('c-desc').value.trim();
+      const client_name = document.getElementById('o-client-name').value.trim();
+      if (!description || description.length < 5) {
+        alert('Vui lòng nhập mô tả chi tiết yêu cầu in ấn!');
+        document.getElementById('c-desc').focus();
+        return;
+      }
+      if (!client_name) {
+        alert('Vui lòng nhập tên khách hàng!');
+        document.getElementById('o-client-name').focus();
+        return;
+      }
+      const res = await fetch('/api/partner/custom-requests', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          title: title || 'Yêu cầu in ấn đặc biệt',
+          description,
+          quantity: Number(document.getElementById('c-qty').value) || 1,
+          unit: document.getElementById('c-unit').value.trim() || 'bộ',
+          deadline: document.getElementById('c-deadline').value,
+          budget: document.getElementById('c-budget').value.trim(),
+          client_name,
+          client_phone: document.getElementById('o-client-phone').value.trim(),
+          shipping_address: document.getElementById('o-address').value.trim(),
+          file_url: document.getElementById('o-file').value.trim(),
+          notes: document.getElementById('o-notes').value.trim()
+        })
+      });
+      const d = await res.json();
+      if (!res.ok) return alert('❌ ' + (d.error || 'Lỗi gửi yêu cầu'));
+      document.getElementById('order-result').innerHTML = `
+        <div style="background:rgba(245,158,11,0.14); border:1px solid rgba(251,191,36,0.45); border-radius:8px; padding:12px;">
+          <strong style="color:var(--amber);">📨 Đã gửi yêu cầu ${esc(d.request_code)} thành công!</strong><br>
+          <span style="color:var(--text);">${esc(d.message)}</span>
+        </div>`;
+      document.getElementById('c-title').value = '';
+      document.getElementById('c-desc').value = '';
+      loadOrders();
+    }
+
+    function printWhiteLabelQuote() {
+      if (!lastQuote) return alert('Chưa có báo giá hợp lệ để xuất!');
+      const brand = me.company_name || me.name;
+      const w = window.open('', '_blank');
+      w.document.write(`
+        <html><head><meta charset="utf-8"><title>Báo Giá - ${esc(brand)}</title>
+        <style>body{font-family:Arial,sans-serif;max-width:720px;margin:28px auto;color:#0f172a;padding:16px}
+        .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0284c7;padding-bottom:12px;margin-bottom:18px}
+        table{width:100%;border-collapse:collapse;margin:14px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}
+        </style></head><body>
+        <div class="hdr">
+          <div>${me.logo_url ? `<img src="${esc(me.logo_url)}" style="max-height:48px;margin-bottom:6px;"><br>` : ''}
+            <h2 style="margin:0;color:#0284c7;">${esc(brand)}</h2>
+            <div style="font-size:12px;color:#475569;">Liên hệ: ${esc(me.phone)}${me.email ? ' • ' + esc(me.email) : ''}</div>
+          </div>
+          <div style="text-align:right;"><strong>BẢNG BÁO GIÁ IN ẤN</strong><br><small>Ngày: ${new Date().toLocaleDateString('vi-VN')}</small></div>
+        </div>
+        <div>Kính gửi: <strong>${esc(document.getElementById('o-client-name').value || 'Quý Khách Hàng')}</strong></div>
+        <table><thead><tr><th>Ấn phẩm &amp; Quy cách</th><th>Số lượng</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead>
+        <tbody><tr><td><strong>${esc(lastQuote.productName)}</strong><br><small>${esc(lastQuote.specs)}</small></td>
+        <td>${lastQuote.quantity.toLocaleString('vi-VN')} ${esc(lastQuote.unit)}</td>
+        <td>${money(lastQuote.unit_price)}</td><td><strong>${money(lastQuote.subtotal)}</strong></td></tr></tbody></table>
+        <div style="text-align:right;font-size:14px;">Thuế VAT (8%): <strong>${money(lastQuote.vat_amount)}</strong><br>
+        <span style="font-size:17px;color:#0284c7;">TỔNG CỘNG: <strong>${money(lastQuote.final_total)}</strong></span></div>
+        <script>window.print()<\/script></body></html>`);
+      w.document.close();
+    }
+
+    async function loadOrders() {
+      const res = await fetch('/api/partner/orders');
+      if (!res.ok) return;
+      const d = await res.json();
+      document.getElementById('k-cnt').textContent = d.summary.total_orders + (d.summary.total_requests ? ` (+${d.summary.total_requests} YC)` : '');
+      document.getElementById('k-tot').textContent = money(d.summary.total_commission);
+      document.getElementById('k-paid').textContent = money(d.summary.paid_commission);
+      document.getElementById('k-unpaid').textContent = money(d.summary.unpaid_commission);
+      const stVn = { PENDING_REVIEW:'Chờ duyệt', QUOTE_SENT:'Đã gửi báo giá', ORDER_CONFIRMED:'Đã chốt in', IN_PRODUCTION:'Đang in', PRODUCED:'Đã có hàng', DELIVERING:'Đang giao', COMPLETED:'Hoàn tất' };
+      document.getElementById('p-orders-tbody').innerHTML = d.orders.length ? d.orders.map(o => {
+        const isQuote = o.type === 'QUOTE';
+        const statusHtml = isQuote
+          ? '<span class="badge b-purple">📝 Chờ NV báo giá</span>'
+          : `<span class="badge b-info">${esc(stVn[o.status] || o.status)}</span>`;
+        const totalHtml = (isQuote && !o.total_selling)
+          ? '<span style="color:var(--amber); font-size:11.5px;">Đang báo giá</span>'
+          : `<strong>${money(o.total_selling)}</strong>`;
+        return `
+        <tr>
+          <td><strong style="color:var(--blue);">${esc(o.code)}</strong></td>
+          <td>${esc(o.customer_name || '')}</td>
+          <td style="max-width:250px;">${esc(o.items_summary || '')}</td>
+          <td>${totalHtml}</td>
+          <td style="color:var(--purple); font-weight:700;">${o.commission_amount ? money(o.commission_amount) : '—'} (${o.commission_pct || 0}%)</td>
+          <td>${statusHtml}</td>
+          <td>${isQuote ? '<span class="badge b-purple">Chờ chốt đơn</span>' : (o.commission_status === 'PAID' ? '<span class="badge b-ok">✅ Đã nhận</span>' : '<span class="badge b-wait">⏳ Chờ đối soát</span>')}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:20px;">Chưa có đơn hàng hay yêu cầu nào.</td></tr>';
+    }
+
+    async function saveProfile() {
+      const res = await fetch('/api/partner/profile', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          company_name: document.getElementById('pf-company').value,
+          logo_url: document.getElementById('pf-logo').value,
+          email: document.getElementById('pf-email').value,
+          bank_info: document.getElementById('pf-bank').value
+        })
+      });
+      const d = await res.json();
+      if (res.ok) { me = d.partner; alert('✅ Đã lưu thông tin White-label & STK!'); }
+    }
+
+    (async () => {
+      const res = await fetch('/api/partner/auth/me');
+      const d = await res.json();
+      if (d.authenticated) enterApp(d.partner);
+      else document.getElementById('auth-view').style.display = 'block';
+    })();
+  </script>
+</body>
+</html>

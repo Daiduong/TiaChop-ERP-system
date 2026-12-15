@@ -843,3 +843,73 @@ test('VietQR Statement & Quote Auto-Match + Modals Partial: tự gạch nợ b�
     db.prepare('DELETE FROM orders WHERE id IN (?, ?)').run(ordId, bgId);
   }
 });
+
+// ==========================================
+// 21. KIỂM THỬ TẦNG 1 (CỔNG XƯỞNG /supplier) & TẦNG 2 (CỔNG ĐỐI TÁC /partner)
+// ==========================================
+test('Tầng 1 & Tầng 2: Cổng Xưởng (/supplier) & Cổng Đối Tác (/partner) schema, token, PIN và trang UI đầy đủ', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const supplierPortal = require('../server/supplier_portal');
+  const partnerPortal = require('../server/partner_portal');
+
+  assert.ok(supplierPortal && supplierPortal.router, 'supplier_portal phải export router');
+  assert.ok(partnerPortal && partnerPortal.router, 'partner_portal phải export router');
+
+  // 1. Kiểm tra bảng suppliers đã có cột portal_token & portal_enabled và tự sinh token
+  const supCols = db.prepare('PRAGMA table_info(suppliers)').all().map(c => c.name);
+  assert.ok(supCols.includes('portal_token'), 'Thiếu cột suppliers.portal_token');
+  assert.ok(supCols.includes('portal_enabled'), 'Thiếu cột suppliers.portal_enabled');
+  const anySup = db.prepare('SELECT id, portal_token FROM suppliers LIMIT 1').get();
+  if (anySup) {
+    assert.ok(anySup.portal_token && anySup.portal_token.startsWith('sup_'), 'portal_token phải tự sinh dạng sup_...');
+  }
+
+  // 2. Kiểm tra bảng partners, partner_sessions & cột orders.partner_id
+  const tblPartners = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='partners'").get();
+  const tblSessions = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='partner_sessions'").get();
+  assert.ok(tblPartners && tblPartners.name === 'partners', 'Thiếu bảng partners');
+  assert.ok(tblSessions && tblSessions.name === 'partner_sessions', 'Thiếu bảng partner_sessions');
+  const ordCols = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
+  assert.ok(ordCols.includes('partner_id'), 'Thiếu cột orders.partner_id');
+
+  // 3. Kiểm tra mã hóa & xác thực PIN bằng scrypt
+  const hashed = partnerPortal.hashPin('2468');
+  assert.equal(partnerPortal.verifyPin('2468', hashed), true);
+  assert.equal(partnerPortal.verifyPin('9999', hashed), false);
+
+  // 4. Kiểm tra 2 file UI độc lập tồn tại & có đầy đủ 4 nhóm SP phức tạp + yêu cầu báo giá tự do
+  const partnerHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'partner.html'), 'utf8');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'supplier.html')));
+  assert.ok(partnerHtml.includes('LARGE_FORMAT') && partnerHtml.includes('DOCUMENT_SPIRAL'));
+  assert.ok(partnerHtml.includes('/api/partner/custom-requests'));
+
+  // 5. Kiểm tra route POST /custom-requests đã đăng ký & tính giá được cả 4 nhóm sản phẩm phức tạp
+  const hasCustomRoute = partnerPortal.router.stack.some(l => l.route && l.route.path === '/custom-requests' && l.route.methods.post);
+  assert.equal(hasCustomRoute, true, 'Phải có route POST /custom-requests');
+
+  const rFolder = pricing.calculateOptimalPrice(db, { group: 'OFFSET', offsetProduct: 'FOLDER', width: 220, height: 310, quantity: 500, paper: 'C300', printSides: 2, lamination: 'MATTE_1S' });
+  const rLf = pricing.calculateOptimalPrice(db, { group: 'LARGE_FORMAT', material: 'PP', width: 800, height: 1800, quantity: 2, finishing: ['MOUNT_FOAM', 'STANDEE'] });
+  const rDoc = pricing.calculateOptimalPrice(db, { group: 'DOCUMENT_SPIRAL', size: 'A4', quantity: 20, ruot: { pages: 60, printMode: '2 mặt Trắng Đen', paper: 'F80' }, front: { paper: 'Bìa cứng' }, hasGlass: true });
+  assert.ok(rFolder.suggestedSellingPrice > 0, 'Folder Offset phải ra giá > 0');
+  assert.ok(rLf.suggestedSellingPrice > 0, 'Khổ lớn PP + Formex + Standee phải ra giá > 0');
+  assert.ok(rDoc.suggestedSellingPrice > 0, 'Tài liệu lò xo A4 bìa cứng phải ra giá > 0');
+});
+
+// ==========================================
+// 22. KIỂM THỬ BẢNG KÊ CHI TRẢ HOA HỒNG (COMMISSION STATEMENTS)
+// ==========================================
+test('Commission Statements: bảng dữ liệu & route lập/in/chi bảng kê hoa hồng đầy đủ', () => {
+  const apiRouter = require('../server/api');
+  const tblSt = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='commission_statements'").get();
+  const tblOrd = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='commission_statement_orders'").get();
+  assert.ok(tblSt && tblSt.name === 'commission_statements', 'Thiếu bảng commission_statements');
+  assert.ok(tblOrd && tblOrd.name === 'commission_statement_orders', 'Thiếu bảng commission_statement_orders');
+
+  const routes = apiRouter.stack.filter(l => l.route).map(l => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+  assert.ok(routes.includes('GET /finance/commission-statements'));
+  assert.ok(routes.includes('POST /finance/commission-statements'));
+  assert.ok(routes.includes('GET /finance/commission-statements/:id'));
+  assert.ok(routes.includes('POST /finance/commission-statements/:id/pay'));
+  assert.ok(routes.includes('DELETE /finance/commission-statements/:id'));
+});
