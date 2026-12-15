@@ -6,6 +6,7 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
 const { resolveVietQrBankCode } = require('./autopilot');
+const { logAudit } = require('./audit');
 
 function buildStatementVietQrBlock(S, { transferContent, amount, primary }) {
   const payAmt = Math.max(0, Math.round(Number(amount) || 0));
@@ -722,7 +723,17 @@ router.get('/statements', (req, res) => {
       params.push(like, like, like, like);
     }
     const sql = `
-      SELECT s.*, c.name AS customer_name, c.code AS customer_code
+      SELECT s.*, c.name AS customer_name, c.code AS customer_code,
+        (SELECT COUNT(*) FROM statement_orders so
+         JOIN orders o ON o.id = so.order_id
+         WHERE so.statement_id = s.id AND o.vat_invoice_no IS NOT NULL AND TRIM(o.vat_invoice_no) != '') AS invoiced_orders_count,
+        (SELECT GROUP_CONCAT(DISTINCT o.vat_invoice_no) FROM statement_orders so
+         JOIN orders o ON o.id = so.order_id
+         WHERE so.statement_id = s.id AND o.vat_invoice_no IS NOT NULL AND TRIM(o.vat_invoice_no) != '') AS vat_invoice_nos,
+        (SELECT COALESCE(SUM(CASE WHEN o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0)
+         FROM statement_orders so
+         JOIN orders o ON o.id = so.order_id
+         WHERE so.statement_id = s.id AND COALESCE(o.status, '') != 'CANCELLED') AS live_remaining_amount
       FROM statements s
       JOIN customers c ON c.id = s.customer_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
@@ -923,6 +934,128 @@ router.put('/statements/:id', (req, res) => {
     res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Xác nhận thu tiền theo bảng kê đã duyệt & đã xuất hóa đơn VAT (gạch nợ hàng loạt các đơn trong bảng kê)
+router.post('/statements/:id/collect-payment', (req, res) => {
+  try {
+    const st = db.prepare(`
+      SELECT s.*, c.name AS customer_name
+      FROM statements s
+      JOIN customers c ON c.id = s.customer_id
+      WHERE s.id = ?
+    `).get(req.params.id);
+    if (!st) return res.status(404).json({ error: 'Không tìm thấy bảng kê' });
+    if (st.status === 'CANCELLED') return res.status(400).json({ error: 'Bảng kê đã bị hủy, không thể thu tiền' });
+    if (st.status === 'PAID') return res.status(400).json({ error: 'Bảng kê này đã được thanh toán đủ trước đó' });
+    if (st.status !== 'CONFIRMED') {
+      return res.status(400).json({ error: 'Chỉ được xác nhận thu tiền cho bảng kê ở trạng thái "✅ Đã xác nhận (Đã duyệt)"!' });
+    }
+
+    const orders = db.prepare(`
+      SELECT o.*
+      FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+      ORDER BY o.created_at ASC, so.sort_order ASC
+    `).all(st.id);
+
+    if (!orders.length) return res.status(400).json({ error: 'Bảng kê không có đơn hàng hợp lệ nào để thu tiền' });
+
+    const uninvoiced = orders.filter(o => !o.vat_invoice_no || !String(o.vat_invoice_no).trim());
+    const allowWithoutVat = !!(req.body && req.body.allow_without_vat);
+    if (uninvoiced.length > 0 && !allowWithoutVat) {
+      return res.status(400).json({
+        error: `Bảng kê còn ${uninvoiced.length}/${orders.length} đơn chưa xuất hóa đơn VAT (${uninvoiced.slice(0, 3).map(o => o.code).join(', ')}...). Vui lòng xuất HĐ VAT trước khi xác nhận thu tiền!`,
+        uninvoiced_count: uninvoiced.length,
+        uninvoiced_codes: uninvoiced.map(o => o.code)
+      });
+    }
+
+    const unpaidOrders = orders.filter(o => o.payment_status !== 'PAID' && (Number(o.remaining_amount) || 0) > 0);
+    const totalRemaining = unpaidOrders.reduce((s, o) => s + Math.max(0, Number(o.remaining_amount) || 0), 0);
+    if (totalRemaining <= 0) {
+      db.prepare("UPDATE statements SET status = 'PAID', remaining_amount = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(st.id);
+      return res.json({ success: true, collected_amount: 0, paid_orders: 0, statement_status: 'PAID', remaining_amount: 0 });
+    }
+
+    const reqAmount = Number(req.body?.amount);
+    const payAmount = (Number.isFinite(reqAmount) && reqAmount > 0) ? Math.min(reqAmount, totalRemaining) : totalRemaining;
+    const paymentMethod = String(req.body?.payment_method || 'BANK_TRANSFER').trim();
+    const refCode = String(req.body?.ref_code || '').trim();
+    const txDate = String(req.body?.transaction_date || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)).trim();
+    const extraNote = String(req.body?.notes || '').trim();
+    const vatNos = [...new Set(orders.map(o => String(o.vat_invoice_no || '').trim()).filter(Boolean))].join(', ');
+
+    let leftToAllocate = payAmount;
+    const updatedOrderCodes = [];
+
+    db.transaction(() => {
+      for (const o of unpaidOrders) {
+        if (leftToAllocate <= 0) break;
+        const oRem = Math.max(0, Number(o.remaining_amount) || 0);
+        if (oRem <= 0) continue;
+        const alloc = Math.min(leftToAllocate, oRem);
+        const txId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const noteText = `Thu tiền theo bảng kê ${st.code}${vatNos ? ` (HĐ VAT: ${vatNos})` : ''}${extraNote ? ` — ${extraNote}` : ''}`;
+
+        db.prepare(`
+          INSERT INTO transactions (id, type, order_id, amount, payment_method, ref_code, category, notes, transaction_date)
+          VALUES (?, 'INCOME_PAYMENT', ?, ?, ?, ?, 'Thu tiền theo bảng kê công nợ', ?, ?)
+        `).run(txId, o.id, alloc, paymentMethod, refCode || `${st.code}_${o.code}`, noteText, txDate);
+
+        const totalPaid = db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM transactions WHERE order_id = ? AND type LIKE 'INCOME%'").get(o.id).s;
+        const newRem = Math.max(0, (Number(o.total_selling) || 0) - totalPaid);
+        const newPayStatus = newRem <= 0 ? 'PAID' : (totalPaid > 0 ? 'PARTIAL' : 'UNPAID');
+
+        db.prepare(`
+          UPDATE orders SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(totalPaid, newRem, newPayStatus, o.id);
+
+        leftToAllocate -= alloc;
+        updatedOrderCodes.push(o.code);
+      }
+
+      const newStRem = db.prepare(`
+        SELECT COALESCE(SUM(CASE WHEN o.payment_status != 'PAID' THEN o.remaining_amount ELSE 0 END), 0) AS r
+        FROM statement_orders so
+        JOIN orders o ON o.id = so.order_id
+        WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+      `).get(st.id).r;
+      const newStDeposit = Math.max(0, (Number(st.total_amount) || 0) - newStRem);
+      const newStStatus = newStRem <= 0 ? 'PAID' : st.status;
+
+      db.prepare(`
+        UPDATE statements
+        SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(newStDeposit, newStRem, newStStatus, st.id);
+    })();
+
+    const after = db.prepare('SELECT status, remaining_amount, deposit_amount FROM statements WHERE id = ?').get(st.id);
+    logAudit(req, {
+      action: 'STATEMENT_PAYMENT',
+      entity_type: 'STATEMENT',
+      entity_id: st.id,
+      entity_code: st.code,
+      summary: `Thu ${Math.round(payAmount).toLocaleString('vi-VN')} đ (${paymentMethod}) theo bảng kê ${st.code} (${st.customer_name}) — gạch nợ ${updatedOrderCodes.length} đơn${vatNos ? ` • HĐ VAT: ${vatNos}` : ''}`,
+      old_value: { status: st.status, remaining_amount: totalRemaining },
+      new_value: { status: after.status, remaining_amount: after.remaining_amount, collected: payAmount, orders: updatedOrderCodes }
+    });
+
+    res.json({
+      success: true,
+      statement_code: st.code,
+      collected_amount: payAmount,
+      paid_orders_count: updatedOrderCodes.length,
+      paid_orders: updatedOrderCodes,
+      statement_status: after.status,
+      remaining_amount: after.remaining_amount
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

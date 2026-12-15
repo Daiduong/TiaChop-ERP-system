@@ -289,6 +289,7 @@ window.Reports = {
         return;
       }
 
+      this.statementsCache = rows;
       tbody.innerHTML = rows.map(s => {
         const period = (s.date_from || s.date_to)
           ? `${s.date_from || '...'} → ${s.date_to || '...'}`
@@ -296,11 +297,25 @@ window.Reports = {
         const createdDate = s.created_at
           ? new Date(String(s.created_at).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
           : '';
+        const liveRem = s.live_remaining_amount !== undefined && s.live_remaining_amount !== null
+          ? Number(s.live_remaining_amount)
+          : Number(s.remaining_amount || 0);
+        const totalOrd = Number(s.orders_count || 0);
+        const invOrd = Number(s.invoiced_orders_count || 0);
+        const isFullyInvoiced = totalOrd > 0 && invOrd >= totalOrd;
+        const vatBadge = isFullyInvoiced
+          ? `<div style="font-size:10.5px; color:#4ade80; font-weight:600; margin-top:2px;">🧾 Đã xuất HĐ${s.vat_invoice_nos ? `: ${e(s.vat_invoice_nos)}` : ''}</div>`
+          : `<div style="font-size:10.5px; color:#fbbf24; margin-top:2px;">⏳ HĐ VAT: ${invOrd}/${totalOrd} đơn</div>`;
+        const canCollect = s.status === 'CONFIRMED' && liveRem > 0;
+        const collectBtn = canCollect
+          ? `<button class="btn btn-primary btn-sm" style="background:${isFullyInvoiced ? '#16a34a' : '#d97706'}; border-color:transparent; font-weight:700;" onclick="Reports.openStatementPaymentModal('${s.id}')" title="${isFullyInvoiced ? 'Xác nhận đã thu tiền & gạch nợ toàn bộ đơn trong bảng kê' : 'Bảng kê chưa xuất đủ HĐ VAT — bấm để kiểm tra & thu tiền'}">💰 Thu Tiền</button>`
+          : '';
         return `
           <tr>
             <td class="cell-nowrap">
               <strong style="color:var(--primary-light);">${e(s.code)}</strong>
               <div style="font-size:10.5px; color:var(--text-dim);">${Number(s.item_detail) === 1 ? '📦 Chi tiết món' : '📄 Tóm tắt đơn'}</div>
+              ${vatBadge}
             </td>
             <td style="max-width:220px;" class="cell-wrap">
               <div style="font-weight:600; font-size:13px;">${e(s.title)}</div>
@@ -310,10 +325,10 @@ window.Reports = {
               <strong>${e(s.customer_name)}</strong>
               ${s.customer_code ? `<div style="font-size:11px; color:var(--text-dim);">${e(s.customer_code)}</div>` : ''}
             </td>
-            <td style="text-align:center; font-weight:700;">${s.orders_count || 0} đơn</td>
+            <td style="text-align:center; font-weight:700;">${totalOrd} đơn</td>
             <td style="text-align:right; font-weight:600;">${this.money(s.total_amount)} đ</td>
-            <td style="text-align:right; font-weight:700; color:${(s.remaining_amount || 0) > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">
-              ${this.money(s.remaining_amount)} đ
+            <td style="text-align:right; font-weight:700; color:${liveRem > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">
+              ${this.money(liveRem)} đ
             </td>
             <td class="cell-nowrap">
               <select class="form-control form-control-sm" style="font-size:12px; padding:4px 6px; min-width:138px;"
@@ -331,6 +346,7 @@ window.Reports = {
             </td>
             <td class="cell-nowrap">
               <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                ${collectBtn}
                 <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${s.id}/export?format=html','_blank')" title="In / Xuất PDF bảng kê">🖨️ In</button>
                 <button class="btn btn-secondary btn-sm" style="color:var(--primary-light);" onclick="window.open('/api/reports/statements/${s.id}/delivery-note','_blank')" title="In Phiếu Giao Hàng gộp theo bảng kê">📦 Phiếu Giao</button>
                 <button class="btn btn-secondary btn-sm" onclick="window.location.href='/api/reports/statements/${s.id}/export?format=xlsx'" title="Tải file Excel bảng kê">📊 Excel</button>
@@ -357,10 +373,88 @@ window.Reports = {
         alert(d.error || 'Lỗi cập nhật trạng thái bảng kê');
         this.loadStatements();
       } else {
+        await this.loadStatements();
         this.loadVat();
       }
     } catch (err) {
       alert('Lỗi cập nhật: ' + err.message);
+    }
+  },
+
+  openStatementPaymentModal(id) {
+    const s = (this.statementsCache || []).find(x => x.id === id);
+    if (!s) return alert('Không tìm thấy thông tin bảng kê!');
+    const e = this.esc;
+    const liveRem = s.live_remaining_amount !== undefined && s.live_remaining_amount !== null
+      ? Number(s.live_remaining_amount)
+      : Number(s.remaining_amount || 0);
+    const totalOrd = Number(s.orders_count || 0);
+    const invOrd = Number(s.invoiced_orders_count || 0);
+    const isFullyInvoiced = totalOrd > 0 && invOrd >= totalOrd;
+
+    document.getElementById('stp-statement-id').value = s.id;
+    document.getElementById('stp-amount').value = Math.round(liveRem);
+    document.getElementById('stp-date').value = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    document.getElementById('stp-method').value = 'BANK_TRANSFER';
+    document.getElementById('stp-ref').value = '';
+    document.getElementById('stp-notes').value = '';
+    document.getElementById('stp-allow-without-vat').checked = false;
+
+    document.getElementById('stp-summary-box').innerHTML = `
+      <div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(s.code)}</span> — ${e(s.title)}</div>
+      <div><strong>Khách hàng:</strong> ${e(s.customer_name)} • <strong>${totalOrd} đơn hàng</strong></div>
+      <div><strong>Hóa đơn VAT:</strong> ${isFullyInvoiced
+        ? `<span style="color:#4ade80; font-weight:700;">✅ Đã xuất đủ (${invOrd}/${totalOrd} đơn${s.vat_invoice_nos ? ` • Số HĐ: ${e(s.vat_invoice_nos)}` : ''})</span>`
+        : `<span style="color:#fbbf24; font-weight:700;">⚠️ Mới xuất ${invOrd}/${totalOrd} đơn</span>`}</div>
+      <div><strong>Tổng công nợ còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(liveRem)} đ</strong></div>
+    `;
+
+    const warnBox = document.getElementById('stp-vat-warning');
+    const warnTxt = document.getElementById('stp-vat-warning-text');
+    if (warnBox && warnTxt) {
+      if (!isFullyInvoiced) {
+        warnBox.style.display = 'block';
+        warnTxt.textContent = `⚠️ Bảng kê còn ${totalOrd - invOrd}/${totalOrd} đơn chưa xuất HĐ VAT. Quy chuẩn là chỉ xác nhận thu tiền sau khi đã duyệt & xuất đủ HĐ VAT.`;
+      } else {
+        warnBox.style.display = 'none';
+      }
+    }
+
+    document.getElementById('modal-statement-payment').classList.add('active');
+  },
+
+  async submitStatementPayment() {
+    const id = document.getElementById('stp-statement-id')?.value;
+    const amount = Number(document.getElementById('stp-amount')?.value) || 0;
+    const transaction_date = document.getElementById('stp-date')?.value || '';
+    const payment_method = document.getElementById('stp-method')?.value || 'BANK_TRANSFER';
+    const ref_code = document.getElementById('stp-ref')?.value?.trim() || '';
+    const notes = document.getElementById('stp-notes')?.value?.trim() || '';
+    const allow_without_vat = !!document.getElementById('stp-allow-without-vat')?.checked;
+
+    if (!id || amount <= 0) return alert('Vui lòng nhập số tiền thu hợp lệ!');
+    const btn = document.getElementById('btn-confirm-statement-pay');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang ghi nhận & gạch nợ...'; }
+    try {
+      const res = await fetch(`/api/reports/statements/${encodeURIComponent(id)}/collect-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount, payment_method, ref_code, transaction_date, notes, allow_without_vat })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi xác nhận thu tiền');
+
+      App.closeModals();
+      alert(`✅ Đã xác nhận thu ${this.money(data.collected_amount)} đ theo bảng kê ${data.statement_code} — gạch nợ thành công ${data.paid_orders_count} đơn!`);
+      await this.loadStatements();
+      this.loadVat();
+      if (window.App?.loadDashboard) App.loadDashboard();
+      if (window.App?.loadFinance) App.loadFinance();
+      if (window.App?.loadOrders) App.loadOrders();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '✅ Xác Nhận Đã Thu Tiền & Gạch Nợ'; }
     }
   },
 
