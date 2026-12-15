@@ -343,11 +343,11 @@ window.Admin = {
   },
 
   openGDriveSettings() {
-    this.switchSub('settings');
+    this.switchSub('template');
     setTimeout(() => {
       const el = document.getElementById('admin-gdrive-enabled-chk');
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 150);
+    }, 180);
   },
 
   async runAutoBackupNow() {
