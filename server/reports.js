@@ -63,6 +63,11 @@ const ITEM_COLUMN_DEFS = {
   vat_invoice: { label: 'Số HĐ VAT', align: 'center' },
 };
 const ITEM_COLUMNS = ['stt', 'code', 'date', 'orderer', 'item_name', 'unit', 'quantity', 'unit_price', 'item_total', 'vat_invoice'];
+const ITEM_SHARED_OPTIONAL = new Set(['stt', 'code', 'date', 'orderer', 'vat_invoice']);
+function resolveItemColumns(tpl) {
+  const allowed = new Set(Array.isArray(tpl?.columns) ? tpl.columns : DEFAULT_TEMPLATE.columns);
+  return ITEM_COLUMNS.filter(c => !ITEM_SHARED_OPTIONAL.has(c) || allowed.has(c));
+}
 
 const DEFAULT_TEMPLATE = {
   title: 'BẢNG ĐỐI CHIẾU CÔNG NỢ',
@@ -224,7 +229,7 @@ function companyHeader(S) {
 function tableHtml(data, tpl, S) {
   const C = S.primary_color || '#0284c7';
   const defs = data.item_detail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
-  const cols = data.item_detail ? ITEM_COLUMNS : tpl.columns;
+  const cols = data.item_detail ? resolveItemColumns(tpl) : tpl.columns;
   const head = cols.map(c => `<th style="text-align:${defs[c].align}">${defs[c].label}</th>`).join('');
   const body = data.rows.map(r => '<tr>' + cols.map(c => {
     const v = c === 'date' ? fmtDate(r.date) : (defs[c].money || defs[c].number) ? money(r[c]) : esc(r[c]);
@@ -312,7 +317,7 @@ router.get('/debt', async (req, res) => {
   const S = getSettings();
   const fmt = req.query.format || 'json';
   if (fmt === 'json') {
-    const outTpl = q.itemDetail ? { ...q.tpl, columns: ITEM_COLUMNS } : q.tpl;
+    const outTpl = q.itemDetail ? { ...q.tpl, columns: resolveItemColumns(q.tpl) } : q.tpl;
     const outDefs = q.itemDetail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
     return res.json({ ...data, tpl: outTpl, custom: q.custom, columnDefs: outDefs });
   }
@@ -334,7 +339,7 @@ async function buildXlsx(data, q, S) {
   const ExcelJS = require('exceljs');
   const { tpl } = q;
   const defs = data.item_detail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
-  const cols = data.item_detail ? ITEM_COLUMNS : tpl.columns;
+  const cols = data.item_detail ? resolveItemColumns(tpl) : tpl.columns;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(data.item_detail ? 'Công nợ chi tiết' : 'Công nợ');
   const n = cols.length;
@@ -1198,6 +1203,8 @@ router.get('/statements/:id/export', async (req, res) => {
 
     const itemStmt = db.prepare('SELECT item_name, specs, quantity, unit, unit_price, total_price FROM order_items WHERE order_id = ?');
     const isItemDetail = Number(st.item_detail) === 1;
+    const { tpl: stTpl } = getTemplate(st.customer_id);
+    const showOrderer = (stTpl.columns || []).includes('orderer');
 
     const totalAmount = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
     const vatAmount = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
@@ -1219,7 +1226,9 @@ router.get('/statements/:id/export', async (req, res) => {
       ws.addRow([]);
 
       if (isItemDetail) {
-        const hdr = ws.addRow(['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Tên hàng / Quy cách', 'ĐVT', 'SL', 'Đơn giá', 'Thành tiền', 'Số HĐ VAT']);
+        const hdr = ws.addRow(showOrderer
+          ? ['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Tên hàng / Quy cách', 'ĐVT', 'SL', 'Đơn giá', 'Thành tiền', 'Số HĐ VAT']
+          : ['STT', 'Mã đơn', 'Ngày đặt', 'Tên hàng / Quy cách', 'ĐVT', 'SL', 'Đơn giá', 'Thành tiền', 'Số HĐ VAT']);
         hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
         hdr.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + primaryHex } }; });
         let idx = 0;
@@ -1227,30 +1236,39 @@ router.get('/statements/:id/export', async (req, res) => {
           const items = itemStmt.all(o.id);
           items.forEach(it => {
             idx++;
-            ws.addRow([
-              idx, o.code, fmtDate(o.created_at), o.contact_name || '',
+            const rowVals = [idx, o.code, fmtDate(o.created_at)];
+            if (showOrderer) rowVals.push(o.contact_name || '');
+            rowVals.push(
               it.specs ? `${it.item_name} (${it.specs})` : it.item_name,
               it.unit || '', Number(it.quantity) || 0, Number(it.unit_price) || 0, Number(it.total_price) || 0,
               o.vat_invoice_no || ''
-            ]);
+            );
+            ws.addRow(rowVals);
           });
           if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
             idx++;
-            ws.addRow([
-              idx, o.code, fmtDate(o.created_at), o.contact_name || '',
+            const rowVals = [idx, o.code, fmtDate(o.created_at)];
+            if (showOrderer) rowVals.push(o.contact_name || '');
+            rowVals.push(
               o.shipping_payer === 'ADVANCE_COLLECT' ? 'Cước giao hàng ứng trước gom thu' : 'Phí giao hàng',
               'chuyến', 1, Number(o.shipping_fee) || 0, Number(o.shipping_fee) || 0, o.vat_invoice_no || ''
-            ]);
+            );
+            ws.addRow(rowVals);
           }
         });
         ws.addRow([]);
-        ws.addRow(['', '', '', '', 'Tổng tiền VAT:', '', '', '', vatAmount, '']).font = { bold: true };
-        ws.addRow(['', '', '', '', 'TỔNG CỘNG THANH TOÁN:', '', '', '', totalAmount, '']).font = { bold: true };
-        ws.addRow(['', '', '', '', 'Đã thanh toán / Đã cọc:', '', '', '', depositAmount, '']);
-        ws.addRow(['', '', '', '', 'CÒN PHẢI THANH TOÁN:', '', '', '', remainingAmount, '']).font = { bold: true, color: { argb: 'FFDC2626' } };
-        ws.columns = [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }];
+        const pad = showOrderer ? ['', '', '', ''] : ['', '', ''];
+        ws.addRow([...pad, 'Tổng tiền VAT:', '', '', '', vatAmount, '']).font = { bold: true };
+        ws.addRow([...pad, 'TỔNG CỘNG THANH TOÁN:', '', '', '', totalAmount, '']).font = { bold: true };
+        ws.addRow([...pad, 'Đã thanh toán / Đã cọc:', '', '', '', depositAmount, '']);
+        ws.addRow([...pad, 'CÒN PHẢI THANH TOÁN:', '', '', '', remainingAmount, '']).font = { bold: true, color: { argb: 'FFDC2626' } };
+        ws.columns = showOrderer
+          ? [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }]
+          : [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }];
       } else {
-        const hdr = ws.addRow(['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Nội dung đơn hàng', 'Tổng tiền', 'VAT', 'Đã thanh toán', 'Còn nợ', 'Số HĐ VAT']);
+        const hdr = ws.addRow(showOrderer
+          ? ['STT', 'Mã đơn', 'Ngày đặt', 'Người đặt', 'Nội dung đơn hàng', 'Tổng tiền', 'VAT', 'Đã thanh toán', 'Còn nợ', 'Số HĐ VAT']
+          : ['STT', 'Mã đơn', 'Ngày đặt', 'Nội dung đơn hàng', 'Tổng tiền', 'VAT', 'Đã thanh toán', 'Còn nợ', 'Số HĐ VAT']);
         hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
         hdr.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + primaryHex } }; });
         orders.forEach((o, i) => {
@@ -1258,15 +1276,17 @@ router.get('/statements/:id/export', async (req, res) => {
           if (o.shipping_fee > 0 && (o.shipping_payer === 'CUSTOMER' || o.shipping_payer === 'ADVANCE_COLLECT')) {
             desc += ` + Ship: ${money(o.shipping_fee)} đ`;
           }
-          ws.addRow([
-            i + 1, o.code, fmtDate(o.created_at), o.contact_name || '', desc,
-            Number(o.total_selling) || 0, Number(o.vat_amount) || 0,
-            Number(o.deposit_amount) || 0, Number(o.remaining_amount) || 0, o.vat_invoice_no || ''
-          ]);
+          const rowVals = [i + 1, o.code, fmtDate(o.created_at)];
+          if (showOrderer) rowVals.push(o.contact_name || '');
+          rowVals.push(desc, Number(o.total_selling) || 0, Number(o.vat_amount) || 0, Number(o.deposit_amount) || 0, Number(o.remaining_amount) || 0, o.vat_invoice_no || '');
+          ws.addRow(rowVals);
         });
-        const totRow = ws.addRow(['', '', '', '', 'TỔNG CỘNG', totalAmount, vatAmount, depositAmount, remainingAmount, '']);
+        const pad = showOrderer ? ['', '', '', ''] : ['', '', ''];
+        const totRow = ws.addRow([...pad, 'TỔNG CỘNG', totalAmount, vatAmount, depositAmount, remainingAmount, '']);
         totRow.font = { bold: true };
-        ws.columns = [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }];
+        ws.columns = showOrderer
+          ? [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }]
+          : [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }];
       }
 
       const buf = await wb.xlsx.writeBuffer();
@@ -1290,7 +1310,7 @@ router.get('/statements/:id/export', async (req, res) => {
             <td style="text-align:center">${idx}</td>
             <td>${esc(o.code)}</td>
             <td style="text-align:center">${fmtDate(o.created_at)}</td>
-            <td>${esc(o.contact_name || '')}</td>
+            ${showOrderer ? `<td>${esc(o.contact_name || '')}</td>` : ''}
             <td><strong>${esc(it.item_name)}</strong>${it.specs ? `<div style="font-size:8.5pt;color:#555">${nl2br(it.specs)}</div>` : ''}</td>
             <td style="text-align:center">${esc(it.unit || '')}</td>
             <td style="text-align:right">${money(it.quantity)}</td>
@@ -1304,7 +1324,7 @@ router.get('/statements/:id/export', async (req, res) => {
             <td style="text-align:center">${idx}</td>
             <td>${esc(o.code)}</td>
             <td style="text-align:center">${fmtDate(o.created_at)}</td>
-            <td>${esc(o.contact_name || '')}</td>
+            ${showOrderer ? `<td>${esc(o.contact_name || '')}</td>` : ''}
             <td>${o.shipping_payer === 'ADVANCE_COLLECT' ? 'Cước giao hàng ứng trước gom thu' : 'Phí giao hàng'}</td>
             <td style="text-align:center">chuyến</td>
             <td style="text-align:right">1</td>
@@ -1313,16 +1333,17 @@ router.get('/statements/:id/export', async (req, res) => {
           </tr>`);
         }
       });
+      const cs = showOrderer ? 8 : 7;
       tableHtml = `<table class="tb">
         <thead><tr style="background:${primary};color:#fff">
-          <th>STT</th><th>Mã đơn</th><th>Ngày</th><th>Người đặt</th><th>Tên hàng / Quy cách</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th>
+          <th>STT</th><th>Mã đơn</th><th>Ngày</th>${showOrderer ? '<th>Người đặt</th>' : ''}<th>Tên hàng / Quy cách</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th>
         </tr></thead>
         <tbody>
           ${trs.join('')}
-          ${vatAmount > 0 ? `<tr><td colspan="8" style="text-align:right">Thuế GTGT (VAT)</td><td style="text-align:right">${money(vatAmount)}</td></tr>` : ''}
-          <tr style="font-weight:700;background:#f1f5f9"><td colspan="8" style="text-align:right">TỔNG CỘNG</td><td style="text-align:right">${money(totalAmount)}</td></tr>
-          ${depositAmount > 0 ? `<tr><td colspan="8" style="text-align:right">Đã thanh toán / Đã cọc</td><td style="text-align:right">${money(depositAmount)}</td></tr>` : ''}
-          <tr style="font-weight:700;background:#fef2f2;color:#b91c1c"><td colspan="8" style="text-align:right">CÒN PHẢI THANH TOÁN</td><td style="text-align:right">${money(remainingAmount)}</td></tr>
+          ${vatAmount > 0 ? `<tr><td colspan="${cs}" style="text-align:right">Thuế GTGT (VAT)</td><td style="text-align:right">${money(vatAmount)}</td></tr>` : ''}
+          <tr style="font-weight:700;background:#f1f5f9"><td colspan="${cs}" style="text-align:right">TỔNG CỘNG</td><td style="text-align:right">${money(totalAmount)}</td></tr>
+          ${depositAmount > 0 ? `<tr><td colspan="${cs}" style="text-align:right">Đã thanh toán / Đã cọc</td><td style="text-align:right">${money(depositAmount)}</td></tr>` : ''}
+          <tr style="font-weight:700;background:#fef2f2;color:#b91c1c"><td colspan="${cs}" style="text-align:right">CÒN PHẢI THANH TOÁN</td><td style="text-align:right">${money(remainingAmount)}</td></tr>
         </tbody>
       </table>`;
     } else {
@@ -1335,7 +1356,7 @@ router.get('/statements/:id/export', async (req, res) => {
           <td style="text-align:center">${i + 1}</td>
           <td>${esc(o.code)}</td>
           <td style="text-align:center">${fmtDate(o.created_at)}</td>
-          <td>${esc(o.contact_name || '')}</td>
+          ${showOrderer ? `<td>${esc(o.contact_name || '')}</td>` : ''}
           <td>${esc(desc)}</td>
           <td style="text-align:right">${money(o.total_selling)}</td>
           <td style="text-align:right">${money(Math.max(0, Math.round((Number(o.total_selling) || 0) - (Number(o.remaining_amount) || 0))))}</td>
@@ -1343,14 +1364,15 @@ router.get('/statements/:id/export', async (req, res) => {
           <td style="text-align:center">${esc(o.vat_invoice_no || '')}</td>
         </tr>`;
       }).join('');
+      const cs = showOrderer ? 5 : 4;
       tableHtml = `<table class="tb">
         <thead><tr style="background:${primary};color:#fff">
-          <th>STT</th><th>Mã đơn</th><th>Ngày</th><th>Người đặt</th><th>Nội dung</th><th>Tổng tiền</th><th>Đã TT</th><th>Còn nợ</th><th>Số HĐ VAT</th>
+          <th>STT</th><th>Mã đơn</th><th>Ngày</th>${showOrderer ? '<th>Người đặt</th>' : ''}<th>Nội dung</th><th>Tổng tiền</th><th>Đã TT</th><th>Còn nợ</th><th>Số HĐ VAT</th>
         </tr></thead>
         <tbody>
           ${trs}
           <tr style="font-weight:700;background:#f1f5f9">
-            <td colspan="5" style="text-align:right">TỔNG CỘNG (${orders.length} đơn)</td>
+            <td colspan="${cs}" style="text-align:right">TỔNG CỘNG (${orders.length} đơn)</td>
             <td style="text-align:right">${money(totalAmount)}</td>
             <td style="text-align:right">${money(depositAmount)}</td>
             <td style="text-align:right;color:#b91c1c">${money(remainingAmount)}</td>
