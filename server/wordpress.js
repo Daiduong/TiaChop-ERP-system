@@ -296,6 +296,8 @@ async function publishPostToWordPress(post, overrideCategoryId = '') {
 module.exports = {
   getWordPressConfig,
   saveWordPressConfig,
+  buildAuthHeader,
+  wpFetch,
   toVietnameseSlug,
   buildSeoHtmlFromFanpagePost,
   testWordPressConnection,

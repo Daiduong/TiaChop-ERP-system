@@ -1035,3 +1035,121 @@ test('Security & Clean Architecture: PrintParser, SupplierPricing module & RBAC 
   assert.ok(apiSrc.includes("router.post('/pricing/compare-suppliers'"));
   assert.ok(apiSrc.includes("Bạn không có quyền xem so sánh giá vốn theo từng xưởng."));
 });
+
+// ==========================================
+// 25. KIỂM THỬ ĐỘI SEO AI (GĐ 1 MVP + GĐ 2 CLUSTER/AUTOPILOT + GĐ 3 GSC)
+// ==========================================
+test('Đội SEO AI (GĐ 1+2+3): bảng dữ liệu, bảng giá ERP không lộ giá vốn, chấm điểm On-Page/Guardrail, GSC & UI', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const seoAI = require('../server/seo_ai');
+
+  // 1. Đầy đủ 4 bảng SQLite
+  for (const tbl of ['seo_clusters', 'seo_articles', 'seo_audits', 'seo_gsc_metrics']) {
+    const r = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(tbl);
+    assert.ok(r && r.name === tbl, `Thiếu bảng ${tbl}`);
+  }
+
+  // 2. Bảng giá tham khảo từ ERP luôn có dữ liệu bán và KHÔNG rò rỉ giá vốn/xưởng
+  const tblFlyer = seoAI.buildErpPriceReferenceTable('in tờ rơi A5 giá rẻ TPHCM');
+  assert.ok(tblFlyer.rows.length === 4);
+  assert.ok(tblFlyer.html.includes('<table'));
+  assert.ok(!/giá vốn|lợi nhuận gộp|ncc_/i.test(tblFlyer.html));
+
+  // 3. Chấm điểm On-Page SEO & Guardrail chặn lộ giá vốn
+  const bad = seoAI.scoreSeoArticle({
+    title: 'Ngắn', slug: 'ngan', primary_keyword: 'in tờ rơi A5',
+    meta_title: 'Ngắn', meta_description: 'Ngắn',
+    content_html: '<p>Giá vốn xưởng Ngọc Minh là 300đ</p>'
+  });
+  assert.ok(bad.score < 30, 'Guardrail phải trừ điểm nặng khi lộ giá vốn');
+  assert.ok(bad.notes.some(n => n.level === 'FAIL' && n.msg.includes('BẢO MẬT')));
+
+  const goodHtml = '<h2>Ưu điểm</h2>' + '<p>In tờ rơi A5 giá rẻ TPHCM chất lượng sắc nét. '.repeat(280) + '</p>' +
+    '<h2>Bảng giá</h2><table><tr><td>500 tờ</td></tr></table><h2>FAQ</h2><a href="https://www.intiachop.com/">In Tia Chớp</a>';
+  const good = seoAI.scoreSeoArticle({
+    title: 'In tờ rơi A5 giá rẻ TPHCM — Bảng giá mới nhất 2026',
+    slug: 'in-to-roi-a5-gia-re-tphcm',
+    primary_keyword: 'in tờ rơi A5 giá rẻ TPHCM',
+    meta_title: 'In tờ rơi A5 giá rẻ TPHCM | Báo giá 2026 — In Tia Chớp',
+    meta_description: 'Dịch vụ in tờ rơi A5 giá rẻ TPHCM lấy liền, màu sắc trung thực, hỗ trợ giao tận nơi. Xem bảng giá mới nhất và gọi ngay hotline 0917 667 937.',
+    content_html: goodHtml,
+    schema_json: '{"@context":"https://schema.org"}',
+    faq_json: JSON.stringify([{ q: '1?', a: 'a' }, { q: '2?', a: 'b' }])
+  });
+  assert.ok(good.score >= 85, `Bài chuẩn SEO phải đạt >=85 điểm, hiện tại ${good.score}`);
+
+  // 4. Đầy đủ route cả 3 giai đoạn & file UI frontend
+  const routes = seoAI.router.stack.filter(l => l.route).map(l => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+  ['GET /overview', 'POST /audit', 'POST /keywords/suggest', 'POST /clusters', 'POST /wp/sync-posts', 'POST /articles/generate', 'POST /articles/:id/publish-wp', 'POST /articles/:id/optimize-ctr', 'POST /gsc/import'].forEach(rt => {
+    assert.ok(routes.includes(rt), `Thiếu route ${rt}`);
+  });
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'js', 'seo_ai.js')));
+});
+
+// ==========================================
+// 26. KIỂM THỬ ĐỘI SALES AI (GĐ 1 PIPELINE + GĐ 2 FOLLOW-UP + GĐ 3 PLAYBOOKS)
+// ==========================================
+test('Đội Sales AI (GĐ 1+2+3): bảng dữ liệu, chấm điểm Lead HOT/WARM/COLD, Guardrail chặn lộ giá vốn & UI', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const salesAI = require('../server/sales_ai');
+
+  // 1. Đầy đủ 3 bảng SQLite & Playbook mẫu đã tự khởi tạo
+  for (const tbl of ['sales_ai_leads', 'sales_ai_followups', 'sales_ai_playbooks']) {
+    const r = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(tbl);
+    assert.ok(r && r.name === tbl, `Thiếu bảng ${tbl}`);
+  }
+  const pbCount = db.prepare('SELECT COUNT(*) AS c FROM sales_ai_playbooks').get().c;
+  assert.ok(pbCount >= 5, 'Phải tự seed tối thiểu 5 kịch bản Playbook mẫu');
+
+  // 2. Chấm điểm Lead chính xác
+  const hot = salesAI.scoreLead({ value: 3500000, text: 'Cần in gấp 1000 tờ rơi A5', hasPhone: true, isQuote: true, ageHours: 12 });
+  assert.equal(hot.temperature, 'HOT');
+  assert.ok(hot.score >= 70);
+
+  const cold = salesAI.scoreLead({ value: 0, text: 'Xin chào', hasPhone: false, isQuote: false, ageHours: 100 });
+  assert.equal(cold.temperature, 'COLD');
+
+  // 3. Guardrail lọc sạch giá vốn & mã xưởng nội bộ
+  const cleaned = salesAI.sanitizeOutgoingMessage('Dạ giá bán 500k. giá vốn xưởng 300k ncc_ngocminh margin 40% ạ.');
+  assert.ok(!/giá vốn|ncc_|margin/i.test(cleaned), 'Guardrail phải chặn rò rỉ giá vốn/margin/ncc_');
+
+  // 4. Đầy đủ route & file UI frontend
+  const routes = salesAI.router.stack.filter(l => l.route).map(l => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+  ['GET /overview', 'POST /sync', 'PUT /leads/:id', 'POST /leads/:id/script', 'POST /leads/:id/followup-log', 'POST /playbooks', 'POST /telegram-brief', 'PUT /config'].forEach(rt => {
+    assert.ok(routes.includes(rt), `Thiếu route ${rt}`);
+  });
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'js', 'sales_ai.js')));
+});
+
+// ==========================================
+// 27. KIỂM THỬ AI BRAIN HUB (6 NÂNG CẤP THÔNG MINH)
+// ==========================================
+test('AI Brain Hub: BI Copilot snapshot, CFO Forecast, Smart Profit Optimizer, Closed-Loop & UI', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const aiBrain = require('../server/ai_brain');
+
+  // 1. Snapshot BI Copilot & Predictive CFO hoạt động trực tiếp trên SQLite
+  const snap = aiBrain.buildExecutiveSnapshot();
+  assert.ok(snap.rev_this_month && Array.isArray(snap.top_debtors) && Array.isArray(snap.supplier_issues));
+
+  const cfo = aiBrain.getCfoForecast();
+  assert.ok(['HEALTHY', 'WATCH', 'ALERT'].includes(cfo.status));
+  assert.equal(typeof cfo.projected_14d_net, 'number');
+  assert.equal(typeof cfo.projected_30d_net, 'number');
+
+  // 2. Smart Profit Optimizer xếp hạng & gắn nhãn recommended
+  const opt = aiBrain.optimizeSupplierSelection({ group: 'DIGITAL', card: 'flyer_a4', width: 210, height: 297, quantity: 1000, paper: 'C150', printSides: 2, lamination: 'NONE' });
+  assert.ok(Array.isArray(opt.ranking) && opt.ranking.length > 0);
+  assert.equal(opt.recommended.recommended, true);
+  assert.ok(opt.recommended.ai_score > 0 && opt.recommended.ai_score <= 100);
+
+  // 3. Đầy đủ route & UI
+  const routes = aiBrain.router.stack.filter(l => l.route).map(l => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+  ['POST /copilot', 'POST /seo-to-fanpage/:articleId', 'POST /sales-insights-to-seo', 'POST /optimize-supplier', 'POST /parse-media', 'GET /cfo-forecast', 'POST /cfo-alert'].forEach(rt => {
+    assert.ok(routes.includes(rt), `Thiếu route ${rt}`);
+  });
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'js', 'ai_brain.js')));
+});

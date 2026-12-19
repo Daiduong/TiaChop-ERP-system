@@ -81,6 +81,16 @@
           <span>AI Chăm Sóc Fanpage</span>
           <span class="badge-count" id="badge-fanpage-pending" style="display:none; background:var(--accent-amber); color:#0f172a;">0</span>
         </a>
+        <a class="nav-item" data-tab="seo" id="nav-seo">
+          <span class="icon">🌐</span>
+          <span>Đội SEO AI</span>
+          <span class="badge-count" id="badge-seo-pending" style="display:none; background:#38bdf8; color:#0f172a;">0</span>
+        </a>
+        <a class="nav-item" data-tab="sales" id="nav-sales">
+          <span class="icon">💼</span>
+          <span>Đội Sales AI</span>
+          <span class="badge-count" id="badge-sales-hot" style="display:none; background:#fb7185; color:#fff;">0</span>
+        </a>
         <a class="nav-item" data-tab="finance" id="nav-finance">
           <span class="icon">💰</span>
           <span>Tài Chính & Công Nợ</span>
@@ -156,6 +166,44 @@
 
         <!-- ==================== TAB 1: DASHBOARD ==================== -->
         <section class="tab-view active" id="tab-dashboard">
+          <!-- 🧠 AI BRAIN HUB: BI COPILOT + PREDICTIVE CFO + VISION PARSER -->
+          <div class="card-panel rbac-admin-only" id="ai-brain-hub" style="margin-bottom:16px; border:1px solid rgba(56,189,248,0.35); background:linear-gradient(135deg, rgba(15,23,42,0.85), rgba(2,132,199,0.08));">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+              <div>
+                <strong style="font-size:14.5px; color:#38bdf8;">🧠 Trung Tâm AI Điều Hành (BI Copilot • CFO Dự Báo • AI Vision)</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Hỏi đáp số liệu thật từ SQLite, dự báo dòng tiền 14–30 ngày, đọc ảnh bill/chat/báo giá xưởng &amp; nối vòng khép kín SEO⇄Fanpage⇄Sales.</div>
+              </div>
+              <button class="btn btn-secondary btn-sm" style="font-size:11.5px;" onclick="AIBrain.pushSalesToSeo()">🔗 Đẩy nhu cầu Sales → SEO AI</button>
+            </div>
+            <div id="brain-cfo-box" style="margin-bottom:10px; padding:10px; border-radius:8px; background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle);"></div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:12px;">
+              <div>
+                <div style="display:flex; gap:6px; margin-bottom:6px;">
+                  <input id="brain-copilot-input" class="form-control form-control-sm" placeholder="Hỏi Giám đốc AI: VD 'Khách nào nợ lâu nhất?', 'Sản phẩm nào lời cao nhất?'" onkeydown="if(event.key==='Enter'){event.preventDefault();AIBrain.askCopilot();}">
+                  <button class="btn btn-primary btn-sm" style="white-space:nowrap;" onclick="AIBrain.askCopilot()">⚡ Hỏi AI</button>
+                </div>
+                <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">
+                  <button class="btn btn-secondary btn-sm" style="font-size:10.5px; padding:2px 7px;" onclick="AIBrain.askCopilot('Khách nào đang nợ nhiều nhất?')">Công nợ lớn</button>
+                  <button class="btn btn-secondary btn-sm" style="font-size:10.5px; padding:2px 7px;" onclick="AIBrain.askCopilot('Sản phẩm nào lợi nhuận cao nhất?')">SP lời nhất</button>
+                  <button class="btn btn-secondary btn-sm" style="font-size:10.5px; padding:2px 7px;" onclick="AIBrain.askCopilot('Xưởng nào hay lệch giá tăng?')">Xưởng lệch giá</button>
+                </div>
+                <div id="brain-copilot-answer" style="display:none; font-size:12px; padding:9px 11px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border-subtle);"></div>
+              </div>
+              <div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:6px;">
+                  <select id="brain-vision-mode" class="form-control form-control-sm" style="width:165px;">
+                    <option value="CHAT_ORDER">📸 Ảnh chat đặt in</option>
+                    <option value="SUPPLIER_QUOTE">🧾 Báo giá xưởng</option>
+                    <option value="BANK_BILL">💳 Bill chuyển khoản</option>
+                  </select>
+                  <input type="file" id="brain-vision-file" accept="image/*,.pdf" class="form-control form-control-sm" style="flex:1; min-width:130px;">
+                  <button class="btn btn-secondary btn-sm" onclick="AIBrain.parseVisionFile()">🔍 Đọc AI</button>
+                </div>
+                <div id="brain-vision-result" style="display:none; font-size:11.5px; padding:8px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border-subtle);"></div>
+              </div>
+            </div>
+          </div>
+
           <!-- Stats Summary Cards -->
           <div class="stats-grid">
             <div class="stat-card">
@@ -1627,6 +1675,266 @@
               <div class="card-panel" style="margin-bottom:0;">
                 <h3 style="font-size:13.5px; font-weight:800; color:#4ade80; margin-bottom:8px;">🛰️ Nhật Ký Hoạt Động Đội Ngũ AI</h3>
                 <div id="fp-logs-box" style="max-height:240px; overflow-y:auto; font-size:11.5px; line-height:1.5;"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB SEO AI: ĐỘI SEO AI TỰ VẬN HÀNH (GĐ 1 + 2 + 3) ==================== -->
+        <section class="tab-view" id="tab-seo">
+          <div class="card-panel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">🌐 Đội SEO AI Tự Vận Hành (intiachop.com)</h2>
+                <p id="seo-conn-status" style="font-size:12px; color:var(--text-muted); margin-top:4px;">Đang kiểm tra kết nối WordPress &amp; Gemini AI...</p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="SeoAI.syncWpPosts()" title="Đồng bộ danh sách bài WordPress để tự chèn Internal Link">🔗 Đồng bộ bài WP</button>
+                <button class="btn btn-secondary btn-sm" onclick="SeoAI.loadOverview()">🔄 Làm mới</button>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:14px;">
+              <div style="padding:10px 12px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border-subtle);"><div style="font-size:11px; color:var(--text-muted);">TỔNG BÀI SEO</div><div id="seo-kpi-articles" style="font-size:20px; font-weight:800;">0</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.1); border:1px solid rgba(251,191,36,0.3);"><div style="font-size:11px; color:var(--text-muted);">CHỜ DUYỆT</div><div id="seo-kpi-pending" style="font-size:20px; font-weight:800; color:#fbbf24;">0</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(74,222,128,0.3);"><div style="font-size:11px; color:var(--text-muted);">ĐÃ ĐĂNG WP</div><div id="seo-kpi-published" style="font-size:20px; font-weight:800; color:#4ade80;">0</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3);"><div style="font-size:11px; color:var(--text-muted);">ĐIỂM ON-PAGE TB</div><div id="seo-kpi-score" style="font-size:20px; font-weight:800; color:#38bdf8;">—</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(192,132,252,0.1); border:1px solid rgba(192,132,252,0.3);"><div style="font-size:11px; color:var(--text-muted);">SỨC KHỎE SITE</div><div id="seo-kpi-audit" style="font-size:20px; font-weight:800; color:#c084fc;">—</div></div>
+            </div>
+
+            <div class="filter-tabs" id="seo-subtabs" style="margin-bottom:14px;">
+              <button class="filter-btn active" data-seo-sub="articles" onclick="SeoAI.switchSub('articles')">✍️ Bài Viết SEO &amp; Đăng Web</button>
+              <button class="filter-btn" data-seo-sub="clusters" onclick="SeoAI.switchSub('clusters')">🗂️ Cụm Chủ Đề &amp; Từ Khóa</button>
+              <button class="filter-btn" data-seo-sub="audit" onclick="SeoAI.switchSub('audit')">🩺 Kiểm Tra Website (Audit)</button>
+              <button class="filter-btn" data-seo-sub="gsc" onclick="SeoAI.switchSub('gsc')">📈 Search Console &amp; Tự Động</button>
+            </div>
+
+            <!-- SUB 1: BÀI VIẾT SEO -->
+            <div class="seo-sub-pane" id="seo-pane-articles">
+              <div style="padding:12px; border-radius:10px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.3); margin-bottom:14px;">
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; margin-bottom:8px;">
+                  <input type="text" id="seo-gen-keyword" class="form-control form-control-sm" placeholder="Từ khóa chính: VD 'in tờ rơi A5 giá rẻ Bình Thạnh'">
+                  <input type="text" id="seo-gen-secondary" class="form-control form-control-sm" placeholder="Từ khóa phụ (tùy chọn, cách nhau dấu phẩy)">
+                  <select id="seo-gen-intent" class="form-control form-control-sm">
+                    <option value="COMMERCIAL">🛒 Thương mại / Bán hàng</option>
+                    <option value="LOCAL">📍 Local SEO (Bình Thạnh / TP.HCM)</option>
+                    <option value="PRICING">💰 Bảng giá tham khảo</option>
+                    <option value="INFORMATIONAL">📘 Hướng dẫn / So sánh</option>
+                  </select>
+                  <select id="seo-gen-category" class="form-control form-control-sm">
+                    <option value="">-- Chuyên mục WP mặc định --</option>
+                  </select>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
+                    <input type="checkbox" id="seo-gen-include-price" checked> 📊 Tự chèn bảng giá bán thật từ ERP + FAQ + JSON-LD Schema
+                  </label>
+                  <button class="btn btn-primary btn-sm" id="btn-seo-generate" onclick="SeoAI.generateArticle()">✨ AI Viết Bài Chuẩn SEO</button>
+                </div>
+                <div id="seo-gen-feedback" style="font-size:12px; margin-top:6px;"></div>
+              </div>
+
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Tiêu Đề &amp; Slug</th>
+                      <th>Từ Khóa Chính</th>
+                      <th style="text-align:center;">Điểm SEO</th>
+                      <th>Trạng Thái</th>
+                      <th>GSC</th>
+                      <th>Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="seo-articles-tbody">
+                    <tr><td colspan="6" style="text-align:center; padding:18px; color:var(--text-muted);">Đang tải...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div id="seo-editor-card" style="display:none; margin-top:16px; padding:14px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                  <h3 style="font-size:14.5px; margin:0;">✏️ Chỉnh Sửa Bài Viết SEO &amp; QA</h3>
+                  <div style="display:flex; gap:8px;">
+                    <button class="btn btn-primary btn-sm" onclick="SeoAI.saveEditor()">💾 Lưu &amp; Chấm Lại Điểm</button>
+                    <button class="btn btn-secondary btn-sm" onclick="document.getElementById('seo-editor-card').style.display='none'">Đóng</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label class="form-label">Tiêu đề H1</label><input id="seo-ed-title" class="form-control"></div>
+                  <div class="form-group"><label class="form-label">URL Slug</label><input id="seo-ed-slug" class="form-control"></div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label class="form-label">Meta Title (≤60 ký tự)</label><input id="seo-ed-meta-title" class="form-control"></div>
+                  <div class="form-group"><label class="form-label">Meta Description (≤155 ký tự)</label><input id="seo-ed-meta-desc" class="form-control"></div>
+                </div>
+                <div id="seo-ed-qa-list" style="margin-bottom:10px; padding:8px 10px; border-radius:8px; background:rgba(15,23,42,0.45);"></div>
+                <label class="form-label">Nội dung HTML</label>
+                <textarea id="seo-ed-html" class="form-control" rows="10" style="font-family:monospace; font-size:12px;"></textarea>
+              </div>
+            </div>
+
+            <!-- SUB 2: CỤM CHỦ ĐỀ & TỪ KHÓA -->
+            <div class="seo-sub-pane" id="seo-pane-clusters" style="display:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <span style="font-size:12.5px; color:var(--text-muted);">AI quét đơn hàng bán chạy &amp; chat CSKH thực tế để gợi ý cụm từ khóa chuyển đổi cao (tự cảnh báo trùng lặp Cannibalization).</span>
+                <button class="btn btn-primary btn-sm" onclick="SeoAI.suggestKeywords()">🔍 AI Đề Xuất Từ Khóa Từ ERP</button>
+              </div>
+              <div id="seo-kw-suggestions" style="margin-bottom:14px;"></div>
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead><tr><th>Nhóm Trụ Cột</th><th>Từ Khóa Chính &amp; Phụ</th><th>Intent</th><th>Trạng Thái</th><th>Thao Tác</th></tr></thead>
+                  <tbody id="seo-clusters-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- SUB 3: SITE AUDITOR -->
+            <div class="seo-sub-pane" id="seo-pane-audit" style="display:none;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                <input type="url" id="seo-audit-url" class="form-control" style="flex:1; min-width:240px;" value="https://www.intiachop.com" placeholder="https://www.intiachop.com">
+                <button class="btn btn-primary btn-sm" onclick="SeoAI.runAudit()">🩺 Quét Website Ngay</button>
+              </div>
+              <div id="seo-audit-result"></div>
+            </div>
+
+            <!-- SUB 4: SEARCH CONSOLE & TỰ ĐỘNG -->
+            <div class="seo-sub-pane" id="seo-pane-gsc" style="display:none;">
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px;">
+                <div style="padding:12px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle);">
+                  <h3 style="font-size:14px; margin-bottom:8px;">⏱️ Lịch Tự Động Sản Xuất Bài SEO (GĐ 2)</h3>
+                  <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; margin-bottom:10px; cursor:pointer;">
+                    <input type="checkbox" id="seo-cfg-auto-enabled"> Bật tự động viết nháp &amp; gửi Telegram duyệt
+                  </label>
+                  <div class="form-row">
+                    <div class="form-group"><label class="form-label">Các ngày chạy (0=CN..6=T7)</label><input id="seo-cfg-days" class="form-control form-control-sm" value="1,3,5"></div>
+                    <div class="form-group"><label class="form-label">Giờ viết nháp (chiều)</label><input type="number" id="seo-cfg-draft-hour" class="form-control form-control-sm" min="0" max="23" value="17"></div>
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group"><label class="form-label">Giờ tự đăng bài đã duyệt</label><input type="number" id="seo-cfg-pub-hour" class="form-control form-control-sm" min="0" max="23" value="9"></div>
+                    <div class="form-group"><label class="form-label">URL Search Console</label><input id="seo-cfg-gsc-url" class="form-control form-control-sm" value="https://www.intiachop.com/"></div>
+                  </div>
+                  <button class="btn btn-primary btn-sm" onclick="SeoAI.saveConfig()">💾 Lưu Cấu Hình Tự Động</button>
+                </div>
+
+                <div style="padding:12px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle);">
+                  <h3 style="font-size:14px; margin-bottom:8px;">📈 Import Dữ Liệu Google Search Console (GĐ 3)</h3>
+                  <textarea id="seo-gsc-csv" class="form-control" rows="4" placeholder="Dán CSV xuất từ Search Console (Query, Page, Clicks, Impressions, CTR, Position)..."></textarea>
+                  <button class="btn btn-secondary btn-sm" style="margin-top:8px;" onclick="SeoAI.importGscCsv()">📥 Import &amp; Phân Tích Cơ Hội SEO</button>
+                </div>
+              </div>
+              <div style="margin-top:14px;">
+                <h3 style="font-size:14px; margin-bottom:8px;">🚀 Cơ Hội Tối Ưu (Quick-Win Top 5–20 &amp; CTR Thấp)</h3>
+                <div id="seo-gsc-opportunities"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB SALES AI: ĐỘI SALES AI TỰ VẬN HÀNH (GĐ 1 + 2 + 3) ==================== -->
+        <section class="tab-view" id="tab-sales">
+          <div class="card-panel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">💼 Đội Sales AI Tự Vận Hành &amp; Chốt Đơn 24/7</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">Tự chấm điểm Lead HOT/WARM/COLD từ Báo giá &amp; CSKH, nhắc follow-up đúng giờ, Playbook xử lý từ chối tự học &amp; dự báo doanh thu.</p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" onclick="SalesAI.syncLeads()">🔄 Đồng Bộ Từ ERP &amp; CSKH</button>
+                <button class="btn btn-secondary btn-sm" onclick="SalesAI.sendBriefNow()">📲 Báo Telegram Ngay</button>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(145px, 1fr)); gap:10px; margin-bottom:14px;">
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(244,63,94,0.1); border:1px solid rgba(251,113,133,0.3);"><div style="font-size:11px; color:var(--text-muted);">LEAD HOT</div><div id="sa-kpi-hot" style="font-size:20px; font-weight:800; color:#fb7185;">0</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.3);"><div style="font-size:11px; color:var(--text-muted);">GIÁ TRỊ PIPELINE</div><div id="sa-kpi-pipeline" style="font-size:17px; font-weight:800; color:#38bdf8;">0 đ</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(192,132,252,0.1); border:1px solid rgba(192,132,252,0.3);"><div style="font-size:11px; color:var(--text-muted);">DỰ BÁO CHỐT</div><div id="sa-kpi-forecast" style="font-size:17px; font-weight:800; color:#c084fc;">0 đ</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(74,222,128,0.3);"><div style="font-size:11px; color:var(--text-muted);">TỶ LỆ CHỐT</div><div id="sa-kpi-winrate" style="font-size:20px; font-weight:800; color:#4ade80;">0%</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.1); border:1px solid rgba(251,191,36,0.3);"><div style="font-size:11px; color:var(--text-muted);">CẦN FOLLOW-UP</div><div id="sa-kpi-followup" style="font-size:20px; font-weight:800; color:#fbbf24;">0</div></div>
+              <div style="padding:10px 12px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border-subtle);"><div style="font-size:11px; color:var(--text-muted);">ĐẠT KPI THÁNG</div><div id="sa-kpi-target" style="font-size:20px; font-weight:800;">0%</div></div>
+            </div>
+
+            <div class="filter-tabs" id="sales-ai-subtabs" style="margin-bottom:14px;">
+              <button class="filter-btn active" data-sa-sub="pipeline" onclick="SalesAI.switchSub('pipeline')">🎯 Pipeline &amp; Lead HOT</button>
+              <button class="filter-btn" data-sa-sub="followup" onclick="SalesAI.switchSub('followup')">⏰ Hàng Đợi Follow-Up</button>
+              <button class="filter-btn" data-sa-sub="playbooks" onclick="SalesAI.switchSub('playbooks')">📘 Playbook Chốt Đơn</button>
+              <button class="filter-btn" data-sa-sub="analytics" onclick="SalesAI.switchSub('analytics')">📊 Hiệu Suất &amp; Lịch Tự Động</button>
+            </div>
+
+            <!-- SUB 1: PIPELINE -->
+            <div class="sales-ai-pane" id="sales-pane-pipeline">
+              <div class="filter-tabs" id="sales-temp-filters" style="margin-bottom:10px;">
+                <button class="filter-btn active" data-temp="ALL" onclick="SalesAI.setTempFilter('ALL')">Tất cả</button>
+                <button class="filter-btn" data-temp="HOT" onclick="SalesAI.setTempFilter('HOT')">🔥 HOT</button>
+                <button class="filter-btn" data-temp="WARM" onclick="SalesAI.setTempFilter('WARM')">🟡 WARM</button>
+                <button class="filter-btn" data-temp="COLD" onclick="SalesAI.setTempFilter('COLD')">❄️ COLD</button>
+                <button class="filter-btn" data-temp="WON" onclick="SalesAI.setTempFilter('WON')">✅ Đã chốt</button>
+                <button class="filter-btn" data-temp="LOST" onclick="SalesAI.setTempFilter('LOST')">❌ Mất đơn</button>
+              </div>
+
+              <div class="table-responsive">
+                <table class="data-table">
+                  <thead><tr><th>Khách Hàng</th><th>Cơ Hội &amp; Kênh</th><th style="text-align:right;">Giá Trị</th><th style="text-align:center;">Điểm</th><th>Trạng Thái</th><th>Thao Tác</th></tr></thead>
+                  <tbody id="sa-leads-tbody"></tbody>
+                </table>
+              </div>
+
+              <div id="sa-script-card" style="display:none; margin-top:16px; padding:14px; border-radius:10px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.35);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                  <strong style="font-size:14px; color:#38bdf8;">✨ AI Soạn Tin Nhắn Chốt Đơn (Đã khóa Guardrail)</strong>
+                  <button class="btn btn-secondary btn-sm" onclick="document.getElementById('sa-script-card').style.display='none'">Đóng</button>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                  <select id="sa-script-scenario" class="form-control form-control-sm" style="width:210px;" onchange="SalesAI.generateScriptNow()">
+                    <option value="FOLLOWUP">⏰ Nhắc báo giá chưa chốt</option>
+                    <option value="UPSELL">📈 Upsell tăng số lượng / cán màng</option>
+                    <option value="OBJECTION">🛡️ Xử lý từ chối / chê giá cao</option>
+                    <option value="DEPOSIT">💳 Mời cọc 50% (kèm VietQR)</option>
+                  </select>
+                  <input id="sa-script-objection" class="form-control form-control-sm" style="flex:1; min-width:200px;" placeholder="Ghi chú băn khoăn khách (VD: chê giá cao, cần lấy gấp...)">
+                  <button class="btn btn-secondary btn-sm" onclick="SalesAI.generateScriptNow()">🔄 Soạn lại</button>
+                </div>
+                <textarea id="sa-script-text" class="form-control" rows="4" style="margin-bottom:8px;"></textarea>
+                <div id="sa-script-qr" style="margin-bottom:8px;"></div>
+                <button class="btn btn-primary btn-sm" style="background:#16a34a; border-color:transparent;" onclick="SalesAI.copyAndLogFollowUp()">📋 Copy Tin Nhắn &amp; Ghi Nhận Đã Nhắc</button>
+              </div>
+            </div>
+
+            <!-- SUB 2: FOLLOW-UP QUEUE -->
+            <div class="sales-ai-pane" id="sales-pane-followup" style="display:none;">
+              <div id="sa-followups-list"></div>
+            </div>
+
+            <!-- SUB 3: PLAYBOOKS -->
+            <div class="sales-ai-pane" id="sales-pane-playbooks" style="display:none;">
+              <div style="padding:12px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle); margin-bottom:12px;">
+                <div class="form-row">
+                  <div class="form-group"><label class="form-label">Loại kịch bản</label><select id="sa-pb-cat" class="form-control form-control-sm"><option value="OBJECTION">🛡️ Xử lý từ chối</option><option value="FOLLOWUP">⏰ Nhắc báo giá</option><option value="UPSELL">📈 Upsell</option></select></div>
+                  <div class="form-group"><label class="form-label">Tiêu đề *</label><input id="sa-pb-title" class="form-control form-control-sm" placeholder="VD: Khách so sánh giá với đối thủ"></div>
+                </div>
+                <textarea id="sa-pb-text" class="form-control" rows="2" placeholder="Nội dung kịch bản mẫu hiệu quả..." style="margin-bottom:8px;"></textarea>
+                <button class="btn btn-primary btn-sm" onclick="SalesAI.addPlaybook()">+ Lưu Vào Playbook Tự Học</button>
+              </div>
+              <div id="sa-playbooks-list"></div>
+            </div>
+
+            <!-- SUB 4: ANALYTICS & AUTOMATION -->
+            <div class="sales-ai-pane" id="sales-pane-analytics" style="display:none;">
+              <div id="sa-analytics-box" style="margin-bottom:14px;"></div>
+              <div style="padding:12px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle);">
+                <h3 style="font-size:14px; margin-bottom:8px;">⚙️ Cấu Hình Tự Động &amp; KPI Doanh Số Tháng</h3>
+                <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; margin-bottom:10px; cursor:pointer;">
+                  <input type="checkbox" id="sa-cfg-brief-enabled"> Tự động gửi báo cáo Top 5 Lead HOT mỗi sáng qua Telegram
+                </label>
+                <div class="form-row">
+                  <div class="form-group"><label class="form-label">Giờ gửi báo cáo sáng (0-23h)</label><input type="number" id="sa-cfg-brief-hour" class="form-control form-control-sm" min="0" max="23" value="8"></div>
+                  <div class="form-group"><label class="form-label">Giới hạn số lần nhắc / báo giá</label><input type="number" id="sa-cfg-max-fu" class="form-control form-control-sm" min="1" max="10" value="3"></div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group"><label class="form-label">Trần giảm giá AI được phép gợi ý (%)</label><input type="number" id="sa-cfg-max-disc" class="form-control form-control-sm" min="0" max="20" value="5"></div>
+                  <div class="form-group"><label class="form-label">Mục tiêu doanh số tháng (VNĐ)</label><input type="number" id="sa-cfg-target" class="form-control form-control-sm" min="1000000" step="1000000" value="150000000"></div>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="SalesAI.saveConfig()">💾 Lưu Cấu Hình</button>
               </div>
             </div>
           </div>
@@ -3285,7 +3593,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261219_6';
+      var v = '20261219_9';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',
@@ -3297,6 +3605,9 @@
         '/js/finance.js',
         '/js/cskh.js',
         '/js/fanpage_ai.js',
+        '/js/seo_ai.js',
+        '/js/sales_ai.js',
+        '/js/ai_brain.js',
         '/js/admin.js',
         '/js/admin-pricing.js',
         '/js/admin-catalog.js',

@@ -34,10 +34,10 @@ const App = {
 
   // Menu (tab) được phép truy cập theo vai trò
   ROLE_TABS: {
-    ADMIN: ['dashboard', 'pricing', 'orders', 'suppliers', 'customers', 'cskh', 'fanpage', 'finance', 'management', 'admin'],
-    SALES: ['dashboard', 'pricing', 'orders', 'customers', 'cskh', 'fanpage'],
-    ACCOUNTANT: ['dashboard', 'orders', 'customers', 'finance', 'management'],
-    COORDINATOR: ['dashboard', 'orders', 'suppliers', 'fanpage']
+    ADMIN: ['dashboard', 'pricing', 'orders', 'suppliers', 'customers', 'cskh', 'fanpage', 'seo', 'sales', 'finance', 'management', 'admin'],
+    SALES: ['dashboard', 'pricing', 'orders', 'customers', 'cskh', 'fanpage', 'seo', 'sales'],
+    ACCOUNTANT: ['dashboard', 'orders', 'customers', 'sales', 'finance', 'management'],
+    COORDINATOR: ['dashboard', 'orders', 'suppliers', 'fanpage', 'seo', 'sales']
   },
 
   ROLE_LABELS: {
@@ -257,6 +257,8 @@ const App = {
       customers: 'Quản Lý Khách Hàng (CRM)',
       cskh: 'Chăm Sóc Khách Hàng Đa Kênh & Trợ Lý AI',
       fanpage: 'AI Tự Vận Hành & Chăm Sóc Fanpage',
+      seo: 'Đội SEO AI Tự Vận Hành (intiachop.com)',
+      sales: 'Đội Sales AI Tự Vận Hành & Chốt Đơn',
       finance: 'Dòng Tiền, Sổ Công Nợ & Thuế',
       management: 'Báo Cáo Quản Trị & Chỉ Số Điều Hành (BI Analytics)',
       admin: 'Quản Trị Hệ Thống'
@@ -265,7 +267,7 @@ const App = {
     if (titleEl) titleEl.textContent = titles[tabId] || 'Tia Chớp ERP';
 
     // Refresh dữ liệu theo tab
-    if (tabId === 'dashboard') this.loadDashboard();
+    if (tabId === 'dashboard') { this.loadDashboard(); if (window.AIBrain) AIBrain.loadCfoForecast(); }
     if (tabId === 'pricing') {
       this.refreshPaperDropdowns();
       this.triggerPricingCalculation();
@@ -293,6 +295,8 @@ const App = {
     if (tabId === 'customers') this.loadCustomers();
     if (tabId === 'cskh') this.loadCSKHConversations();
     if (tabId === 'fanpage' && window.FanpageAI) window.FanpageAI.loadOverview();
+    if (tabId === 'seo' && window.SeoAI) window.SeoAI.loadOverview();
+    if (tabId === 'sales' && window.SalesAI) window.SalesAI.loadOverview();
     if (tabId === 'finance') { this.loadFinance(); if (window.Reports) Reports.init(); }
     if (tabId === 'management' && window.Management) Management.init();
     if (tabId === 'admin' && window.Admin) Admin.load();

@@ -89,6 +89,9 @@ const tiers = require('./tiers');
 const portal = require('./portal');
 const autopilot = require('./autopilot');
 const fanpageAI = require('./fanpage_ai');
+const seoAI = require('./seo_ai');
+const salesAI = require('./sales_ai');
+const aiBrain = require('./ai_brain');
 const reorder = require('./reorder');
 const supplierPortal = require('./supplier_portal');
 const partnerPortal = require('./partner_portal');
@@ -117,6 +120,9 @@ app.use('/api/webhooks', autopilot.webhookRouter);
 // API Zero-Touch AI Print Autopilot (chỉ nội bộ đã đăng nhập)
 app.use('/api/autopilot', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR', 'ACCOUNTANT'), autopilot.apiRouter);
 app.use('/api/fanpage-ai', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR'), fanpageAI.router);
+app.use('/api/seo-ai', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR'), seoAI.router);
+app.use('/api/sales-ai', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR', 'ACCOUNTANT'), salesAI.router);
+app.use('/api/ai-brain', auth.requireAuth, aiBrain.router);
 app.use('/api/reorder', auth.requireAuth, auth.requireRole('ADMIN', 'SALES', 'COORDINATOR', 'ACCOUNTANT'), reorder.router);
 
 // Chỉ webhook của Meta là công khai (có xác thực verify token + chữ ký). Mọi API CSKH khác bắt buộc đăng nhập.
@@ -172,6 +178,12 @@ const server = app.listen(PORT, () => {
   }
   if (typeof fanpageAI.startFanpageAIScheduler === 'function') {
     fanpageAI.startFanpageAIScheduler();
+  }
+  if (typeof seoAI.startSeoAiScheduler === 'function') {
+    seoAI.startSeoAiScheduler();
+  }
+  if (typeof salesAI.startSalesAiScheduler === 'function') {
+    salesAI.startSalesAiScheduler();
   }
   if (typeof reorder.startAutoReorderScheduler === 'function') {
     reorder.startAutoReorderScheduler();
