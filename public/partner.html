@@ -469,6 +469,7 @@
     </div>
   </div>
 
+  <script src="/js/print-parser.js?v=20261219_6"></script>
   <script>
     let authMode = 'login';
     let orderMode = 'auto'; // 'auto' | 'custom'
@@ -629,6 +630,62 @@
       const raw = (document.getElementById('q-quick-input').value || '').trim();
       const statusEl = document.getElementById('q-quick-status');
       if (!raw) { statusEl.style.display = 'none'; return; }
+
+      if (window.PrintParser && typeof window.PrintParser.parse === 'function') {
+        const p = window.PrintParser.parse(raw);
+        if (p.isComplex) {
+          document.getElementById('c-title').value = raw.slice(0, 80);
+          document.getElementById('c-desc').value = raw;
+          setOrderMode('custom');
+          statusEl.style.display = 'none';
+          return;
+        }
+        const presetKey = PRODUCT_PRESETS[p.partnerPreset] ? p.partnerPreset : 'custom_paper';
+        document.getElementById('q-product').value = presetKey;
+        applyProductPreset(true);
+        const grp = PRODUCT_PRESETS[presetKey].group;
+        if (grp === 'LARGE_FORMAT') {
+          if (p.hasExplicitDim) {
+            document.getElementById('lf-w').value = Math.round(p.wMm / 10);
+            document.getElementById('lf-h').value = Math.round(p.hMm / 10);
+          }
+          if (p.hasExplicitQty) document.getElementById('lf-qty').value = p.qty;
+          const matSel = document.getElementById('lf-mat');
+          if (matSel && [...matSel.options].some(o => o.value === p.material)) matSel.value = p.material;
+          setCheckedValues('fin-LF', [...new Set([...(PRODUCT_PRESETS[presetKey].fin || []), ...p.finishing])]);
+        } else if (grp === 'DECAL') {
+          if (p.hasExplicitDim) {
+            document.getElementById('d-w').value = p.wMm;
+            document.getElementById('d-h').value = p.hMm;
+          }
+          if (p.hasExplicitQty) document.getElementById('d-qty').value = p.qty;
+          if (p.hasExplicitLam) document.getElementById('d-lam').value = p.lamination;
+          if (p.finishing.includes('DIE_CUT_DEMI')) document.getElementById('d-cut').value = 'DIE_CUT_DEMI';
+        } else if (grp === 'DOCUMENT_SPIRAL') {
+          document.getElementById('doc-size').value = p.docSize || 'A4';
+          if (p.pages) document.getElementById('doc-pages').value = p.pages;
+          if (p.hasExplicitQty) document.getElementById('doc-qty').value = p.qty;
+          if (p.coverType) document.getElementById('doc-cover').value = p.coverType;
+          if (p.hasGlass === false) document.getElementById('doc-glass').value = '0';
+        } else {
+          if (p.hasExplicitDim) {
+            document.getElementById('q-w').value = p.wMm;
+            document.getElementById('q-h').value = p.hMm;
+          }
+          if (p.hasExplicitQty) document.getElementById('q-qty').value = p.qty;
+          const pSel = document.getElementById('q-paper');
+          if (p.hasExplicitPaper && pSel && [...pSel.options].some(o => o.value === p.paper)) pSel.value = p.paper;
+          if (p.hasExplicitSides) document.getElementById('q-sides').value = String(p.sides);
+          if (p.hasExplicitLam) document.getElementById('q-lam').value = p.lamination;
+          if (p.isRush) document.getElementById('q-speed').value = 'urgent';
+          setCheckedValues('fin-PAPER', p.finishing);
+        }
+        statusEl.textContent = `✅ Đã tự điền: ${[p.productName, ...p.picked].join(' • ')}`;
+        statusEl.style.display = 'block';
+        calcQuote();
+        return;
+      }
+
       const s = raw.toLowerCase();
       const picked = [];
 

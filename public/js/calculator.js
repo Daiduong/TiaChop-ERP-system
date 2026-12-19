@@ -661,6 +661,80 @@ Object.assign(App, {
     this.triggerPricingCalculation();
   },
 
+  populatePricingSupplierSelect(selectIdToKeep) {
+    const sel = document.getElementById('calc-pricing-supplier');
+    if (!sel) return;
+    const cur = selectIdToKeep !== undefined ? selectIdToKeep : sel.value;
+    const list = (this.state.suppliers || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
+    sel.innerHTML = '<option value="">🏭 Tự động chọn xưởng tối ưu (Bảng giá chuẩn)</option>' +
+      list.map(s => {
+        const diffPct = Math.round(((Number(s.cost_factor ?? 1.0) - 1) * 1000)) / 10;
+        const diffTxt = diffPct === 0 ? 'Chuẩn 0%' : (diffPct > 0 ? `+${diffPct}%` : `${diffPct}%`);
+        return `<option value="${this.escapeHtml(s.id)}">🏭 ${this.escapeHtml(s.name)} (${diffTxt} • ${Number(s.default_lead_days) || 2} ngày)</option>`;
+      }).join('');
+    if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+  },
+
+  onCalcPricingSupplierChange(supplierId) {
+    const supEl = document.getElementById('calc-supplier');
+    if (supEl && supplierId) supEl.value = supplierId;
+    this.triggerPricingCalculation();
+  },
+
+  selectPricingSupplierFromCompare(supplierId) {
+    const sel = document.getElementById('calc-pricing-supplier');
+    if (sel) {
+      sel.value = supplierId || '';
+      this.onCalcPricingSupplierChange(supplierId || '');
+    }
+  },
+
+  async renderSupplierCompare(payload) {
+    const box = document.getElementById('erp-supplier-compare-box');
+    const listEl = document.getElementById('erp-supplier-compare-list');
+    if (!box || !listEl || this.state.currentRole === 'SALES') return;
+    try {
+      const res = await fetch('/api/pricing/compare-suppliers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.suppliers) || !data.suppliers.length) {
+        listEl.innerHTML = '<div style="font-size:11.5px; color:var(--text-muted);">Chưa có dữ liệu so sánh xưởng.</div>';
+        return;
+      }
+      const selectedSupId = document.getElementById('calc-pricing-supplier')?.value || '';
+      listEl.innerHTML = data.suppliers.map((s, idx) => {
+        const isSel = selectedSupId === s.supplier_id;
+        const isBest = idx === 0;
+        const diffTxt = s.pricing_source === 'IMPORTED'
+          ? '📥 Giá Import'
+          : (s.cost_diff_pct === 0 ? 'Chuẩn' : (s.cost_diff_pct > 0 ? `+${s.cost_diff_pct}%` : `${s.cost_diff_pct}%`));
+        return `
+          <div onclick="App.selectPricingSupplierFromCompare('${this.escapeHtml(s.supplier_id)}')"
+            style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 9px; border-radius:7px;
+              background:${isSel ? 'rgba(56,189,248,0.16)' : 'rgba(15,23,42,0.5)'};
+              border:1px solid ${isSel ? '#38bdf8' : 'var(--border-subtle)'};">
+            <div style="min-width:0;">
+              <div style="font-size:12px; font-weight:700; color:${isSel ? '#38bdf8' : 'var(--text-primary)'};">
+                ${isBest ? '🏆 ' : '🏭 '}${this.escapeHtml(s.supplier_name)}
+                <span style="font-size:10.5px; font-weight:600; color:var(--text-muted);">(${diffTxt} • ${s.default_lead_days} ngày)</span>
+              </div>
+              <div style="font-size:11px; color:var(--text-muted);">
+                Vốn: <strong style="color:#fbbf24;">${this.formatCurrency(s.total_cost)}</strong> • Lời: <strong style="color:#4ade80;">${this.formatCurrency(s.gross_profit)}</strong>
+              </div>
+            </div>
+            <div style="text-align:right; flex-shrink:0;">
+              <div style="font-size:12.5px; font-weight:800; color:var(--primary-light);">${this.formatCurrency(s.suggested_selling)}</div>
+              <div style="font-size:10px; color:${isSel ? '#38bdf8' : 'var(--text-dim)'};">${isSel ? '✓ Đang chọn' : 'Bấm để chọn'}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (_) {}
+  },
+
   async triggerPricingCalculation() {
     if (!document.getElementById('calc-preset') || !this.state.pricingGroup) return;
     const input = this.collectPricingInput();
@@ -673,11 +747,14 @@ Object.assign(App, {
       const isDecal = String(input.paper || '').toUpperCase().includes('DECAL');
       const canAutoCompare = this.state.erpCalcAutoCompare && !isRush && !isDecal && input.group === 'DIGITAL';
 
+      this.populatePricingSupplierSelect();
+      const selectedPricingSupplier = document.getElementById('calc-pricing-supplier')?.value || '';
       const payload = {
         ...input,
         autoCompare: canAutoCompare,
         card: this.state.erpCalcCard || 'custom',
-        isRush
+        isRush,
+        ...(selectedPricingSupplier ? { supplier_id: selectedPricingSupplier } : {})
       };
       const res = await fetch('/api/pricing/calculate', {
         method: 'POST',
@@ -690,7 +767,10 @@ Object.assign(App, {
       if (data.price_optimization_note) {
         autoOptNote = data.price_optimization_note;
       }
-      if (canAutoCompare) {
+      if (selectedPricingSupplier) {
+        const supEl = document.getElementById('calc-supplier');
+        if (supEl) supEl.value = selectedPricingSupplier;
+      } else if (canAutoCompare) {
         const supEl = document.getElementById('calc-supplier');
         if (supEl) supEl.value = data.group === 'OFFSET' ? 'ncc_thanhdanh' : 'ncc_ngocminh';
       }
@@ -708,19 +788,27 @@ Object.assign(App, {
 
       const methodBadge = document.getElementById('erp-method-badge');
       if (methodBadge) {
+        let baseBadgeHtml = '';
         if (data.group === 'OFFSET') {
           const isSolo = data.offsetMode === 'formula';
           const txt = autoOptNote || (isSolo ? 'In Offset bài riêng (không ghép bài — SL nhỏ giá sẽ cao)' : 'In Offset ghép bài (Giá tiết kiệm SL lớn)');
           const bg = isSolo ? 'rgba(245,158,11,0.16)' : 'rgba(34,197,94,0.16)';
           const col = isSolo ? '#fbbf24' : '#4ade80';
           const br = isSolo ? 'rgba(251,191,36,0.4)' : 'rgba(74,222,128,0.4)';
-          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:${bg}; color:${col}; border:1px solid ${br};">🏭 ${txt}</span>`;
+          baseBadgeHtml = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:${bg}; color:${col}; border:1px solid ${br};">🏭 ${txt}</span>`;
         } else if (data.group === 'DIGITAL') {
           const reason = isRush ? 'Lấy gấp trong ngày' : 'Số lượng ít • Giá tốt nhất';
-          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(251,191,36,0.4);">⚡ In Nhanh KTS (${reason})</span>`;
+          baseBadgeHtml = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(251,191,36,0.4);">⚡ In Nhanh KTS (${reason})</span>`;
         } else {
-          methodBadge.innerHTML = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);">🖨️ ${data.groupLabel || data.group}</span>`;
+          baseBadgeHtml = `<span style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:700; padding:3px 10px; border-radius:999px; background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);">🖨️ ${data.groupLabel || data.group}</span>`;
         }
+        const supInfo = data.selectedSupplier;
+        const supBadgeHtml = (supInfo && this.state.currentRole !== 'SALES')
+          ? (supInfo.pricing_source === 'IMPORTED'
+            ? ` <span style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; background:rgba(34,197,94,0.18); color:#4ade80; border:1px solid rgba(74,222,128,0.45);">📥 Giá Import: ${this.escapeHtml(supInfo.name)}${supInfo.matched_item_name ? ' • ' + this.escapeHtml(supInfo.matched_item_name) : ''}</span>`
+            : ` <span style="display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; background:rgba(56,189,248,0.15); color:#38bdf8; border:1px solid rgba(56,189,248,0.35);">🏭 Xưởng: ${this.escapeHtml(supInfo.name)}</span>`)
+          : '';
+        methodBadge.innerHTML = baseBadgeHtml + supBadgeHtml;
       }
 
       const plBadge = document.getElementById('calc-pricelist-badge');
@@ -789,6 +877,7 @@ Object.assign(App, {
       document.getElementById('imposition-sheet-note').textContent = impositionNote;
       this.renderImpositionSvg(data.layout, data.group);
       this.renderTierCompare(input, data);
+      this.renderSupplierCompare(payload);
 
       document.querySelectorAll('.col-cost-profit').forEach(el => { el.style.display = isSales ? 'none' : ''; });
     } catch (err) {

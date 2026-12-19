@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=1793885999000">
+  <link rel="stylesheet" href="/css/style.css?v=20261219_5">
   <link rel="stylesheet" href="/css/mobile.css">
   <meta name="theme-color" content="#0f172a">
   <link rel="icon" type="image/png" href="/assets/logo.png?v=2">
@@ -378,10 +378,20 @@
               </div>
 
               <!-- Chọn Khách Hàng / Bảng Giá -->
-              <div class="form-group" style="margin-bottom:10px;">
+              <div class="form-group" style="margin-bottom:8px;">
                 <select id="calc-customer-select" class="form-control form-control-sm" onchange="App.onCalcCustomerChange()">
                   <option value="">👤 Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)</option>
                 </select>
+              </div>
+
+              <!-- 🏭 Chọn Xưởng Tính Báo Giá + Thêm Xưởng Nhanh (Ẩn với Sales để không lộ xưởng) -->
+              <div class="form-group col-cost-profit" style="margin-bottom:10px; display:flex; gap:6px; align-items:center;">
+                <select id="calc-pricing-supplier" class="form-control form-control-sm" style="flex:1;" onchange="App.onCalcPricingSupplierChange(this.value)">
+                  <option value="">🏭 Tự động chọn xưởng tối ưu (Bảng giá chuẩn)</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm rbac-admin-coord" style="white-space:nowrap; font-size:11.5px;" onclick="App.openNewSupplierModal()" title="Thêm xưởng gia công mới kèm hệ số giá vốn">
+                  + Thêm Xưởng
+                </button>
               </div>
 
               <!-- ⚡ THANH NHẬP NHANH BẰNG CÂU KHÁCH NHẮN (10 GIÂY RA GIÁ) -->
@@ -883,6 +893,15 @@
                 <div id="erp-tier-compare-grid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px;"></div>
               </div>
 
+              <!-- 🏭 BẢNG SO SÁNH BÁO GIÁ THEO TỪNG XƯỞNG (CHỈ ADMIN / ĐIỀU PHỐI) -->
+              <div id="erp-supplier-compare-box" class="col-cost-profit" style="margin-top:10px; padding:9px 10px; background:rgba(15,23,42,0.35); border:1px solid rgba(251,191,36,0.28); border-radius:9px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+                  <span style="font-size:11.5px; font-weight:700; color:#fbbf24;">🏭 So sánh báo giá theo từng xưởng (bấm để chọn xưởng):</span>
+                  <button type="button" class="btn btn-secondary btn-sm rbac-admin-coord" style="padding:1px 7px; font-size:10.5px;" onclick="App.openNewSupplierModal()">+ Thêm xưởng</button>
+                </div>
+                <div id="erp-supplier-compare-list" style="display:flex; flex-direction:column; gap:5px;"></div>
+              </div>
+
               <!-- 🛒 GIỎ NHIỀU MÓN MINI (HIỆN NGAY KHI CÓ >= 1 MÓN) -->
               <div id="erp-right-cart-mini" style="display:none; margin-top:10px; padding:9px 10px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.32); border-radius:9px;"></div>
 
@@ -1143,27 +1162,10 @@
             </div>
           </div>
 
-          <!-- Phân hệ 2: Danh sách nhà cung cấp & xưởng in đối tác -->
-          <div class="card-panel">
-            <div class="panel-header" style="flex-wrap:wrap; gap:12px;">
-              <div>
-                <h2 class="panel-title">🏭 Danh Sách Nhà Cung Cấp & Xưởng In Đối Tác</h2>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                  Mô hình thương mại in ấn: Tối ưu hóa điều phối từng hạng mục đến đúng xưởng có thế mạnh và giá tốt nhất.
-                </p>
-              </div>
-              <div style="display:flex; gap:8px; align-items:center;">
-                <button class="btn btn-secondary btn-sm" onclick="App.exportSuppliersExcel()" title="Xuất danh sách xưởng ra Excel">📥 Xuất Excel</button>
-                <button class="btn btn-secondary btn-sm rbac-admin-coord" onclick="App.triggerImportSuppliers()" title="Nhập danh sách xưởng từ Excel">📤 Nhập Excel</button>
-                <button class="btn btn-primary btn-sm" onclick="App.openNewSupplierModal()">
-                  + Thêm Xưởng In Mới
-                </button>
-              </div>
-            </div>
-
-            <div id="suppliers-cards-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-top: 14px;">
-              <!-- Injected via JS -->
-            </div>
+          <div class="rbac-admin-only" style="margin-top: 10px; text-align: right;">
+            <button class="btn btn-secondary btn-sm" onclick="App.switchTab('admin'); setTimeout(() => window.Admin && Admin.switchSub('suppliers'), 50);">
+              🏭 Quản lý Danh Mục Xưởng &amp; Bảng Giá Xưởng (Admin) →
+            </button>
           </div>
         </section>
 
@@ -1227,6 +1229,25 @@
               </div>
             </div>
 
+            <!-- 🔍 THANH TÌM KIẾM & LỌC NHANH KHÁCH HÀNG (CHỊU TẢI 5.000+ KHÁCH) -->
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; padding:10px 12px; background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:var(--radius-md);">
+              <input type="text" id="crm-search-input" class="form-control form-control-sm" style="flex:1; min-width:220px;"
+                placeholder="🔍 Tìm nhanh theo tên KH, mã KH, SĐT, công ty/MST, người đặt trực thuộc..."
+                oninput="App.onCustomersFilterChange()">
+              <select id="crm-filter-type" class="form-control form-control-sm" style="width:165px;" onchange="App.onCustomersFilterChange()">
+                <option value="ALL">Tất cả khách hàng</option>
+                <option value="DEBT">🔴 Đang còn nợ</option>
+                <option value="VAT">🧾 Có thông tin VAT</option>
+                <option value="REFERRER">🤝 Có người giới thiệu</option>
+              </select>
+              <select id="crm-sort-by" class="form-control form-control-sm" style="width:155px;" onchange="App.onCustomersFilterChange()">
+                <option value="NEWEST">Sắp xếp: Mặc định</option>
+                <option value="NAME_ASC">Tên A → Z</option>
+                <option value="DEBT_DESC">Công nợ cao nhất</option>
+              </select>
+              <span id="crm-result-count" class="badge badge-draft" style="font-size:11.5px; padding:4px 9px;">0 khách</span>
+            </div>
+
             <div class="table-responsive">
               <table class="data-table" id="customers-main-table">
                 <thead>
@@ -1249,6 +1270,7 @@
                 </tbody>
               </table>
             </div>
+            <div id="crm-pagination-bar" style="display:none; text-align:center; margin-top:12px;"></div>
           </div>
         </section>
 
@@ -2265,19 +2287,60 @@
 
         <!-- ==================== TAB 8: QUẢN TRỊ HỆ THỐNG ==================== -->
         <section class="tab-view" id="tab-admin">
-          <div class="filter-tabs" id="admin-subtabs">
-            <button class="filter-btn active" data-admin-sub="users">👤 Người Dùng & Phân Quyền</button>
-            <button class="filter-btn" data-admin-sub="papers">📄 Quản Lý Loại Giấy</button>
-            <button class="filter-btn" data-admin-sub="presets">📦 Sản Phẩm Mẫu & Presets</button>
-            <button class="filter-btn" data-admin-sub="template">🖨️ Thông Tin Mẫu In</button>
-            <button class="filter-btn" data-admin-sub="prices">💲 Bảng Giá Vật Tư & Gia Công</button>
-            <button class="filter-btn" data-admin-sub="pricecheck">✅ Kiểm Tra & Lịch Sử Giá</button>
-            <button class="filter-btn" data-admin-sub="ai">✨ Trợ Lý AI (Gemini)</button>
-            <button class="filter-btn" data-admin-sub="channels">📡 Kênh Kết Nối (FB/Zalo)</button>
-            <button class="filter-btn" data-admin-sub="telegram">🤖 Thông Báo Telegram</button>
-            <button class="filter-btn" data-admin-sub="tiers">💎 Phân Hạng &amp; Web-to-Print</button>
-            <button class="filter-btn" data-admin-sub="commissions">🤝 Hoa Hồng &amp; Đối Tác (% HH)</button>
-            <button class="filter-btn" data-admin-sub="backup">💾 Sao Lưu & Khôi Phục Dữ Liệu</button>
+          <div class="admin-nav-groups" id="admin-subtabs">
+            <div class="admin-nav-group">
+              <div class="admin-nav-group-label">🏢 Danh Mục &amp; Nhân Sự</div>
+              <div class="admin-nav-group-btns">
+                <button class="filter-btn active" data-admin-sub="users">👤 Người Dùng</button>
+                <button class="filter-btn" data-admin-sub="suppliers">🏭 Xưởng In</button>
+                <button class="filter-btn" data-admin-sub="papers">📄 Loại Giấy</button>
+                <button class="filter-btn" data-admin-sub="presets">📦 Mẫu &amp; Presets</button>
+              </div>
+            </div>
+            <div class="admin-nav-group">
+              <div class="admin-nav-group-label">💲 Giá &amp; Chính Sách</div>
+              <div class="admin-nav-group-btns">
+                <button class="filter-btn" data-admin-sub="prices">💲 Bảng Giá Vật Tư</button>
+                <button class="filter-btn" data-admin-sub="pricecheck">✅ Kiểm Tra Giá</button>
+                <button class="filter-btn" data-admin-sub="tiers">💎 Phân Hạng &amp; Portal</button>
+                <button class="filter-btn" data-admin-sub="commissions">🤝 Hoa Hồng &amp; Đối Tác</button>
+              </div>
+            </div>
+            <div class="admin-nav-group">
+              <div class="admin-nav-group-label">🤖 AI &amp; Kênh Kết Nối</div>
+              <div class="admin-nav-group-btns">
+                <button class="filter-btn" data-admin-sub="ai">✨ Trợ Lý AI</button>
+                <button class="filter-btn" data-admin-sub="channels">📡 Kênh FB / Zalo</button>
+                <button class="filter-btn" data-admin-sub="telegram">🤖 Telegram</button>
+              </div>
+            </div>
+            <div class="admin-nav-group">
+              <div class="admin-nav-group-label">⚙️ Hệ Thống</div>
+              <div class="admin-nav-group-btns">
+                <button class="filter-btn" data-admin-sub="template">🖨️ Mẫu In &amp; Drive</button>
+                <button class="filter-btn" data-admin-sub="backup">💾 Sao Lưu &amp; Log</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- DANH MỤC XƯỞNG IN / NHÀ CUNG CẤP & BẢNG GIÁ RIÊNG TỪNG XƯỞNG (CHỈ ADMIN) -->
+          <div class="card-panel admin-sub" id="admin-sub-suppliers" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:12px;">
+              <div>
+                <h2 class="panel-title">🏭 Danh Mục Xưởng In &amp; Nhà Cung Cấp Đối Tác</h2>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
+                  Quản lý danh sách xưởng gia công, cấu hình nhóm công nghệ, hệ số giá vốn, Import bảng giá riêng từng xưởng và link Cổng Xưởng (/supplier).
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button class="btn btn-secondary btn-sm" onclick="App.exportSuppliersExcel()" title="Xuất danh sách xưởng ra Excel">📥 Xuất Excel</button>
+                <button class="btn btn-secondary btn-sm" onclick="App.triggerImportSuppliers()" title="Nhập danh sách xưởng từ Excel">📤 Nhập Excel</button>
+                <button class="btn btn-primary btn-sm" onclick="App.openNewSupplierModal()">+ Thêm Xưởng In Mới</button>
+              </div>
+            </div>
+            <div id="suppliers-cards-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-top: 14px;">
+              <!-- Injected via JS -->
+            </div>
           </div>
 
           <!-- CẤU HÌNH % HOA HỒNG & QUẢN LÝ ĐỐI TÁC / DESIGNER (CHỈ ADMIN) -->
@@ -3222,9 +3285,11 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261215_11';
+      var v = '20261219_6';
       var scripts = [
         '/js/app.js',
+        '/js/print-parser.js',
+        '/js/customer-picker.js',
         '/js/calculator.js',
         '/js/orders.js',
         '/js/suppliers.js',

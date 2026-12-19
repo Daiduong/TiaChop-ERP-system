@@ -36,7 +36,7 @@ Object.assign(App, {
       this.state.customers = customers;
       this.loadReorderCandidates();
 
-      // Đồng bộ dropdown chọn Khách hàng trong Bộ Tính Giá
+      // Đồng bộ dropdown chọn Khách hàng trong Bộ Tính Giá & gắn Smart Combobox cho toàn bộ 5 ô chọn KH
       const calcCustSel = document.getElementById('calc-customer-select');
       if (calcCustSel) {
         const curVal = calcCustSel.value;
@@ -44,6 +44,7 @@ Object.assign(App, {
           customers.map(c => `<option value="${c.id}">${c.name}${c.price_list_name ? ' • 💲 ' + c.price_list_name : ''}</option>`).join('');
         calcCustSel.value = curVal;
       }
+      this.initAllCustomerPickers();
 
       // Ẩn/hiện cột Hạng & DS Tháng và mục chọn hạng trong modal khi Admin tắt chính sách phân hạng
       document.querySelectorAll('#customers-main-table th.col-tier-info').forEach(th => {
@@ -52,11 +53,104 @@ Object.assign(App, {
       const tierGroup = document.getElementById('cust-tier-override-group');
       if (tierGroup) tierGroup.style.display = tierEnabled ? '' : 'none';
 
-      const tbody = document.getElementById('customers-table-tbody');
-      if (!tbody) return;
+      this._crmPageLimit = this._crmPageLimit || 50;
+      this.renderCustomersTable();
+    } catch (err) {
+      console.error('Error loading customers:', err);
+    }
+  },
 
-      const esc = (s) => this.escapeHtml(s);
-      tbody.innerHTML = customers.map(c => {
+  initAllCustomerPickers() {
+    if (!window.CustomerPicker) return;
+    CustomerPicker.attach('calc-customer-select', {
+      emptyLabel: '⭐ Khách lẻ / Bảng Giá Mặc Định (Hệ Thống)',
+      placeholder: '🔍 Gõ tên khách, SĐT, mã KH...',
+      compact: true
+    });
+    CustomerPicker.attach('orders-filter-customer', {
+      emptyLabel: '-- Tất cả khách hàng --',
+      placeholder: '🔍 Lọc theo khách hàng...',
+      compact: true
+    });
+    CustomerPicker.attach('form-order-customer', {
+      emptyLabel: '-- Chọn khách hàng --',
+      placeholder: '🔍 Gõ tên, mã KH, SĐT, công ty...',
+      allowEmpty: true
+    });
+    CustomerPicker.attach('rp-customer', {
+      emptyLabel: '-- Chọn khách hàng --',
+      placeholder: '🔍 Tìm khách xem công nợ...',
+      allowEmpty: true
+    });
+    CustomerPicker.attach('st-filter-customer', {
+      emptyLabel: '-- Tất cả khách hàng --',
+      placeholder: '🔍 Lọc bảng kê theo khách...',
+      compact: true
+    });
+    CustomerPicker.sync();
+  },
+
+  onCustomersFilterChange() {
+    this._crmPageLimit = 50;
+    this.renderCustomersTable();
+  },
+
+  loadMoreCustomers() {
+    this._crmPageLimit = (this._crmPageLimit || 50) + 50;
+    this.renderCustomersTable();
+  },
+
+  renderCustomersTable() {
+    const tbody = document.getElementById('customers-table-tbody');
+    if (!tbody) return;
+    const all = this.state.customers || [];
+    const tierEnabled = this.state.tierSystemEnabled !== false;
+
+    const rawQ = (document.getElementById('crm-search-input')?.value || '').trim();
+    const filterType = document.getElementById('crm-filter-type')?.value || 'ALL';
+    const sortBy = document.getElementById('crm-sort-by')?.value || 'NEWEST';
+
+    const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().trim();
+    const tokens = rawQ ? norm(rawQ).split(/\s+/).filter(Boolean) : [];
+
+    let list = all.filter(c => {
+      if (filterType === 'DEBT' && !(Number(c.current_debt) > 0)) return false;
+      if (filterType === 'VAT' && !(c.tax_code || c.tax_company)) return false;
+      if (filterType === 'REFERRER' && !String(c.referrer_name || '').trim()) return false;
+      if (!tokens.length) return true;
+      const contactsStr = Array.isArray(c.contacts) ? c.contacts.map(ct => `${ct.name || ''} ${ct.phone || ''}`).join(' ') : '';
+      const hay = norm([c.code, c.name, c.phone, c.tax_company, c.tax_code, c.referrer_name, c.referrer_phone, contactsStr].join(' '));
+      return tokens.every(t => hay.includes(t));
+    });
+
+    if (sortBy === 'NAME_ASC') {
+      list = list.slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
+    } else if (sortBy === 'DEBT_DESC') {
+      list = list.slice().sort((a, b) => (Number(b.current_debt) || 0) - (Number(a.current_debt) || 0));
+    }
+
+    const cntEl = document.getElementById('crm-result-count');
+    if (cntEl) cntEl.textContent = `${list.length}/${all.length} khách`;
+
+    const limit = this._crmPageLimit || 50;
+    const shown = list.slice(0, limit);
+    const pagBar = document.getElementById('crm-pagination-bar');
+    if (pagBar) {
+      if (list.length > shown.length) {
+        pagBar.style.display = 'block';
+        pagBar.innerHTML = `<button class="btn btn-secondary btn-sm" onclick="App.loadMoreCustomers()">⬇️ Xem thêm (${shown.length}/${list.length} khách)</button>`;
+      } else {
+        pagBar.style.display = 'none';
+      }
+    }
+
+    if (!shown.length) {
+      tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; padding:24px; color:var(--text-muted);">Không tìm thấy khách hàng nào phù hợp.</td></tr>`;
+      return;
+    }
+
+    const esc = (s) => this.escapeHtml(s);
+    tbody.innerHTML = shown.map(c => {
         const contactsList = c.contacts.map(ct => `
           <span style="display:inline-block; background:var(--bg-elevated); padding:2px 6px; border-radius:4px; font-size:11px; margin:2px;">
             👤 ${esc(ct.name)} (${esc(ct.phone || '')})
@@ -147,9 +241,6 @@ Object.assign(App, {
           </tr>
         `;
       }).join('');
-    } catch (err) {
-      console.error('Error loading customers:', err);
-    }
   },
 
   // ==========================================

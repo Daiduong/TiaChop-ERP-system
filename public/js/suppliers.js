@@ -19,23 +19,38 @@ Object.assign(App, {
       }
 
       const container = document.getElementById('suppliers-cards-grid');
+      const grpLabels = { ALL: 'Đa năng', DIGITAL: 'In Nhanh KTS', OFFSET: 'In Offset', LARGE_FORMAT: 'Khổ Lớn / QC', DOCUMENT_SPIRAL: 'Tài Liệu Lò Xo' };
       if (container) {
-        container.innerHTML = suppliers.map(s => `
+        container.innerHTML = suppliers.map(s => {
+          const factor = Number(s.cost_factor ?? 1.0);
+          const diffPct = Math.round((factor - 1) * 1000) / 10;
+          const diffBadge = diffPct === 0
+            ? '<span class="badge badge-draft" style="font-size:10.5px;">Giá chuẩn (0%)</span>'
+            : (diffPct < 0
+              ? `<span class="badge badge-paid" style="font-size:10.5px;">Giá vốn ${diffPct}%</span>`
+              : `<span class="badge badge-partial" style="font-size:10.5px;">Giá vốn +${diffPct}%</span>`);
+          return `
           <div class="card-panel" style="margin-bottom:0; display:flex; flex-direction:column; justify-content:space-between;">
             <div>
-              <div style="display:flex; justify-content:space-between; align-items:flex-start;">
-                <h3 style="font-size:16px; font-weight:700; color:var(--primary-light);">${s.name}</h3>
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                <h3 style="font-size:16px; font-weight:700; color:var(--primary-light);">${this.escapeHtml(s.name)}</h3>
                 <span class="badge ${s.printing_count > 0 ? 'badge-producing' : 'badge-draft'}">
                   ${s.printing_count} job đang in
                 </span>
               </div>
-              <div style="font-size:12.5px; color:var(--text-muted); margin:8px 0;">
-                <strong>🎯 Thế mạnh:</strong> ${s.specialties || 'Đa dạng'}
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 8px;">
+                <span class="badge badge-confirmed" style="font-size:10.5px;">🏭 ${grpLabels[s.pricing_group] || 'Đa năng'}</span>
+                ${diffBadge}
+                <span class="badge badge-draft" style="font-size:10.5px;">⏱️ ${Number(s.default_lead_days) || 2} ngày</span>
+                ${Number(s.price_items_count) > 0 ? `<span class="badge badge-paid" style="font-size:10.5px;">📥 ${s.price_items_count} dòng giá riêng</span>` : ''}
+              </div>
+              <div style="font-size:12.5px; color:var(--text-muted); margin:6px 0;">
+                <strong>🎯 Thế mạnh:</strong> ${this.escapeHtml(s.specialties || 'Đa dạng')}
               </div>
               <div style="font-size:12px; color:var(--text-dim); line-height:1.6;">
-                <div>📞 <strong>SĐT:</strong> ${s.phone || 'Chưa có'}</div>
-                <div>📍 <strong>Địa chỉ:</strong> ${s.address || 'TP.HCM'}</div>
-                <div>🏦 <strong>TK Ngân Hàng:</strong> ${s.bank_info || 'Chưa cập nhật'}</div>
+                <div>📞 <strong>SĐT:</strong> ${this.escapeHtml(s.phone || 'Chưa có')}</div>
+                <div>📍 <strong>Địa chỉ:</strong> ${this.escapeHtml(s.address || 'TP.HCM')}</div>
+                <div>🏦 <strong>TK Ngân Hàng:</strong> ${this.escapeHtml(s.bank_info || 'Chưa cập nhật')}</div>
                 <div>🧾 <strong>Hóa đơn VAT:</strong> ${s.vat_supported ? 'Có hỗ trợ VAT' : 'Không có VAT'}</div>
               </div>
             </div>
@@ -43,16 +58,22 @@ Object.assign(App, {
               <span style="font-size:12px; color:var(--text-dim);">Tổng tiền đã làm:</span>
               <span style="font-weight:700; color:var(--accent-amber);">${this.formatCurrency(s.total_worked_amount)}</span>
             </div>
-            ${s.portal_token ? `
             <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn btn-sm btn-primary" style="flex:1; font-size:11.5px;" onclick="App.copySupplierPortalLink('${s.portal_token}', '${(s.name || '').replace(/'/g, "\\'")}')">🔗 Copy Link Cổng Xưởng</button>
+              <button class="btn btn-sm btn-secondary" style="font-size:11.5px; color:var(--accent-amber);" onclick="App.editSupplier('${s.id}')" title="Chỉnh sửa thông tin &amp; hệ số giá vốn xưởng">✏️ Sửa</button>
+              <button class="btn btn-sm btn-secondary" style="font-size:11.5px; color:#38bdf8;" onclick="App.openSupplierPriceImportModal('${s.id}', '${(s.name || '').replace(/'/g, "\\'")}')" title="Import bảng giá Excel/CSV riêng của xưởng này">📥 Import Giá</button>
+              ${s.portal_token ? `
+              <button class="btn btn-sm btn-primary" style="flex:1; font-size:11.5px;" onclick="App.copySupplierPortalLink('${s.portal_token}', '${(s.name || '').replace(/'/g, "\\'")}')">🔗 Link Xưởng</button>
               <a class="btn btn-sm btn-secondary" style="font-size:11.5px; text-decoration:none;" href="/supplier?token=${encodeURIComponent(s.portal_token)}" target="_blank" title="Mở thử Cổng Xưởng">👁️</a>
               <button class="btn btn-sm btn-secondary" style="font-size:11.5px;" onclick="App.regenerateSupplierPortalLink('${s.id}', '${(s.name || '').replace(/'/g, "\\'")}')" title="Tạo mã link mới (vô hiệu link cũ)">🔄</button>
-            </div>` : ''}
+              ` : ''}
+              ${this.state.currentRole === 'ADMIN' ? `<button class="btn btn-sm btn-secondary" style="font-size:11.5px; color:var(--accent-rose);" onclick="App.deleteSupplier('${s.id}', '${(s.name || '').replace(/'/g, "\\'")}')" title="Xóa xưởng in này">🗑️</button>` : ''}
+            </div>
           </div>
-        `).join('');
+        `;
+        }).join('');
       }
 
+      if (this.populatePricingSupplierSelect) this.populatePricingSupplierSelect();
       // Tải danh sách lệnh chuyển xưởng
       await this.loadSupplierJobs();
     } catch (err) {
@@ -681,30 +702,334 @@ Object.assign(App, {
   },
 
   openNewSupplierModal() {
+    const t = document.getElementById('modal-supplier-title');
+    if (t) t.textContent = '+ Thêm Xưởng In / Nhà Cung Cấp Mới';
+    const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    setV('sup-id', '');
+    setV('sup-name', '');
+    setV('sup-phone', '');
+    setV('sup-specs', '');
+    setV('sup-address', '');
+    setV('sup-bank', '');
+    setV('sup-pricing-group', 'ALL');
+    setV('sup-cost-diff-pct', '0');
+    setV('sup-lead-days', '2');
+    const vatEl = document.getElementById('sup-vat-supported');
+    if (vatEl) vatEl.checked = true;
+    document.getElementById('modal-supplier').classList.add('active');
+  },
+
+  editSupplier(supplierId) {
+    const s = (this.state.suppliers || []).find(x => x.id === supplierId);
+    if (!s) return;
+    const t = document.getElementById('modal-supplier-title');
+    if (t) t.textContent = `✏️ Sửa Xưởng & Báo Giá — ${s.name}`;
+    const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    const diffPct = Math.round(((Number(s.cost_factor ?? 1.0) - 1) * 1000)) / 10;
+    setV('sup-id', s.id);
+    setV('sup-name', s.name || '');
+    setV('sup-phone', s.phone || '');
+    setV('sup-specs', s.specialties || '');
+    setV('sup-address', s.address || '');
+    setV('sup-bank', s.bank_info || '');
+    setV('sup-pricing-group', s.pricing_group || 'ALL');
+    setV('sup-cost-diff-pct', String(diffPct));
+    setV('sup-lead-days', String(Number(s.default_lead_days) || 2));
+    const vatEl = document.getElementById('sup-vat-supported');
+    if (vatEl) vatEl.checked = !!s.vat_supported;
     document.getElementById('modal-supplier').classList.add('active');
   },
 
   async saveSupplier() {
-    const name = document.getElementById('sup-name').value.trim();
+    const id = (document.getElementById('sup-id')?.value || '').trim();
+    const name = (document.getElementById('sup-name')?.value || '').trim();
     if (!name) {
-      alert('Vui lòng nhập tên xưởng in!');
+      if (this.toast) this.toast('Vui lòng nhập tên xưởng in!', 'warning');
+      else alert('Vui lòng nhập tên xưởng in!');
       return;
     }
-    const phone = document.getElementById('sup-phone').value;
-    const specialties = document.getElementById('sup-specs').value;
-    const address = document.getElementById('sup-address').value;
-    const bank_info = document.getElementById('sup-bank').value;
+    const phone = document.getElementById('sup-phone')?.value || '';
+    const specialties = document.getElementById('sup-specs')?.value || '';
+    const address = document.getElementById('sup-address')?.value || '';
+    const bank_info = document.getElementById('sup-bank')?.value || '';
+    const pricing_group = document.getElementById('sup-pricing-group')?.value || 'ALL';
+    const diffPct = parseFloat(document.getElementById('sup-cost-diff-pct')?.value || '0') || 0;
+    const cost_factor = Math.max(0.3, Math.min(3.0, Math.round((1 + diffPct / 100) * 1000) / 1000));
+    const default_lead_days = parseInt(document.getElementById('sup-lead-days')?.value || '2', 10) || 2;
+    const vat_supported = document.getElementById('sup-vat-supported')?.checked ? 1 : 0;
 
     try {
-      await fetch('/api/suppliers', {
+      const url = id ? `/api/suppliers/${encodeURIComponent(id)}` : '/api/suppliers';
+      const method = id ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, phone, specialties, address, bank_info, vat_supported, pricing_group, cost_factor, default_lead_days })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu xưởng');
+      this.closeModals();
+      await this.loadSuppliers();
+      if (this.populatePricingSupplierSelect) this.populatePricingSupplierSelect(data.id || id);
+      if (this.state.activeTab === 'pricing' && this.triggerPricingCalculation) this.triggerPricingCalculation();
+      if (this.toast) this.toast(id ? `✅ Đã cập nhật xưởng "${name}"` : `✅ Đã thêm xưởng "${name}" thành công!`, 'success');
+    } catch (err) {
+      if (this.toast) this.toast('❌ ' + err.message, 'error');
+      else alert('Lỗi lưu xưởng: ' + err.message);
+    }
+  },
+
+  async deleteSupplier(supplierId, supplierName) {
+    if (!confirm(`Bạn có chắc muốn xóa xưởng "${supplierName}"?\n(Toàn bộ bảng giá import riêng của xưởng này cũng sẽ bị xóa)`)) return;
+    try {
+      let res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}`, { method: 'DELETE' });
+      let data = await res.json();
+      if (res.status === 409 && data.has_jobs) {
+        if (!confirm(`⚠️ ${data.error}\n\nNhấn OK để tiếp tục xóa xưởng "${supplierName}" (các đơn hàng cũ vẫn được giữ nguyên).`)) return;
+        res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}?force=1`, { method: 'DELETE' });
+        data = await res.json();
+      }
+      if (!res.ok) throw new Error(data.error || 'Lỗi xóa xưởng');
+      if (this.toast) this.toast(`🗑️ Đã xóa xưởng "${data.deleted_name || supplierName}" thành công!`, 'success');
+      await this.loadSuppliers();
+      if (this.populatePricingSupplierSelect) this.populatePricingSupplierSelect('');
+      if (this.state.activeTab === 'pricing' && this.triggerPricingCalculation) this.triggerPricingCalculation();
+    } catch (err) {
+      if (this.toast) this.toast('❌ ' + err.message, 'error');
+      else alert('❌ ' + err.message);
+    }
+  },
+
+  async openSupplierPriceImportModal(supplierId, supplierName) {
+    document.getElementById('sup-prices-supplier-id').value = supplierId;
+    document.getElementById('modal-sup-prices-title').textContent = `📥 Import Thông Minh Bảng Giá — ${supplierName || 'Xưởng In'}`;
+    const fb = document.getElementById('sup-prices-feedback');
+    if (fb) fb.textContent = '';
+    const fi = document.getElementById('sup-prices-file-input');
+    if (fi) fi.value = '';
+    const ui = document.getElementById('sup-prices-url-input');
+    if (ui) ui.value = '';
+    this._previewedSupplierPrices = null;
+    this.cancelSupplierPricePreview();
+    this.setSupplierImportSource('file');
+    document.getElementById('modal-supplier-prices').classList.add('active');
+    await this.loadSupplierPriceItems(supplierId);
+  },
+
+  setSupplierImportSource(src) {
+    this._supImportSource = src === 'url' ? 'url' : 'file';
+    const isUrl = this._supImportSource === 'url';
+    const pFile = document.getElementById('sup-import-pane-file');
+    const pUrl = document.getElementById('sup-import-pane-url');
+    const bFile = document.getElementById('btn-sup-src-file');
+    const bUrl = document.getElementById('btn-sup-src-url');
+    if (pFile) pFile.style.display = isUrl ? 'none' : 'block';
+    if (pUrl) pUrl.style.display = isUrl ? 'block' : 'none';
+    if (bFile) bFile.className = isUrl ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm';
+    if (bUrl) bUrl.className = isUrl ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+  },
+
+  cancelSupplierPricePreview() {
+    this._previewedSupplierPrices = null;
+    const box = document.getElementById('sup-prices-preview-box');
+    if (box) box.style.display = 'none';
+  },
+
+  downloadSupplierPriceTemplate() {
+    const supId = document.getElementById('sup-prices-supplier-id')?.value;
+    if (!supId) return;
+    window.open(`/api/suppliers/${encodeURIComponent(supId)}/prices/template`, '_blank');
+  },
+
+  async loadSupplierPriceItems(supplierId) {
+    const tbody = document.getElementById('sup-prices-tbody');
+    const cntEl = document.getElementById('sup-prices-count');
+    if (!tbody) return;
+    try {
+      const res = await fetch(`/api/suppliers/${encodeURIComponent(supplierId)}/prices`);
+      const items = await res.json();
+      if (!res.ok) throw new Error(items.error || 'Lỗi tải bảng giá');
+      if (cntEl) cntEl.textContent = Array.isArray(items) ? items.length : 0;
+      if (!Array.isArray(items) || !items.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-muted);">Chưa có dòng giá riêng nào. Hãy chọn file Excel/CSV hoặc dán Link bảng giá ở trên.</td></tr>';
+        return;
+      }
+      const pTypes = { UNIT: 'Đơn giá × SL', LOT: 'Trọn lô', M2: 'Theo m²' };
+      tbody.innerHTML = items.map(it => `
+        <tr>
+          <td><span class="badge badge-draft" style="font-size:10.5px;">${this.escapeHtml(it.group_code || 'ALL')}</span></td>
+          <td>
+            <strong>${this.escapeHtml(it.item_name)}</strong>
+            ${it.notes ? `<div style="font-size:11px; color:var(--text-dim);">${this.escapeHtml(it.notes)}</div>` : ''}
+          </td>
+          <td style="font-size:11.5px;">${this.escapeHtml([it.size_mm, it.paper_or_material].filter(Boolean).join(' • ') || '—')}</td>
+          <td class="cell-nowrap" style="font-size:11.5px;">${Number(it.min_qty || 1).toLocaleString('vi-VN')} – ${Number(it.max_qty) >= 99999999 ? '∞' : Number(it.max_qty).toLocaleString('vi-VN')} ${this.escapeHtml(it.unit || '')}</td>
+          <td style="font-size:11.5px;">${pTypes[it.price_type] || it.price_type}</td>
+          <td class="cell-nowrap" style="text-align:right;">
+            <div style="display:inline-flex; align-items:center; gap:4px;">
+              <input type="number" id="spi-cost-${this.escapeHtml(it.id)}" value="${Math.round(Number(it.unit_cost) || 0)}" min="1" step="1000"
+                class="form-control form-control-sm" style="width:108px; text-align:right; font-weight:800; color:var(--accent-amber); padding:2px 6px;"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();App.updateSupplierPriceItem('${this.escapeHtml(supplierId)}','${this.escapeHtml(it.id)}');}">
+              <button type="button" class="btn btn-primary btn-sm" style="padding:2px 6px; font-size:11px;" title="Lưu giá mới"
+                onclick="App.updateSupplierPriceItem('${this.escapeHtml(supplierId)}','${this.escapeHtml(it.id)}')">💾</button>
+            </div>
+          </td>
+          <td style="text-align:center;">
+            <button type="button" class="btn btn-secondary btn-sm" style="padding:2px 6px;" onclick="App.deleteSupplierPriceItem('${this.escapeHtml(supplierId)}', '${this.escapeHtml(it.id)}')">✕</button>
+          </td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:var(--accent-rose);">Lỗi: ${this.escapeHtml(err.message)}</td></tr>`;
+    }
+  },
+
+  async runSupplierPriceImport(previewOnly) {
+    const supId = document.getElementById('sup-prices-supplier-id')?.value;
+    const fb = document.getElementById('sup-prices-feedback');
+    const useAi = !!document.getElementById('sup-prices-use-ai')?.checked;
+    const replaceAll = !!document.getElementById('sup-prices-replace-all')?.checked;
+    const isUrl = this._supImportSource === 'url';
+
+    if (!supId) return;
+    const payload = { use_ai: useAi, replace_all: replaceAll, preview_only: !!previewOnly };
+
+    try {
+      if (isUrl) {
+        const url = (document.getElementById('sup-prices-url-input')?.value || '').trim();
+        if (!url) {
+          if (fb) { fb.style.color = '#fbbf24'; fb.textContent = '⚠️ Vui lòng dán Link trang web / Google Sheets / Google Drive trước.'; }
+          return;
+        }
+        payload.url = url;
+      } else {
+        const file = document.getElementById('sup-prices-file-input')?.files?.[0];
+        if (!file) {
+          if (fb) { fb.style.color = '#fbbf24'; fb.textContent = '⚠️ Vui lòng chọn file Excel (.xlsx) hoặc CSV trước.'; }
+          return;
+        }
+        payload.filename = file.name;
+        payload.file_base64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Không đọc được file'));
+          reader.readAsDataURL(file);
+        });
+      }
+
+      if (fb) {
+        fb.style.color = '#38bdf8';
+        fb.textContent = isUrl
+          ? '⏳ Đang tải nội dung từ Link và bóc tách bảng giá thông minh...'
+          : '⏳ Đang đọc file bảng giá và bóc tách dữ liệu...';
+      }
+
+      const res = await fetch(`/api/suppliers/${encodeURIComponent(supId)}/prices/import`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, phone, specialties, address, bank_info, vat_supported: 1 })
+        body: JSON.stringify(payload)
       });
-      this.closeModals();
-      this.loadSuppliers();
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Import thất bại');
+
+      if (previewOnly) {
+        this._previewedSupplierPrices = data.items || [];
+        const pBox = document.getElementById('sup-prices-preview-box');
+        const pTitle = document.getElementById('sup-prices-preview-title');
+        const pTbody = document.getElementById('sup-prices-preview-tbody');
+        const pTypes = { UNIT: 'Đơn giá', LOT: 'Trọn lô', M2: 'Theo m²' };
+        if (pTitle) pTitle.textContent = `👁️ Đã đọc được ${data.count} dòng giá (${data.method === 'AI_SMART' ? '✨ AI Thông Minh' : '📊 Tự động nhận diện cột'})`;
+        if (pTbody) {
+          pTbody.innerHTML = (data.items || []).map(it => `
+            <tr>
+              <td><span class="badge badge-draft" style="font-size:10px;">${this.escapeHtml(it.group_code || 'ALL')}</span></td>
+              <td><strong>${this.escapeHtml(it.item_name)}</strong></td>
+              <td style="font-size:11px;">${this.escapeHtml([it.size_mm, it.paper_or_material].filter(Boolean).join(' • ') || '—')}</td>
+              <td class="cell-nowrap" style="font-size:11px;">${Number(it.min_qty || 1).toLocaleString('vi-VN')}–${Number(it.max_qty) >= 99999999 ? '∞' : Number(it.max_qty).toLocaleString('vi-VN')} ${this.escapeHtml(it.unit || '')}</td>
+              <td style="font-size:11px;">${pTypes[it.price_type] || it.price_type}</td>
+              <td class="cell-nowrap" style="text-align:right; font-weight:700; color:#fbbf24;">${this.formatCurrency(it.unit_cost)}</td>
+            </tr>`).join('');
+        }
+        if (pBox) pBox.style.display = 'block';
+        if (fb) { fb.style.color = '#4ade80'; fb.textContent = `✅ Đọc thành công ${data.count} dòng! Kiểm tra bảng xem trước bên dưới rồi bấm "💾 Xác Nhận Lưu Bảng Giá Này".`; }
+        return;
+      }
+
+      const msg = `✅ Đã import thành công ${data.imported_count} dòng giá cho xưởng "${data.supplier_name}" (${data.method === 'AI_SMART' ? 'AI đọc thông minh' : 'Tự động'})!`;
+      if (fb) { fb.style.color = '#4ade80'; fb.textContent = msg; }
+      if (this.toast) this.toast(msg, 'success');
+      this.cancelSupplierPricePreview();
+      await this.loadSupplierPriceItems(supId);
+      await this.loadSuppliers();
+      if (this.state.activeTab === 'pricing' && this.triggerPricingCalculation) this.triggerPricingCalculation();
     } catch (err) {
-      alert('Lỗi lưu xưởng: ' + err.message);
+      if (fb) { fb.style.color = '#f87171'; fb.textContent = '❌ ' + err.message; }
     }
+  },
+
+  async confirmSavePreviewedPrices() {
+    const supId = document.getElementById('sup-prices-supplier-id')?.value;
+    const fb = document.getElementById('sup-prices-feedback');
+    const replaceAll = !!document.getElementById('sup-prices-replace-all')?.checked;
+    if (!supId || !Array.isArray(this._previewedSupplierPrices) || !this._previewedSupplierPrices.length) return;
+    try {
+      const res = await fetch(`/api/suppliers/${encodeURIComponent(supId)}/prices/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: this._previewedSupplierPrices, replace_all: replaceAll })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu bảng giá');
+      const msg = `✅ Đã lưu ${data.imported_count} dòng bảng giá cho xưởng "${data.supplier_name}"!`;
+      if (fb) { fb.style.color = '#4ade80'; fb.textContent = msg; }
+      if (this.toast) this.toast(msg, 'success');
+      this.cancelSupplierPricePreview();
+      await this.loadSupplierPriceItems(supId);
+      await this.loadSuppliers();
+      if (this.state.activeTab === 'pricing' && this.triggerPricingCalculation) this.triggerPricingCalculation();
+    } catch (err) {
+      if (fb) { fb.style.color = '#f87171'; fb.textContent = '❌ ' + err.message; }
+    }
+  },
+
+  async updateSupplierPriceItem(supId, itemId) {
+    const inp = document.getElementById(`spi-cost-${itemId}`);
+    const unit_cost = Math.round(Number(inp?.value) || 0);
+    if (unit_cost <= 0) {
+      if (this.toast) this.toast('Giá vốn phải lớn hơn 0!', 'warning');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/suppliers/${encodeURIComponent(supId)}/prices/${encodeURIComponent(itemId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unit_cost })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi cập nhật giá');
+      if (this.toast) this.toast(`✅ Đã cập nhật giá vốn: ${this.formatCurrency(data.unit_cost)}`, 'success');
+      if (this.state.activeTab === 'pricing' && this.triggerPricingCalculation) this.triggerPricingCalculation();
+    } catch (err) {
+      if (this.toast) this.toast('❌ ' + err.message, 'error');
+    }
+  },
+
+  async deleteSupplierPriceItem(supId, itemId) {
+    try {
+      await fetch(`/api/suppliers/${encodeURIComponent(supId)}/prices/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+      await this.loadSupplierPriceItems(supId);
+      await this.loadSuppliers();
+    } catch (_) {}
+  },
+
+  async clearAllSupplierPrices() {
+    const supId = document.getElementById('sup-prices-supplier-id')?.value;
+    if (!supId || !confirm('Xóa toàn bộ dòng giá đã import của xưởng này? (Xưởng sẽ quay lại tính theo hệ số %)')) return;
+    try {
+      await fetch(`/api/suppliers/${encodeURIComponent(supId)}/prices`, { method: 'DELETE' });
+      await this.loadSupplierPriceItems(supId);
+      await this.loadSuppliers();
+      if (this.toast) this.toast('🗑️ Đã xóa bảng giá import của xưởng', 'success');
+    } catch (_) {}
   }
 });

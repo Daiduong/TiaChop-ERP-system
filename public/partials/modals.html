@@ -18,12 +18,11 @@
 
             <div class="form-group">
               <label class="form-label">Khách Hàng *</label>
-              <input type="text" id="form-order-customer-search" class="form-control form-control-sm" placeholder="🔍 Tìm nhanh theo tên, mã KH, SĐT..." oninput="App.filterOrderCustomerSelect(this.value)" style="margin-bottom:6px;">
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; align-items:flex-start;">
                 <select id="form-order-customer" class="form-control" style="flex:1;" onchange="App.onCustomerSelected(this.value)">
                   <!-- Injected via JS -->
                 </select>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-quick-customer" onclick="App.toggleQuickCustomer()" title="Tạo nhanh khách hàng mới">+ Tạo nhanh</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-quick-customer" onclick="App.toggleQuickCustomer()" style="white-space:nowrap;" title="Tạo nhanh khách hàng mới">+ Tạo nhanh</button>
               </div>
               <div id="quick-customer-box" style="display:none; margin-top:8px; padding:10px; border:1px dashed var(--border-color, #888); border-radius:8px;">
                 <input type="text" id="qc-name" class="form-control" placeholder="Tên khách hàng / công ty *" style="margin-bottom:6px;">
@@ -782,19 +781,50 @@
 
   <!-- ==================== MODAL: THÊM XƯỞNG IN MỚI ==================== -->
   <div class="modal-overlay" id="modal-supplier">
-    <div class="modal-dialog" style="max-width: 500px;">
+    <div class="modal-dialog" style="max-width: 560px;">
       <div class="modal-header">
-        <h3>+ Thêm Xưởng In / Nhà Cung Cấp Mới</h3>
+        <h3 id="modal-supplier-title">+ Thêm Xưởng In / Nhà Cung Cấp Mới</h3>
         <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
       </div>
       <div class="modal-body">
-        <div class="form-group">
-          <label class="form-label">Tên Xưởng In *</label>
-          <input type="text" id="sup-name" class="form-control" placeholder="VD: Xưởng In ABC" required>
+        <input type="hidden" id="sup-id">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Tên Xưởng In *</label>
+            <input type="text" id="sup-name" class="form-control" placeholder="VD: Xưởng In ABC" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Số Điện Thoại Liên Hệ</label>
+            <input type="text" id="sup-phone" class="form-control" placeholder="09xxxxxxxx">
+          </div>
         </div>
-        <div class="form-group">
-          <label class="form-label">Số Điện Thoại Liên Hệ</label>
-          <input type="text" id="sup-phone" class="form-control">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Nhóm Công Nghệ Báo Giá</label>
+            <select id="sup-pricing-group" class="form-control">
+              <option value="ALL">🏭 Tất cả nhóm in (Đa năng)</option>
+              <option value="DIGITAL">⚡ In Nhanh KTS &amp; Decal</option>
+              <option value="OFFSET">🖨️ In Offset (SL lớn)</option>
+              <option value="LARGE_FORMAT">🪧 In Quảng Cáo Khổ Lớn</option>
+              <option value="DOCUMENT_SPIRAL">📚 Tài Liệu &amp; Đóng Lò Xo</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Chênh Lệch Giá Vốn (%)</label>
+            <input type="number" id="sup-cost-diff-pct" class="form-control" value="0" min="-50" max="100" step="1" placeholder="0 = chuẩn, -5 = rẻ hơn 5%">
+            <small style="font-size:11px; color:var(--text-muted);">0% = chuẩn hệ thống • -5% = rẻ hơn 5% • +8% = cao hơn 8%</small>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Thời Gian Hoàn Thành (Ngày)</label>
+            <input type="number" id="sup-lead-days" class="form-control" value="2" min="1" max="30">
+          </div>
+          <div class="form-group" style="display:flex; align-items:center; padding-top:22px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
+              <input type="checkbox" id="sup-vat-supported" checked> Có hỗ trợ xuất Hóa đơn VAT
+            </label>
+          </div>
         </div>
         <div class="form-group">
           <label class="form-label">Thế Mạnh Nổi Bật</label>
@@ -802,7 +832,7 @@
         </div>
         <div class="form-group">
           <label class="form-label">Địa Chỉ Xưởng</label>
-          <input type="text" id="sup-address" class="form-control">
+          <input type="text" id="sup-address" class="form-control" placeholder="Địa chỉ giao nhận bài in...">
         </div>
         <div class="form-group">
           <label class="form-label">Thông Tin Tài Khoản Ngân Hàng</label>
@@ -811,7 +841,103 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
-        <button type="button" class="btn btn-primary" onclick="App.saveSupplier()">Lưu Xưởng In</button>
+        <button type="button" class="btn btn-primary" onclick="App.saveSupplier()">💾 Lưu Xưởng In</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: IMPORT & QUẢN LÝ BẢNG GIÁ RIÊNG TỪNG XƯỞNG ==================== -->
+  <div class="modal-overlay" id="modal-supplier-prices">
+    <div class="modal-dialog" style="max-width: 900px;">
+      <div class="modal-header">
+        <h3 id="modal-sup-prices-title">📥 Import Thông Minh Bảng Giá Xưởng</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sup-prices-supplier-id">
+
+        <!-- Chọn nguồn Import: File Excel/CSV hoặc Đọc từ Link -->
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-sup-src-file" onclick="App.setSupplierImportSource('file')">📁 Upload Excel / CSV</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-sup-src-url" onclick="App.setSupplierImportSource('url')">🔗 Đọc Từ Link (Web / Google Sheets / Drive)</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto;" onclick="App.downloadSupplierPriceTemplate()">📄 Tải File Excel Mẫu (.xlsx)</button>
+        </div>
+
+        <!-- Nguồn 1: File Excel / CSV -->
+        <div id="sup-import-pane-file" style="padding:12px; border-radius:10px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.3); margin-bottom:12px;">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">
+            💡 Hỗ trợ mọi file bảng giá <strong>.xlsx / .csv</strong> (kể cả file gốc xưởng gửi — tự nhận diện cột tiêu đề hoặc dùng <strong>AI đọc thông minh</strong>).
+          </div>
+          <input type="file" id="sup-prices-file-input" accept=".xlsx,.csv" class="form-control">
+        </div>
+
+        <!-- Nguồn 2: Link Web / Google Sheets / Google Drive -->
+        <div id="sup-import-pane-url" style="display:none; padding:12px; border-radius:10px; background:rgba(192,132,252,0.1); border:1px solid rgba(192,132,252,0.35); margin-bottom:12px;">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">
+            🔗 Dán <strong>Link trang web bảng giá xưởng</strong> (VD: <code>https://inthanhdanh.com/...</code>), <strong>Google Sheets</strong> hoặc <strong>Google Drive</strong> (bật chia sẻ "Bất kỳ ai có link"):
+          </div>
+          <input type="url" id="sup-prices-url-input" class="form-control" placeholder="https://docs.google.com/spreadsheets/d/... hoặc https://website-xuong.com/bang-gia">
+        </div>
+
+        <!-- Tùy chọn & Nút hành động -->
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-bottom:10px;">
+          <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+              <input type="checkbox" id="sup-prices-use-ai" checked> ✨ Bật AI đọc thông minh (mọi bố cục bảng giá)
+            </label>
+            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+              <input type="checkbox" id="sup-prices-replace-all" checked> Thay thế bảng giá cũ
+            </label>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="App.runSupplierPriceImport(true)">👁️ Đọc &amp; Xem Trước</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="App.runSupplierPriceImport(false)">🚀 Import Lưu Ngay</button>
+          </div>
+        </div>
+        <div id="sup-prices-feedback" style="font-size:12.5px; margin-bottom:10px;"></div>
+
+        <!-- Khung Xem Trước kết quả đọc thông minh -->
+        <div id="sup-prices-preview-box" style="display:none; padding:10px 12px; border-radius:10px; background:rgba(34,197,94,0.08); border:1px solid rgba(74,222,128,0.35); margin-bottom:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <strong id="sup-prices-preview-title" style="font-size:13px; color:#4ade80;">👁️ Xem trước dữ liệu đã đọc</strong>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="App.cancelSupplierPricePreview()">Hủy xem trước</button>
+              <button type="button" class="btn btn-primary btn-sm" style="background:#16a34a; border-color:transparent;" onclick="App.confirmSavePreviewedPrices()">💾 Xác Nhận Lưu Bảng Giá Này</button>
+            </div>
+          </div>
+          <div class="table-responsive" style="max-height:200px; overflow-y:auto;">
+            <table class="data-table">
+              <thead><tr><th>Nhóm</th><th>Sản Phẩm</th><th>KT / Chất Liệu</th><th>Bậc SL</th><th>Kiểu</th><th style="text-align:right;">Giá Vốn</th></tr></thead>
+              <tbody id="sup-prices-preview-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0;">
+          <strong style="font-size:13px;">📋 Bảng giá đang lưu của xưởng (<span id="sup-prices-count">0</span> dòng)</strong>
+          <button type="button" class="btn btn-secondary btn-sm" style="color:var(--accent-rose); font-size:11.5px;" onclick="App.clearAllSupplierPrices()">🗑️ Xóa toàn bộ bảng giá xưởng</button>
+        </div>
+        <div class="table-responsive" style="max-height:260px; overflow-y:auto;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nhóm</th>
+                <th>Sản Phẩm / Hạng Mục</th>
+                <th>KT / Chất Liệu</th>
+                <th>Bậc SL</th>
+                <th>Kiểu Tính</th>
+                <th style="text-align:right;">Giá Vốn</th>
+                <th style="width:50px;">Xóa</th>
+              </tr>
+            </thead>
+            <tbody id="sup-prices-tbody">
+              <tr><td colspan="7" style="text-align:center; padding:18px; color:var(--text-muted);">Chưa có dòng giá riêng nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Đóng</button>
       </div>
     </div>
   </div>

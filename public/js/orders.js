@@ -11,6 +11,7 @@ Object.assign(App, {
     sel.innerHTML = '<option value="">-- Tất cả khách hàng --</option>' +
       list.map(c => `<option value="${c.id}">${c.code ? `[${c.code}] ` : ''}${c.name}</option>`).join('');
     sel.value = cur;
+    if (window.CustomerPicker) CustomerPicker.sync('orders-filter-customer');
   },
 
   onOrdersCustomerFilterChange(customerId) {
@@ -232,6 +233,9 @@ Object.assign(App, {
               ${o.type === 'QUOTE' ? `
                 <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${o.id}')" title="Chốt thành đơn hàng chính thức">⚡ Chốt Đơn</button>
               ` : ''}
+              ${this.state.currentRole === 'ADMIN' && o.type === 'ORDER' && !['COMPLETED', 'CANCELLED'].includes(o.status) ? `
+                <button class="btn btn-secondary btn-sm" onclick="App.convertToQuote('${o.id}', '${o.code}')" title="Chỉ Admin: Chuyển ngược Đơn hàng này thành Báo giá" style="color:#c084fc;">↩️ Về Báo Giá</button>
+              ` : ''}
               ${!['COMPLETED', 'CANCELLED'].includes(o.status) ? `
                 <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${o.id}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
               ` : ''}
@@ -380,6 +384,9 @@ Object.assign(App, {
                 ${o.type === 'QUOTE' ? `
                   <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${o.id}')" title="Chốt thành đơn hàng">⚡ Chốt</button>
                 ` : ''}
+                ${this.state.currentRole === 'ADMIN' && o.type === 'ORDER' && !['COMPLETED', 'CANCELLED'].includes(o.status) ? `
+                  <button class="btn btn-secondary btn-sm" onclick="App.convertToQuote('${o.id}', '${o.code}')" title="Chỉ Admin: Chuyển ngược Đơn hàng này thành Báo giá" style="color:#c084fc;">↩️ Về BG</button>
+                ` : ''}
                 ${!['COMPLETED', 'CANCELLED'].includes(o.status) ? `
                   <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${o.id}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
                 ` : ''}
@@ -428,7 +435,8 @@ Object.assign(App, {
       this.loadOrders();
       this.loadDashboard();
     } catch (err) {
-      alert('Lỗi cập nhật trạng thái: ' + err.message);
+      if (this.toast) this.toast('Lỗi cập nhật trạng thái: ' + err.message, 'error');
+      else alert('Lỗi cập nhật trạng thái: ' + err.message);
     }
   },
 
@@ -439,11 +447,33 @@ Object.assign(App, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' }
       });
-      alert('Đã chuyển thành Đơn Hàng chính thức!');
+      if (this.toast) this.toast('Đã chuyển thành Đơn Hàng chính thức!', 'success');
+      else alert('Đã chuyển thành Đơn Hàng chính thức!');
       this.loadOrders();
       this.loadDashboard();
     } catch (err) {
-      alert('Lỗi: ' + err.message);
+      if (this.toast) this.toast('Lỗi: ' + err.message, 'error');
+      else alert('Lỗi: ' + err.message);
+    }
+  },
+
+  async convertToQuote(orderId, orderCode) {
+    if (!confirm(`Chuyển ngược Đơn Hàng ${orderCode || ''} thành Báo Giá (BG_...)?\n\n(Chỉ áp dụng với đơn chưa thu tiền và chưa xuất hóa đơn VAT)`)) return;
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/convert-to-quote`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không thể chuyển về Báo giá');
+      const msg = `✅ Đã chuyển đơn ${data.old_code} → Báo giá ${data.code}!`;
+      if (this.toast) this.toast(msg, 'success');
+      else alert(msg);
+      this.loadOrders();
+      this.loadDashboard();
+    } catch (err) {
+      if (this.toast) this.toast('❌ ' + err.message, 'error');
+      else alert('❌ ' + err.message);
     }
   },
 
@@ -722,10 +752,12 @@ Object.assign(App, {
       if (newId) {
         select.value = newId;
         this.onCustomerSelected(newId);
+        if (window.CustomerPicker) CustomerPicker.sync('form-order-customer');
       }
       this.toggleQuickCustomer(false);
     } catch (err) {
-      alert('Lỗi tạo nhanh khách hàng: ' + err.message);
+      if (this.toast) this.toast('Lỗi tạo nhanh khách hàng: ' + err.message, 'error');
+      else alert('Lỗi tạo nhanh khách hàng: ' + err.message);
     }
   },
 
@@ -762,9 +794,14 @@ Object.assign(App, {
     if (currentVal && list.some(c => c.id === currentVal)) {
       select.value = currentVal;
     }
+    if (window.CustomerPicker) {
+      CustomerPicker.attach('form-order-customer', { emptyLabel: '-- Chọn khách hàng --', placeholder: '🔍 Gõ tên, mã KH, SĐT, công ty...', allowEmpty: true });
+      CustomerPicker.sync('form-order-customer');
+    }
   },
 
   onCustomerSelected(customerId) {
+    if (window.CustomerPicker) CustomerPicker.sync('form-order-customer');
     const contactSelect = document.getElementById('form-order-contact');
     const addressInput = document.getElementById('form-order-address');
     const discountInput = document.getElementById('form-order-discount');

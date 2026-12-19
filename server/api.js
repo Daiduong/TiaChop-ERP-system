@@ -468,13 +468,19 @@ router.post('/customers/:id/contacts', (req, res) => {
 // ==========================================
 router.get('/suppliers', (req, res) => {
   try {
+    const canSeeSecret = ['ADMIN', 'COORDINATOR'].includes(req.user?.role);
     const suppliers = db.prepare(`
       SELECT s.*,
         (SELECT COUNT(*) FROM order_items WHERE supplier_id = s.id AND status = 'PRINTING') as printing_count,
-        (SELECT COALESCE(SUM(total_cost), 0) FROM order_items WHERE supplier_id = s.id) as total_worked_amount
+        (SELECT COALESCE(SUM(total_cost), 0) FROM order_items WHERE supplier_id = s.id) as total_worked_amount,
+        (SELECT COUNT(*) FROM supplier_price_items WHERE supplier_id = s.id) as price_items_count
       FROM suppliers s
       ORDER BY s.name ASC
-    `).all();
+    `).all().map(s => {
+      if (canSeeSecret) return s;
+      const { portal_token, ...safe } = s;
+      return safe;
+    });
     res.json(suppliers);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -688,15 +694,363 @@ router.post('/suppliers/jobs/batch-send', (req, res) => {
   }
 });
 
+// Auto-migration cho cấu hình báo giá theo từng xưởng trên bảng suppliers & bảng giá import riêng từng xưởng
+try {
+  const sCols = db.prepare('PRAGMA table_info(suppliers)').all().map(c => c.name);
+  if (!sCols.includes('pricing_group')) db.exec("ALTER TABLE suppliers ADD COLUMN pricing_group TEXT DEFAULT 'ALL'");
+  if (!sCols.includes('cost_factor')) db.exec('ALTER TABLE suppliers ADD COLUMN cost_factor REAL DEFAULT 1.0');
+  if (!sCols.includes('default_lead_days')) db.exec('ALTER TABLE suppliers ADD COLUMN default_lead_days INTEGER DEFAULT 2');
+  if (!sCols.includes('portal_token')) db.exec('ALTER TABLE suppliers ADD COLUMN portal_token TEXT');
+
+  // Gắn đúng nhóm công nghệ mặc định 1 lần cho 4 xưởng gốc để bảng So sánh xưởng lọc chính xác
+  const seeded = db.prepare("SELECT value FROM settings WHERE key = 'supplier_groups_seeded_v1'").get();
+  if (!seeded) {
+    db.prepare("UPDATE suppliers SET pricing_group = 'OFFSET' WHERE id = 'ncc_thanhdanh' AND pricing_group = 'ALL'").run();
+    db.prepare("UPDATE suppliers SET pricing_group = 'DIGITAL' WHERE id = 'ncc_ngocminh' AND pricing_group = 'ALL'").run();
+    db.prepare("UPDATE suppliers SET pricing_group = 'LARGE_FORMAT' WHERE id = 'ncc_sackim' AND pricing_group = 'ALL'").run();
+    db.prepare("UPDATE suppliers SET pricing_group = 'DOCUMENT_SPIRAL' WHERE id = 'ncc_ttl' AND pricing_group = 'ALL'").run();
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('supplier_groups_seeded_v1', '1')").run();
+  }
+} catch (_) {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS supplier_price_items (
+    id TEXT PRIMARY KEY,
+    supplier_id TEXT NOT NULL,
+    group_code TEXT DEFAULT 'ALL',
+    item_key TEXT DEFAULT '',
+    item_name TEXT NOT NULL,
+    size_mm TEXT DEFAULT '',
+    paper_or_material TEXT DEFAULT '',
+    min_qty INTEGER DEFAULT 1,
+    max_qty INTEGER DEFAULT 999999999,
+    unit TEXT DEFAULT 'tờ',
+    unit_cost REAL NOT NULL DEFAULT 0,
+    price_type TEXT DEFAULT 'UNIT',
+    notes TEXT DEFAULT '',
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_sup_price_items_sup ON supplier_price_items(supplier_id);
+`);
+
+const supplierPricing = require('./supplier_pricing');
+const matchSupplierImportedPrice = (supplierId, calc, input) => supplierPricing.matchSupplierImportedPrice(db, supplierId, calc, input);
+const applySupplierPricingFactor = (calc, supplier, input) => supplierPricing.applySupplierPricingFactor(db, calc, supplier, input);
+
 router.post('/suppliers', (req, res) => {
   try {
-    const { name, phone, address, specialties, vat_supported, bank_info, notes } = req.body;
+    const crypto = require('crypto');
+    const {
+      name, phone, address, specialties, vat_supported, bank_info, notes,
+      pricing_group = 'ALL', cost_factor = 1.0, default_lead_days = 2
+    } = req.body || {};
+    if (!String(name || '').trim()) return res.status(400).json({ error: 'Vui lòng nhập tên xưởng in' });
     const id = generateId('ncc');
+    const safeGroup = ['ALL', 'DIGITAL', 'OFFSET', 'LARGE_FORMAT', 'DOCUMENT_SPIRAL'].includes(pricing_group) ? pricing_group : 'ALL';
+    const rawFactor = Number(cost_factor);
+    const safeFactor = (!Number.isNaN(rawFactor) && rawFactor > 0.2 && rawFactor <= 5) ? rawFactor : 1.0;
+    const safeDays = Math.max(1, Math.min(30, parseInt(default_lead_days, 10) || 2));
+    const portalToken = 'sup_' + crypto.randomBytes(12).toString('hex');
+
     db.prepare(`
-      INSERT INTO suppliers (id, name, phone, address, specialties, vat_supported, bank_info, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name, phone || '', address || '', specialties || '', vat_supported ? 1 : 0, bank_info || '', notes || '');
-    res.json({ success: true, id });
+      INSERT INTO suppliers (id, name, phone, address, specialties, vat_supported, bank_info, notes, pricing_group, cost_factor, default_lead_days, portal_token)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id, String(name).trim(), phone || '', address || '', specialties || '',
+      vat_supported ? 1 : 0, bank_info || '', notes || '',
+      safeGroup, safeFactor, safeDays, portalToken
+    );
+    const created = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id);
+    logAudit(req, {
+      action: 'SUPPLIER_CREATED',
+      entity_type: 'SUPPLIER',
+      entity_id: id,
+      summary: `Thêm xưởng mới: ${created.name} (Nhóm: ${safeGroup}, Hệ số giá: ${Math.round((safeFactor - 1) * 100)}%)`
+    });
+    res.json({ success: true, id, supplier: created });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/suppliers/:id', (req, res) => {
+  try {
+    const existing = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy xưởng in' });
+    const {
+      name, phone, address, specialties, vat_supported, bank_info, notes,
+      pricing_group, cost_factor, default_lead_days
+    } = req.body || {};
+    const nextName = String(name !== undefined ? name : existing.name).trim();
+    if (!nextName) return res.status(400).json({ error: 'Tên xưởng không được để trống' });
+    const safeGroup = ['ALL', 'DIGITAL', 'OFFSET', 'LARGE_FORMAT', 'DOCUMENT_SPIRAL'].includes(pricing_group)
+      ? pricing_group
+      : (existing.pricing_group || 'ALL');
+    const rawFactor = cost_factor !== undefined ? Number(cost_factor) : Number(existing.cost_factor ?? 1.0);
+    const safeFactor = (!Number.isNaN(rawFactor) && rawFactor > 0.2 && rawFactor <= 5) ? rawFactor : 1.0;
+    const safeDays = default_lead_days !== undefined
+      ? Math.max(1, Math.min(30, parseInt(default_lead_days, 10) || 2))
+      : (Number(existing.default_lead_days) || 2);
+
+    db.prepare(`
+      UPDATE suppliers
+      SET name = ?, phone = ?, address = ?, specialties = ?, vat_supported = ?,
+          bank_info = ?, notes = ?, pricing_group = ?, cost_factor = ?, default_lead_days = ?
+      WHERE id = ?
+    `).run(
+      nextName,
+      phone !== undefined ? phone : existing.phone,
+      address !== undefined ? address : existing.address,
+      specialties !== undefined ? specialties : existing.specialties,
+      vat_supported !== undefined ? (vat_supported ? 1 : 0) : existing.vat_supported,
+      bank_info !== undefined ? bank_info : existing.bank_info,
+      notes !== undefined ? notes : existing.notes,
+      safeGroup, safeFactor, safeDays, existing.id
+    );
+    const updated = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(existing.id);
+    logAudit(req, {
+      action: 'SUPPLIER_UPDATED',
+      entity_type: 'SUPPLIER',
+      entity_id: existing.id,
+      summary: `Cập nhật xưởng: ${updated.name} (Nhóm: ${safeGroup}, Hệ số giá: ${Math.round((safeFactor - 1) * 100)}%)`
+    });
+    res.json({ success: true, supplier: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/suppliers/:id', (req, res) => {
+  try {
+    if (!req.user || req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Chỉ Giám đốc (Admin) mới có quyền xóa xưởng in.' });
+    }
+    const existing = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Không tìm thấy xưởng in' });
+
+    const jobsCount = db.prepare('SELECT COUNT(*) AS c FROM order_items WHERE supplier_id = ?').get(existing.id).c || 0;
+    const force = req.query.force === '1';
+    if (jobsCount > 0 && !force) {
+      return res.status(409).json({
+        error: `Xưởng "${existing.name}" đang gắn với ${jobsCount} lệnh in. Vui lòng xác nhận nếu bạn muốn gỡ liên kết xưởng khỏi các lệnh cũ và xóa xưởng này.`,
+        has_jobs: true,
+        jobs_count: jobsCount
+      });
+    }
+
+    db.transaction(() => {
+      if (jobsCount > 0) {
+        db.prepare('UPDATE order_items SET supplier_id = NULL WHERE supplier_id = ?').run(existing.id);
+      }
+      db.prepare('DELETE FROM supplier_price_items WHERE supplier_id = ?').run(existing.id);
+      db.prepare('DELETE FROM suppliers WHERE id = ?').run(existing.id);
+    })();
+
+    logAudit(req, {
+      action: 'SUPPLIER_DELETED',
+      entity_type: 'SUPPLIER',
+      entity_id: existing.id,
+      summary: `Admin xóa xưởng "${existing.name}"${jobsCount > 0 ? ` (đã gỡ liên kết khỏi ${jobsCount} lệnh in cũ)` : ''}`
+    });
+
+    res.json({ success: true, deleted_name: existing.name, unlinked_jobs: jobsCount });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// IMPORT & QUẢN LÝ BẢNG GIÁ RIÊNG TỪNG XƯỞNG (EXCEL / CSV)
+// ==========================================
+router.get('/suppliers/:id/prices', (req, res) => {
+  if (!['ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'Bạn không có quyền xem bảng giá vốn của xưởng.' });
+  }
+  try {
+    const items = db.prepare(`
+      SELECT * FROM supplier_price_items
+      WHERE supplier_id = ?
+      ORDER BY group_code ASC, item_name ASC, min_qty ASC
+    `).all(req.params.id);
+    res.json(items);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/suppliers/:id/prices/template', async (req, res) => {
+  if (!['ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'Bạn không có quyền tải mẫu bảng giá xưởng.' });
+  }
+  try {
+    const ExcelJS = require('exceljs');
+    const sup = db.prepare('SELECT name FROM suppliers WHERE id = ?').get(req.params.id);
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('BangGiaXuong');
+    const headers = ['Nhóm (DIGITAL/OFFSET/LARGE_FORMAT/DOCUMENT_SPIRAL/ALL)', 'Mã SP (Tùy chọn)', 'Tên sản phẩm / Hạng mục *', 'Kích thước (mm hoặc A4/m2)', 'Giấy / Vật liệu', 'SL từ', 'SL đến', 'ĐVT', 'Giá vốn (VNĐ) *', 'Kiểu tính (UNIT/LOT/M2)', 'Ghi chú'];
+    const hdr = ws.addRow(headers);
+    hdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    hdr.eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } }; });
+
+    const samples = [
+      ['DIGITAL', 'FLYER_A5', 'Tờ rơi A5 C150 2 mặt', '148x210', 'C150', 1, 500, 'tờ', 950, 'UNIT', 'In nhanh KTS'],
+      ['OFFSET', 'FLYER_A5', 'Tờ rơi A5 C150 2 mặt (lô 1000)', '148x210', 'C150', 1000, 1000, 'tờ', 520000, 'LOT', 'Giá trọn lô Offset'],
+      ['DIGITAL', 'NAMECARD', 'Namecard C300 cán mờ 2 mặt', '90x54', 'C300', 1, 50, 'hộp', 35000, 'UNIT', 'Hộp 100 cái'],
+      ['DIGITAL', '', 'Tem Decal nhựa sữa bế demi 5x5cm', '50x50', 'DECAL_SUA', 100, 5000, 'con', 350, 'UNIT', 'Chống nước'],
+      ['LARGE_FORMAT', 'HIFLEX', 'In Bạt Hiflex 3.2dzem', 'm2', 'HIFLEX', 1, 9999, 'm2', 28000, 'M2', 'Tính theo m²'],
+      ['LARGE_FORMAT', 'PP', 'In PP trong nhà cán màng', 'm2', 'PP', 1, 9999, 'm2', 52000, 'M2', 'Tính theo m²'],
+      ['DOCUMENT_SPIRAL', 'DOC_A4', 'Tài liệu A4 đóng lò xo bìa cứng', 'A4', 'F80', 1, 500, 'cuốn', 28000, 'UNIT', 'Gói chuẩn 60 trang']
+    ];
+    samples.forEach(r => ws.addRow(r));
+    ws.columns = [
+      { width: 20 }, { width: 14 }, { width: 32 }, { width: 16 }, { width: 14 },
+      { width: 10 }, { width: 12 }, { width: 10 }, { width: 15 }, { width: 16 }, { width: 22 }
+    ];
+
+    const buf = await wb.xlsx.writeBuffer();
+    const safeName = (sup?.name || 'Xuong').replace(/[^a-zA-Z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Mau_BangGia_${safeName}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/suppliers/:id/prices/import', async (req, res) => {
+  try {
+    const sup = db.prepare('SELECT id, name FROM suppliers WHERE id = ?').get(req.params.id);
+    if (!sup) return res.status(404).json({ error: 'Không tìm thấy xưởng in' });
+
+    const { file_base64, filename = '', url = '', use_ai = false, preview_only = false, items: rawItems, replace_all = false } = req.body || {};
+    let parsedRows = [];
+    let method = 'DIRECT';
+    let warnings = [];
+
+    if (Array.isArray(rawItems)) {
+      parsedRows = rawItems;
+    } else {
+      const { smartParsePriceSource } = require('./supplier_price_importer');
+      const parsed = await smartParsePriceSource({
+        file_base64,
+        filename,
+        url,
+        use_ai: !!use_ai,
+        supplierName: sup.name
+      });
+      parsedRows = parsed.items || [];
+      method = parsed.method || 'STRUCTURED';
+      warnings = parsed.warnings || [];
+    }
+
+    const validRows = parsedRows.filter(r => String(r.item_name || '').trim() && Number(r.unit_cost) > 0);
+    if (!validRows.length) {
+      return res.status(400).json({
+        error: 'Không tìm thấy dòng bảng giá hợp lệ nào. Hãy thử bật "✨ AI đọc thông minh" nếu file/link có bố cục tự do.'
+      });
+    }
+
+    if (preview_only) {
+      return res.json({
+        success: true,
+        preview: true,
+        supplier_name: sup.name,
+        method,
+        warnings,
+        count: validRows.length,
+        items: validRows
+      });
+    }
+
+    const validGroups = new Set(['ALL', 'DIGITAL', 'OFFSET', 'LARGE_FORMAT', 'DOCUMENT_SPIRAL']);
+    const validTypes = new Set(['UNIT', 'LOT', 'M2']);
+
+    db.transaction(() => {
+      if (replace_all) {
+        db.prepare('DELETE FROM supplier_price_items WHERE supplier_id = ?').run(sup.id);
+      }
+      const ins = db.prepare(`
+        INSERT INTO supplier_price_items (
+          id, supplier_id, group_code, item_key, item_name, size_mm, paper_or_material,
+          min_qty, max_qty, unit, unit_cost, price_type, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      validRows.forEach((r, i) => {
+        const g = validGroups.has(String(r.group_code || '').toUpperCase()) ? String(r.group_code).toUpperCase() : 'ALL';
+        const pt = validTypes.has(String(r.price_type || '').toUpperCase()) ? String(r.price_type).toUpperCase() : 'UNIT';
+        ins.run(
+          `spi_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+          sup.id, g, String(r.item_key || '').trim().toUpperCase(),
+          String(r.item_name).trim(), String(r.size_mm || '').trim(),
+          String(r.paper_or_material || '').trim().toUpperCase(),
+          Math.max(1, Math.round(Number(r.min_qty) || 1)),
+          Math.max(1, Math.round(Number(r.max_qty) || 999999999)),
+          String(r.unit || 'tờ').trim() || 'tờ',
+          Math.round(Number(r.unit_cost)),
+          pt, String(r.notes || '').trim()
+        );
+      });
+    })();
+
+    logAudit(req, {
+      action: 'SUPPLIER_PRICES_IMPORTED',
+      entity_type: 'SUPPLIER',
+      entity_id: sup.id,
+      summary: `Import ${validRows.length} dòng bảng giá cho xưởng "${sup.name}" (${url ? 'từ Link' : filename || 'Excel'} • ${method})${replace_all ? ' [thay thế]' : ''}`
+    });
+
+    res.json({
+      success: true,
+      supplier_name: sup.name,
+      method,
+      warnings,
+      imported_count: validRows.length,
+      skipped_count: Math.max(0, parsedRows.length - validRows.length)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/suppliers/:id/prices/:itemId', (req, res) => {
+  try {
+    const { unit_cost, min_qty, max_qty } = req.body || {};
+    const cost = Math.round(Number(unit_cost) || 0);
+    if (cost <= 0) return res.status(400).json({ error: 'Giá vốn phải lớn hơn 0' });
+    const r = db.prepare(`
+      UPDATE supplier_price_items
+      SET unit_cost = ?,
+          min_qty = COALESCE(?, min_qty),
+          max_qty = COALESCE(?, max_qty),
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND supplier_id = ?
+    `).run(
+      cost,
+      min_qty !== undefined ? Math.max(1, Math.round(Number(min_qty) || 1)) : null,
+      max_qty !== undefined ? Math.max(1, Math.round(Number(max_qty) || 999999999)) : null,
+      req.params.itemId,
+      req.params.id
+    );
+    if (r.changes === 0) return res.status(404).json({ error: 'Không tìm thấy dòng giá' });
+    res.json({ success: true, unit_cost: cost });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/suppliers/:id/prices/:itemId', (req, res) => {
+  try {
+    db.prepare('DELETE FROM supplier_price_items WHERE id = ? AND supplier_id = ?').run(req.params.itemId, req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/suppliers/:id/prices', (req, res) => {
+  try {
+    const r = db.prepare('DELETE FROM supplier_price_items WHERE supplier_id = ?').run(req.params.id);
+    res.json({ success: true, deleted: r.changes });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -746,11 +1100,6 @@ router.get('/orders', (req, res) => {
       query += ` AND o.customer_id = ?`;
       params.push(customer_id);
     }
-    if (q) {
-      query += ` AND (o.code LIKE ? OR c.name LIKE ? OR c.code LIKE ? OR o.notes LIKE ?)`;
-      const searchPattern = `%${q}%`;
-      params.push(searchPattern, searchPattern, searchPattern, searchPattern);
-    }
 
     query += ` ORDER BY o.created_at DESC`;
 
@@ -778,10 +1127,32 @@ router.get('/orders', (req, res) => {
       }
     }
 
-    const result = orders.map(o => ({
+    let result = orders.map(o => ({
       ...o,
       items: itemsByOrder[o.id] || []
     }));
+
+    // Tìm kiếm thông minh không phân biệt hoa/thường, có/không dấu tiếng Việt, bỏ dấu "_" mã đơn, tìm cả SĐT, tên món hàng, số HĐ VAT, người giới thiệu
+    if (q && String(q).trim()) {
+      const norm = s => String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .trim();
+      const tokens = norm(q).split(/\s+/).filter(Boolean);
+      result = result.filter(o => {
+        const codeCompact = String(o.code || '').replace(/_/g, '');
+        const itemsText = (o.items || []).map(it => `${it.item_name || ''} ${it.specs || ''} ${it.supplier_name || ''}`).join(' ');
+        const haystack = norm([
+          o.code, codeCompact, o.customer_name, o.customer_code, o.customer_phone,
+          o.contact_name, o.contact_phone,
+          o.notes, o.recipient_name, o.recipient_phone, o.referrer_name, o.referrer_phone,
+          o.vat_invoice_no, itemsText
+        ].join(' '));
+        return tokens.every(t => haystack.includes(t) || haystack.includes(t.replace(/_/g, '')));
+      });
+    }
 
     res.json(result);
   } catch (err) {
@@ -1314,6 +1685,49 @@ router.patch('/orders/:id/convert-to-order', (req, res) => {
   }
 });
 
+// Chỉ ADMIN: Chuyển ngược từ ĐƠN HÀNG sang BÁO GIÁ
+router.patch('/orders/:id/convert-to-quote', (req, res) => {
+  try {
+    if (!req.user || req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Chỉ Giám đốc (Admin) mới có quyền chuyển Đơn hàng thành Báo giá.' });
+    }
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+    if (order.type === 'QUOTE') return res.status(400).json({ error: 'Phiếu này hiện đã là Báo giá rồi.' });
+    if (order.vat_invoice_no && String(order.vat_invoice_no).trim()) {
+      return res.status(400).json({ error: `Không thể chuyển về Báo giá vì đơn ${order.code} đã xuất hóa đơn VAT số ${order.vat_invoice_no}.` });
+    }
+    if ((Number(order.deposit_amount) || 0) > 0 || order.payment_status === 'PAID') {
+      return res.status(400).json({ error: `Không thể chuyển về Báo giá vì đơn ${order.code} đã có ghi nhận thanh toán/đặt cọc.` });
+    }
+
+    let newCode = String(order.code || '').replace(/^(DH|WP)_/, 'BG_');
+    if (!newCode.startsWith('BG_')) newCode = `BG_${newCode}`;
+    const conflict = db.prepare('SELECT id FROM orders WHERE code = ? AND id != ?').get(newCode, order.id);
+    if (conflict) newCode = `${newCode}_${Date.now().toString().slice(-3)}`;
+
+    db.prepare(`
+      UPDATE orders
+      SET type = 'QUOTE', code = ?, status = 'QUOTE_SENT', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newCode, order.id);
+
+    logAudit(req, {
+      action: 'ORDER_CONVERTED_TO_QUOTE',
+      entity_type: 'ORDER',
+      entity_id: order.id,
+      entity_code: newCode,
+      summary: `Admin chuyển ngược Đơn hàng ${order.code} → Báo giá ${newCode}`,
+      old_value: { type: order.type, code: order.code, status: order.status },
+      new_value: { type: 'QUOTE', code: newCode, status: 'QUOTE_SENT' }
+    });
+
+    res.json({ success: true, old_code: order.code, code: newCode });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Thêm thanh toán / Thu cọc
 router.post('/orders/:id/transactions', (req, res) => {
   try {
@@ -1532,8 +1946,56 @@ router.delete('/presets/:id', (req, res) => {
 router.post('/pricing/calculate', (req, res) => {
   try {
     const body = req.body || {};
-    const result = body.autoCompare ? calculateOptimalPrice(db, body) : calculatePrice(db, body);
+    let result = body.autoCompare ? calculateOptimalPrice(db, body) : calculatePrice(db, body);
+    if (body.supplier_id) {
+      const sup = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(body.supplier_id);
+      if (sup) result = applySupplierPricingFactor(result, sup, body);
+    }
     res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// So sánh báo giá theo từng xưởng (giá vốn, giá bán đề xuất, lợi nhuận, thời gian giao)
+router.post('/pricing/compare-suppliers', (req, res) => {
+  if (!['ADMIN', 'COORDINATOR', 'ACCOUNTANT'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'Bạn không có quyền xem so sánh giá vốn theo từng xưởng.' });
+  }
+  try {
+    const body = req.body || {};
+    const base = body.autoCompare ? calculateOptimalPrice(db, body) : calculatePrice(db, body);
+    const grp = base.group || body.group || 'DIGITAL';
+    const allSuppliers = db.prepare('SELECT * FROM suppliers ORDER BY name ASC').all();
+    const eligible = allSuppliers.filter(s => {
+      const pg = s.pricing_group || 'ALL';
+      return pg === 'ALL' || pg === grp || s.id === body.supplier_id;
+    });
+    const list = (eligible.length ? eligible : allSuppliers).map(s => {
+      const calc = applySupplierPricingFactor(base, s, body);
+      const totalCost = Math.round(Number(calc.totalCost) || 0);
+      const selling = Math.round(Number(calc.suggestedSellingPrice) || 0);
+      const profit = selling - totalCost;
+      const factor = Number(s.cost_factor) || 1.0;
+      return {
+        supplier_id: s.id,
+        supplier_name: s.name,
+        pricing_group: s.pricing_group || 'ALL',
+        cost_factor: factor,
+        cost_diff_pct: Math.round((factor - 1) * 1000) / 10,
+        default_lead_days: Number(s.default_lead_days) || 2,
+        vat_supported: !!s.vat_supported,
+        pricing_source: calc.selectedSupplier?.pricing_source || 'FACTOR',
+        matched_item_name: calc.selectedSupplier?.matched_item_name || null,
+        total_cost: totalCost,
+        unit_cost: Math.round(Number(calc.unitCost) || 0),
+        suggested_selling: selling,
+        gross_profit: profit,
+        margin_pct: selling > 0 ? Math.round((profit / selling) * 1000) / 10 : 0
+      };
+    }).sort((a, b) => a.total_cost - b.total_cost);
+
+    res.json({ group: grp, base_cost: base.totalCost, base_selling: base.suggestedSellingPrice, suppliers: list });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1942,4 +2404,6 @@ router.delete('/finance/commission-statements/:id', (req, res) => {
   }
 });
 
+router._matchSupplierImportedPrice = matchSupplierImportedPrice;
+router._applySupplierPricingFactor = applySupplierPricingFactor;
 module.exports = router;

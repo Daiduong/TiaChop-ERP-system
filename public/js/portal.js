@@ -113,6 +113,50 @@ window.Portal = {
       if (statusEl) statusEl.style.display = 'none';
       return;
     }
+
+    if (window.PrintParser && typeof window.PrintParser.parse === 'function') {
+      const p = window.PrintParser.parse(raw);
+      this.selectProductCard(p.portalCard || 'custom');
+      if (p.group === 'DOCUMENT_SPIRAL') {
+        document.getElementById('wp-group').value = 'DOCUMENT_SPIRAL';
+        this.onGroupChange(false);
+        this.state.unit = 'cuốn';
+        const uLbl = document.getElementById('wp-qty-unit-label');
+        if (uLbl) uLbl.textContent = 'cuốn';
+      }
+      if (p.productName && p.portalCard === 'custom') document.getElementById('wp-name').value = p.productName;
+      if (p.group === 'LARGE_FORMAT') {
+        const lfSel = document.getElementById('wp-lf-material');
+        if (lfSel && [...lfSel.options].some(o => o.value === p.material)) lfSel.value = p.material;
+      }
+      document.getElementById('wp-width').value = p.wMm;
+      document.getElementById('wp-height').value = p.hMm;
+      document.getElementById('wp-qty').value = p.qty;
+      if (p.group === 'DIGITAL') {
+        const pSel = document.getElementById('wp-paper');
+        const setPaper = code => {
+          if (!pSel) return false;
+          const opt = [...pSel.options].find(o => o.value.toUpperCase() === String(code).toUpperCase());
+          if (opt) { pSel.value = opt.value; return true; }
+          return false;
+        };
+        if (!setPaper(p.paper) && String(p.paper).includes('DECAL')) setPaper('DECAL');
+        if (p.hasExplicitSides) document.getElementById('wp-sides').value = String(p.sides);
+        if (p.hasExplicitLam) document.getElementById('wp-lam').value = p.lamination;
+        if (p.finishing.includes('DIE_CUT_DEMI')) document.getElementById('wp-diecut').checked = true;
+        if (p.finishing.includes('FOLD')) document.getElementById('wp-fold').checked = true;
+      }
+      this.setDeliverySpeed(p.isRush ? 'rush' : 'standard');
+      this.toggleAdvancedSpecs(false);
+      this.onCustomQtyInput();
+      this.updateSpecSummary();
+      if (statusEl) {
+        statusEl.textContent = `✅ Đã tự điền: ${[p.productName, ...p.picked].join(' • ')}`;
+        statusEl.style.display = 'block';
+      }
+      return;
+    }
+
     const s = raw.toLowerCase();
     const picked = [];
 

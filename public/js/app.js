@@ -130,12 +130,35 @@ const App = {
     const searchInput = document.getElementById('global-search-input');
     if (searchInput) {
       let debounceTimeout;
+      const runGlobalSearch = (val) => {
+        const q = String(val || '').trim();
+        this.state.filters.q = q;
+        if (q && this.state.activeTab !== 'orders') {
+          this.state.activeTab = 'orders';
+          document.querySelectorAll('#main-nav .nav-item').forEach(item => {
+            item.classList.toggle('active', item.getAttribute('data-tab') === 'orders');
+          });
+          document.querySelectorAll('.tab-view').forEach(view => {
+            view.classList.toggle('active', view.id === 'tab-orders');
+          });
+          const titleEl = document.getElementById('page-title');
+          if (titleEl) titleEl.textContent = 'Quản Lý Báo Giá & Đơn Hàng';
+        }
+        this.loadOrders();
+      };
       searchInput.addEventListener('input', (e) => {
         clearTimeout(debounceTimeout);
-        debounceTimeout = setTimeout(() => {
-          this.state.filters.q = e.target.value.trim();
-          this.loadOrders();
-        }, 300);
+        debounceTimeout = setTimeout(() => runGlobalSearch(e.target.value), 250);
+      });
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          clearTimeout(debounceTimeout);
+          runGlobalSearch(searchInput.value);
+        } else if (e.key === 'Escape') {
+          searchInput.value = '';
+          runGlobalSearch('');
+        }
       });
     }
 
@@ -668,6 +691,9 @@ const App = {
 
   // Bộ phân tích câu yêu cầu in tiếng Việt dùng chung cho cả Tab Tính Giá & Modal Tạo Đơn
   parsePrintText(rawText) {
+    if (window.PrintParser && typeof window.PrintParser.parse === 'function') {
+      return window.PrintParser.parse(rawText);
+    }
     const raw = String(rawText || '').trim();
     const s = raw.toLowerCase();
     const picked = [];

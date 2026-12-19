@@ -62,6 +62,7 @@ window.Admin = {
     }
     if (sub === 'tiers') this.loadTiersConfig();
     if (sub === 'commissions') this.loadCommissionConfig();
+    if (sub === 'suppliers' && window.App?.loadSuppliers) App.loadSuppliers();
   },
 
   async api(url, method = 'GET', body) {

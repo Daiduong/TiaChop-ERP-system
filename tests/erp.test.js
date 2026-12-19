@@ -913,3 +913,125 @@ test('Commission Statements: bảng dữ liệu & route lập/in/chi bảng kê 
   assert.ok(routes.includes('POST /finance/commission-statements/:id/pay'));
   assert.ok(routes.includes('DELETE /finance/commission-statements/:id'));
 });
+
+// ==========================================
+// 23. KIỂM THỬ THÊM/SỬA XƯỞNG & BÁO GIÁ THEO TỪNG XƯỞNG
+// ==========================================
+test('Per-Supplier Pricing: cột pricing_group/cost_factor/default_lead_days & route PUT /suppliers/:id + POST /pricing/compare-suppliers', () => {
+  const apiRouter = require('../server/api');
+  const supCols = db.prepare('PRAGMA table_info(suppliers)').all().map(c => c.name);
+  assert.ok(supCols.includes('pricing_group'), 'Thiếu cột suppliers.pricing_group');
+  assert.ok(supCols.includes('cost_factor'), 'Thiếu cột suppliers.cost_factor');
+  assert.ok(supCols.includes('default_lead_days'), 'Thiếu cột suppliers.default_lead_days');
+
+  const routes = apiRouter.stack.filter(l => l.route).map(l => `${Object.keys(l.route.methods)[0].toUpperCase()} ${l.route.path}`);
+  assert.ok(routes.includes('POST /suppliers'));
+  assert.ok(routes.includes('PUT /suppliers/:id'));
+  assert.ok(routes.includes('POST /pricing/compare-suppliers'));
+
+  // Kiểm tra bảng supplier_price_items & các route Import bảng giá xưởng
+  const tblSpi = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='supplier_price_items'").get();
+  assert.ok(tblSpi && tblSpi.name === 'supplier_price_items', 'Thiếu bảng supplier_price_items');
+  assert.ok(routes.includes('GET /suppliers/:id/prices'));
+  assert.ok(routes.includes('GET /suppliers/:id/prices/template'));
+  assert.ok(routes.includes('POST /suppliers/:id/prices/import'));
+  assert.ok(routes.includes('DELETE /suppliers/:id/prices/:itemId'));
+
+  // Kiểm tra bộ Import thông minh (Google Sheets/Drive URL, chống SSRF, tự nhận diện cột tiêu đề linh hoạt)
+  const importer = require('../server/supplier_price_importer');
+  const gs = importer.normalizeUrlForFetch('https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMn/edit#gid=12345');
+  assert.equal(gs.kind, 'GOOGLE_SHEET');
+  assert.equal(gs.fetchUrl, 'https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMn/export?format=csv&gid=12345');
+  const gd = importer.normalizeUrlForFetch('https://drive.google.com/file/d/9XyZ123/view?usp=sharing');
+  assert.equal(gd.kind, 'GOOGLE_DRIVE');
+  assert.equal(gd.fetchUrl, 'https://drive.google.com/uc?export=download&id=9XyZ123');
+  assert.throws(() => importer.normalizeUrlForFetch('http://127.0.0.1:3000/secret'), /nội bộ|SSRF/i);
+
+  const smartRows = importer.parseStructured2D([
+    ['STT', 'Tên sản phẩm', 'Chất liệu', 'Kích thước', 'Số lượng', 'Đơn giá', 'ĐVT'],
+    ['1', 'In Bạt Hiflex 3.2dzem', 'Hiflex', 'm2', '1-100', '28.000', 'm2'],
+    ['2', 'Tờ rơi A5 C150 2 mặt', 'C150', '148x210', '500', '950', 'tờ']
+  ]);
+  assert.equal(smartRows.length, 2);
+  assert.equal(smartRows[0].group_code, 'LARGE_FORMAT');
+  assert.equal(smartRows[0].price_type, 'M2');
+  assert.equal(smartRows[0].unit_cost, 28000);
+  assert.equal(smartRows[1].paper_or_material, 'C150');
+  assert.equal(smartRows[1].unit_cost, 950);
+
+  // Kiểm tra route sửa nhanh từng dòng giá + khớp khổ chuẩn A4/mm, cán màng vs không cán, mốc trần SL & cập nhật đúng unitPrice/actualMargin
+  assert.ok(routes.includes('PUT /suppliers/:id/prices/:itemId'));
+  const supId = `ncc_test_match_${Date.now()}`;
+  const i1 = `spi_test_1_${Date.now()}`;
+  const i2 = `spi_test_2_${Date.now()}`;
+  db.prepare("INSERT INTO suppliers (id, name, pricing_group, cost_factor) VALUES (?, 'Xưởng Test Match', 'OFFSET', 1.0)").run(supId);
+  db.prepare("INSERT INTO supplier_price_items (id, supplier_id, group_code, item_key, item_name, size_mm, paper_or_material, min_qty, max_qty, unit, unit_cost, price_type) VALUES (?, ?, 'OFFSET', 'FLYER_A4', 'In tờ rơi C300 không cán màng A4', 'A4', 'C300', 1000, 1000, 'tờ', 1400000, 'LOT')").run(i1, supId);
+  db.prepare("INSERT INTO supplier_price_items (id, supplier_id, group_code, item_key, item_name, size_mm, paper_or_material, min_qty, max_qty, unit, unit_cost, price_type) VALUES (?, ?, 'OFFSET', 'FLYER_A4', 'In tờ rơi C300 cán màng mờ 2 mặt A4', 'A4', 'C300', 1000, 1000, 'tờ', 1650000, 'LOT')").run(i2, supId);
+  try {
+    const sup = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supId);
+    const baseNoLam = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a4', width: 210, height: 297, quantity: 1000, paper: 'C300', printSides: 2, lamination: 'NONE' });
+    const rNoLam = apiRouter._applySupplierPricingFactor(baseNoLam, sup, { group: 'OFFSET', width: 210, height: 297, quantity: 1000, paper: 'C300', lamination: 'NONE' });
+    assert.equal(rNoLam.selectedSupplier.pricing_source, 'IMPORTED');
+    assert.equal(rNoLam.totalCost, 1400000);
+    assert.equal(rNoLam.unitPrice, Math.round(rNoLam.suggestedSellingPrice / 1000));
+    assert.ok(rNoLam.actualMargin >= 39 && rNoLam.actualMargin <= 41);
+
+    const baseLam = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a4', width: 210, height: 297, quantity: 1000, paper: 'C300', printSides: 2, lamination: 'MATTE_2S' });
+    const rLam = apiRouter._applySupplierPricingFactor(baseLam, sup, { group: 'OFFSET', width: 210, height: 297, quantity: 1000, paper: 'C300', lamination: 'MATTE_2S' });
+    assert.equal(rLam.selectedSupplier.pricing_source, 'IMPORTED');
+    assert.equal(rLam.totalCost, 1650000);
+
+    // Số lượng lẻ 700 tờ -> tự áp mốc trần 1000 tờ
+    const base700 = pricing.calculateOptimalPrice(db, { group: 'DIGITAL', card: 'flyer_a4', width: 210, height: 297, quantity: 700, paper: 'C300', printSides: 2, lamination: 'NONE' });
+    const r700 = apiRouter._applySupplierPricingFactor(base700, sup, { group: 'OFFSET', width: 210, height: 297, quantity: 700, paper: 'C300', lamination: 'NONE' });
+    assert.equal(r700.selectedSupplier.pricing_source, 'IMPORTED');
+    assert.equal(r700.totalCost, 1400000);
+  } finally {
+    db.prepare('DELETE FROM supplier_price_items WHERE supplier_id = ?').run(supId);
+    db.prepare('DELETE FROM suppliers WHERE id = ?').run(supId);
+  }
+});
+
+// ==========================================
+// 24. KIỂM THỬ BẢO MẬT RBAC + MODULE DÙNG CHUNG (PrintParser & SupplierPricing)
+// ==========================================
+test('Security & Clean Architecture: PrintParser, SupplierPricing module & RBAC khóa Sales xem giá vốn xưởng', () => {
+  const vm = require('vm');
+  const fs = require('fs');
+  const path = require('path');
+  const sp = require('../server/supplier_pricing');
+  assert.equal(typeof sp.matchSupplierImportedPrice, 'function');
+  assert.equal(typeof sp.applySupplierPricingFactor, 'function');
+  assert.equal(sp.detectStandardSizeCode(210, 297), 'a4');
+  assert.equal(sp.detectStandardSizeCode(148, 210), 'a5');
+  assert.equal(sp.detectStandardSizeCode(297, 420), 'a3');
+
+  // Kiểm tra shared PrintParser chạy chuẩn trên cả 3 nhóm + yêu cầu phức tạp
+  const parserCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'print-parser.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.runInNewContext(parserCode, ctx);
+  assert.ok(ctx.window.PrintParser && typeof ctx.window.PrintParser.parse === 'function');
+
+  const p1 = ctx.window.PrintParser.parse('1000 tờ rơi A5 C150 2 mặt cán mờ gấp');
+  assert.equal(p1.qty, 1000);
+  assert.equal(p1.paper, 'C150');
+  assert.equal(p1.sides, 2);
+  assert.equal(p1.lamination, 'MATTE_1S');
+  assert.ok(p1.finishing.includes('FOLD'));
+
+  const p2 = ctx.window.PrintParser.parse('500 tem decal sữa 5x5cm bế demi');
+  assert.equal(p2.paper, 'DECAL_SUA');
+  assert.equal(p2.wMm, 50);
+  assert.equal(p2.hMm, 50);
+  assert.ok(p2.finishing.includes('DIE_CUT_DEMI'));
+
+  const p3 = ctx.window.PrintParser.parse('Hộp cứng nam châm ép kim logo');
+  assert.equal(p3.isComplex, true);
+
+  // Kiểm tra chặn SALES ở server/api.js trên /suppliers/:id/prices & /pricing/compare-suppliers & ẩn portal_token
+  const apiSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'api.js'), 'utf8');
+  assert.ok(apiSrc.includes("const canSeeSecret = ['ADMIN', 'COORDINATOR'].includes(req.user?.role);"));
+  assert.ok(apiSrc.includes('const { portal_token, ...safe } = s;'));
+  assert.ok(apiSrc.includes("router.post('/pricing/compare-suppliers'"));
+  assert.ok(apiSrc.includes("Bạn không có quyền xem so sánh giá vốn theo từng xưởng."));
+});

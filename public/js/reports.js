@@ -39,6 +39,13 @@ window.Reports = {
           this.customers.map(c => `<option value="${c.id}">${this.esc(c.name)}${c.total_debt > 0 ? ' • nợ ' + this.money(c.total_debt) : ''}</option>`).join('');
         stCustSel.value = sc2;
       }
+      if (window.CustomerPicker) {
+        CustomerPicker.attach('rp-customer', { emptyLabel: '-- Chọn khách hàng --', placeholder: '🔍 Tìm khách xem công nợ...', allowEmpty: true });
+        CustomerPicker.attach('vat-customer', { emptyLabel: 'Tất cả khách hàng', placeholder: '🔍 Lọc HĐ VAT theo khách...', compact: true });
+        CustomerPicker.attach('st-filter-customer', { emptyLabel: 'Tất cả khách hàng', placeholder: '🔍 Lọc bảng kê theo khách...', compact: true });
+        CustomerPicker.attach('st-cust', { emptyLabel: '-- Chọn khách hàng --', placeholder: '🔍 Gõ tên khách lập bảng kê...', allowEmpty: true });
+        CustomerPicker.sync();
+      }
       sel.onchange = () => { document.getElementById('rp-template-box').style.display = 'none'; };
     } catch (e) { console.error(e); }
     this.loadStatements();
