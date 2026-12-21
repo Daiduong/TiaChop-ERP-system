@@ -3,6 +3,7 @@ const router = express.Router();
 const { db } = require('./db');
 const { calculatePrice, calculateOptimalPrice } = require('./pricing');
 const { logAudit } = require('./audit');
+const { requireRole } = require('./auth');
 
 // Helper sinh ID ngẫu nhiên và mã chứng từ
 function generateId(prefix = 'id') {
@@ -1234,32 +1235,47 @@ router.post('/orders', (req, res) => {
     const id = generateId('dh');
     const code = generateOrderCode(type);
 
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Đơn hàng phải có ít nhất 1 dòng sản phẩm' });
+    }
+    for (const it of items) {
+      const q = Number(it.quantity);
+      const uCost = Number(it.unit_cost || 0);
+      const uPrice = Number(it.unit_price || 0);
+      if (!Number.isFinite(q) || q <= 0 || uCost < 0 || uPrice < 0) {
+        return res.status(400).json({ error: 'Số lượng phải > 0 và đơn giá / giá vốn không được âm' });
+      }
+    }
+    if (Number(discount_amount) < 0 || Number(deposit_amount) < 0 || Number(shipping_fee) < 0 || Number(vat_rate) < 0) {
+      return res.status(400).json({ error: 'Chiết khấu, tiền cọc, phí ship và VAT không được âm' });
+    }
+
     let total_selling = 0;
     let total_cost = 0;
 
     items.forEach(it => {
-      const lineCost = (parseFloat(it.unit_cost) || 0) * (parseInt(it.quantity) || 1);
-      const linePrice = (parseFloat(it.unit_price) || 0) * (parseInt(it.quantity) || 1);
+      const lineCost = Math.round((parseFloat(it.unit_cost) || 0) * (parseInt(it.quantity) || 1));
+      const linePrice = Math.round((parseFloat(it.unit_price) || 0) * (parseInt(it.quantity) || 1));
       total_cost += lineCost;
       total_selling += linePrice;
     });
 
-    const parsedDiscount = parseFloat(discount_amount) || 0;
+    const parsedDiscount = Math.max(0, Math.round(parseFloat(discount_amount) || 0));
     const finalSellingAfterDiscount = Math.max(0, total_selling - parsedDiscount);
-    const parsedVatRate = parseFloat(vat_rate) || 0;
-    const vat_amount = (finalSellingAfterDiscount * parsedVatRate) / 100;
-    const parsedShippingFee = Math.max(0, parseFloat(shipping_fee) || 0);
+    const parsedVatRate = Math.max(0, parseFloat(vat_rate) || 0);
+    const vat_amount = Math.round((finalSellingAfterDiscount * parsedVatRate) / 100);
+    const parsedShippingFee = Math.max(0, Math.round(parseFloat(shipping_fee) || 0));
     const payer = ['CUSTOMER', 'ADVANCE_COLLECT', 'SHOP'].includes(shipping_payer) ? shipping_payer : 'CUSTOMER';
     // Phí ship cộng vào tổng tiền đơn hàng khi:
     // 1. CUSTOMER: Khách thanh toán kèm vào đơn hàng
     // 2. ADVANCE_COLLECT: Mình ứng trước trả shipper, gom thu khách cuối tháng & xuất hóa đơn chung
     const shippingFeeToAdd = (payer === 'CUSTOMER' || payer === 'ADVANCE_COLLECT') ? parsedShippingFee : 0;
-    const grand_total = finalSellingAfterDiscount + vat_amount + shippingFeeToAdd;
+    const grand_total = Math.round(finalSellingAfterDiscount + vat_amount + shippingFeeToAdd);
 
     // Nếu SHOP trả phí ship (Freeship), đây là chi phí công ty tự chịu
     const shopShippingCost = (payer === 'SHOP') ? parsedShippingFee : 0;
-    const gross_profit = finalSellingAfterDiscount - total_cost - shopShippingCost;
-    const parsedDeposit = parseFloat(deposit_amount) || 0;
+    const gross_profit = Math.round(finalSellingAfterDiscount - total_cost - shopShippingCost);
+    const parsedDeposit = Math.max(0, Math.round(parseFloat(deposit_amount) || 0));
     const remaining_amount = Math.max(0, grand_total - parsedDeposit);
 
     let payment_status = 'UNPAID';
@@ -1304,47 +1320,49 @@ router.post('/orders', (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID')
     `);
 
-    insertOrder.run(
-      id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
-      parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
-      parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost, gross_profit,
-      parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod,
-      finalRefName, finalRefPhone, finalCommPct, parsedCommAmt
-    );
-
-    // Lưu các line items
-    const insertItem = db.prepare(`
-      INSERT INTO order_items (
-        id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
-        supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    items.forEach(it => {
-      const q = parseInt(it.quantity) || 1;
-      const uCost = parseFloat(it.unit_cost) || 0;
-      const uPrice = parseFloat(it.unit_price) || 0;
-      const tCost = uCost * q;
-      const tPrice = uPrice * q;
-      const profit = tPrice - tCost;
-
-      insertItem.run(
-        generateId('item'), id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
-        it.paper_gsm || '', it.specs || '', it.imposition_info || '',
-        it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
-        uCost, tCost, uPrice, tPrice, profit, 'PENDING'
+    db.transaction(() => {
+      insertOrder.run(
+        id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
+        parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
+        parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost, gross_profit,
+        parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod,
+        finalRefName, finalRefPhone, finalCommPct, parsedCommAmt
       );
-    });
 
-    // Nếu có cọc trước thì tạo giao dịch
-    if (parsedDeposit > 0) {
-      db.prepare(`
-        INSERT INTO transactions (id, order_id, type, category, amount, payment_method, ref_code, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        generateId('tx'), id, 'INCOME_DEPOSIT', 'BAN_HANG', parsedDeposit, 'BANK_TRANSFER', 'COC_KHI_TAO_DON', 'Tiền cọc khi khởi tạo đơn hàng'
-      );
-    }
+      // Lưu các line items
+      const insertItem = db.prepare(`
+        INSERT INTO order_items (
+          id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
+          supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      items.forEach(it => {
+        const q = parseInt(it.quantity) || 1;
+        const uCost = Math.round(parseFloat(it.unit_cost) || 0);
+        const uPrice = Math.round(parseFloat(it.unit_price) || 0);
+        const tCost = uCost * q;
+        const tPrice = uPrice * q;
+        const profit = tPrice - tCost;
+
+        insertItem.run(
+          generateId('item'), id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
+          it.paper_gsm || '', it.specs || '', it.imposition_info || '',
+          it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
+          uCost, tCost, uPrice, tPrice, profit, 'PENDING'
+        );
+      });
+
+      // Nếu có cọc trước thì tạo giao dịch
+      if (parsedDeposit > 0) {
+        db.prepare(`
+          INSERT INTO transactions (id, order_id, type, category, amount, payment_method, ref_code, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          generateId('tx'), id, 'INCOME_DEPOSIT', 'BAN_HANG', parsedDeposit, 'BANK_TRANSFER', 'COC_KHI_TAO_DON', 'Tiền cọc khi khởi tạo đơn hàng'
+        );
+      }
+    })();
 
     res.json({ success: true, id, code });
   } catch (err) {
@@ -1386,32 +1404,57 @@ router.put('/orders/:id', (req, res) => {
       items = []
     } = req.body;
 
+    if (isSalesUser(req)) {
+      if (order.created_by_user_id && order.created_by_user_id !== req.user.id) {
+        return res.status(403).json({ error: 'Bạn chỉ được sửa đơn hàng do mình tạo' });
+      }
+      if (customer_id && customer_id !== order.customer_id) {
+        const cust = db.prepare('SELECT created_by_user_id FROM customers WHERE id = ?').get(customer_id);
+        if (!cust || cust.created_by_user_id !== req.user.id) {
+          return res.status(403).json({ error: 'Bạn không có quyền chuyển đơn sang khách hàng này' });
+        }
+      }
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Đơn hàng phải có ít nhất 1 dòng sản phẩm' });
+    }
+    for (const it of items) {
+      const q = Number(it.quantity);
+      if (!Number.isFinite(q) || q <= 0 || Number(it.unit_cost || 0) < 0 || Number(it.unit_price || 0) < 0) {
+        return res.status(400).json({ error: 'Số lượng phải > 0 và đơn giá / giá vốn không được âm' });
+      }
+    }
+    if (Number(discount_amount) < 0 || Number(shipping_fee) < 0 || Number(vat_rate) < 0) {
+      return res.status(400).json({ error: 'Chiết khấu, phí ship và VAT không được âm' });
+    }
+
     let total_selling = 0;
     let total_cost = 0;
 
     items.forEach(it => {
-      const lineCost = (parseFloat(it.unit_cost) || 0) * (parseInt(it.quantity) || 1);
-      const linePrice = (parseFloat(it.unit_price) || 0) * (parseInt(it.quantity) || 1);
+      const lineCost = Math.round((parseFloat(it.unit_cost) || 0) * (parseInt(it.quantity) || 1));
+      const linePrice = Math.round((parseFloat(it.unit_price) || 0) * (parseInt(it.quantity) || 1));
       total_cost += lineCost;
       total_selling += linePrice;
     });
 
-    const parsedDiscount = parseFloat(discount_amount) || 0;
+    const parsedDiscount = Math.max(0, Math.round(parseFloat(discount_amount) || 0));
     const finalSellingAfterDiscount = Math.max(0, total_selling - parsedDiscount);
-    const parsedVatRate = parseFloat(vat_rate) || 0;
-    const vat_amount = (finalSellingAfterDiscount * parsedVatRate) / 100;
-    const parsedShippingFee = Math.max(0, parseFloat(shipping_fee) || 0);
+    const parsedVatRate = Math.max(0, parseFloat(vat_rate) || 0);
+    const vat_amount = Math.round((finalSellingAfterDiscount * parsedVatRate) / 100);
+    const parsedShippingFee = Math.max(0, Math.round(parseFloat(shipping_fee) || 0));
     const payer = ['CUSTOMER', 'ADVANCE_COLLECT', 'SHOP'].includes(shipping_payer) ? shipping_payer : 'CUSTOMER';
     const shippingFeeToAdd = (payer === 'CUSTOMER' || payer === 'ADVANCE_COLLECT') ? parsedShippingFee : 0;
-    const grand_total = finalSellingAfterDiscount + vat_amount + shippingFeeToAdd;
+    const grand_total = Math.round(finalSellingAfterDiscount + vat_amount + shippingFeeToAdd);
 
     const shopShippingCost = (payer === 'SHOP') ? parsedShippingFee : 0;
-    const gross_profit = finalSellingAfterDiscount - total_cost - shopShippingCost;
+    const gross_profit = Math.round(finalSellingAfterDiscount - total_cost - shopShippingCost);
 
     // Tính lại số tiền còn nợ dựa trên deposit_amount hiện tại trong DB
-    const totalPaid = db.prepare(`
+    const totalPaid = Math.round(db.prepare(`
       SELECT COALESCE(SUM(amount), 0) as paid FROM transactions WHERE order_id = ? AND type LIKE 'INCOME%'
-    `).get(req.params.id)?.paid || 0;
+    `).get(req.params.id)?.paid || 0);
     const remaining_amount = Math.max(0, grand_total - totalPaid);
 
     let payment_status = 'UNPAID';
@@ -1431,78 +1474,72 @@ router.put('/orders/:id', (req, res) => {
       ? Math.max(0, Math.round(Number(commission_amount) || 0))
       : Math.round(finalSellingAfterDiscount * nextCommPct / 100);
 
-    // Update bảng orders
-    db.prepare(`
-      UPDATE orders SET
-        customer_id = ?, contact_id = ?, delivery_deadline = ?, delivery_time_text = ?, shipping_address = ?,
-        shipping_fee = ?, shipping_payer = ?, shipping_method = ?, tracking_code = ?, recipient_name = ?, recipient_phone = ?, delivery_notes = ?,
-        vat_rate = ?, vat_amount = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
-        gross_profit = ?, remaining_amount = ?, payment_status = ?, notes = ?, show_cod_on_delivery = ?,
-        referrer_name = ?, referrer_phone = ?, commission_pct = ?, commission_amount = ?,
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(
-      customer_id, contact_id || null, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
-      parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
-      parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost,
-      gross_profit, remaining_amount, payment_status, notes, showCodVal,
-      nextRefName, nextRefPhone, nextCommPct, nextCommAmt,
-      req.params.id
-    );
-
-    // Lưu lại trạng thái của các items cũ để bảo toàn nếu item đó đã gửi xưởng hoặc đã xong
-    const oldItems = db.prepare('SELECT id, item_name, supplier_id, status FROM order_items WHERE order_id = ?').all(req.params.id);
-    const oldStatusMap = new Map();
-    oldItems.forEach(it => {
-      if (it.id) oldStatusMap.set(it.id, it.status);
-      // Map theo key (tên + xưởng) để fallback khi client gửi item mới hoặc regenerate id
-      const key = `${it.item_name}__${it.supplier_id || ''}`;
-      if (!oldStatusMap.has(key)) oldStatusMap.set(key, it.status);
-    });
-
-    // Nếu đơn hàng đã ở trạng thái đã giao / hoàn thành, items mặc định phải là DONE
-    const isCompletedOrDelivered = ['COMPLETED', 'DELIVERED', 'PRODUCED'].includes(order.status);
-
-    // Xóa items cũ và insert lại
-    db.prepare('DELETE FROM order_items WHERE order_id = ?').run(req.params.id);
-
-    const insertItem = db.prepare(`
-      INSERT INTO order_items (
-        id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
-        supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    items.forEach(it => {
-      const q = parseInt(it.quantity) || 1;
-      const uCost = parseFloat(it.unit_cost) || 0;
-      const uPrice = parseFloat(it.unit_price) || 0;
-      const tCost = uCost * q;
-      const tPrice = uPrice * q;
-      const profit = tPrice - tCost;
-
-      // Xác định trạng thái của item:
-      // 1. Nếu item có status gửi lên hợp lệ ('PRINTING', 'DONE') thì giữ nguyên
-      // 2. Nếu order đã PRODUCED / DELIVERED / COMPLETED thì tự động là 'DONE'
-      // 3. Nếu khớp với item cũ đã PRINTING / DONE thì giữ trạng thái cũ
-      // 4. Mặc định là 'PENDING'
-      let itemStatus = it.status;
-      if (!itemStatus || !['PENDING', 'PRINTING', 'DONE'].includes(itemStatus)) {
-        if (isCompletedOrDelivered) {
-          itemStatus = 'DONE';
-        } else {
-          const matchedOldStatus = (it.id && oldStatusMap.get(it.id)) || oldStatusMap.get(`${it.item_name || ''}__${it.supplier_id || ''}`);
-          itemStatus = matchedOldStatus || 'PENDING';
-        }
-      }
-
-      insertItem.run(
-        generateId('item'), req.params.id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
-        it.paper_gsm || '', it.specs || '', it.imposition_info || '',
-        it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
-        uCost, tCost, uPrice, tPrice, profit, itemStatus
+    db.transaction(() => {
+      // Update bảng orders
+      db.prepare(`
+        UPDATE orders SET
+          customer_id = ?, contact_id = ?, delivery_deadline = ?, delivery_time_text = ?, shipping_address = ?,
+          shipping_fee = ?, shipping_payer = ?, shipping_method = ?, tracking_code = ?, recipient_name = ?, recipient_phone = ?, delivery_notes = ?,
+          vat_rate = ?, vat_amount = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
+          gross_profit = ?, remaining_amount = ?, payment_status = ?, notes = ?, show_cod_on_delivery = ?,
+          referrer_name = ?, referrer_phone = ?, commission_pct = ?, commission_amount = ?,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        customer_id, contact_id || null, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
+        parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
+        parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost,
+        gross_profit, remaining_amount, payment_status, notes, showCodVal,
+        nextRefName, nextRefPhone, nextCommPct, nextCommAmt,
+        req.params.id
       );
-    });
+
+      // Lưu lại trạng thái của các items cũ để bảo toàn nếu item đó đã gửi xưởng hoặc đã xong
+      const oldItems = db.prepare('SELECT id, item_name, supplier_id, status FROM order_items WHERE order_id = ?').all(req.params.id);
+      const oldStatusMap = new Map();
+      oldItems.forEach(it => {
+        if (it.id) oldStatusMap.set(it.id, it.status);
+        const key = `${it.item_name}__${it.supplier_id || ''}`;
+        if (!oldStatusMap.has(key)) oldStatusMap.set(key, it.status);
+      });
+
+      const isCompletedOrDelivered = ['COMPLETED', 'DELIVERED', 'PRODUCED'].includes(order.status);
+
+      db.prepare('DELETE FROM order_items WHERE order_id = ?').run(req.params.id);
+
+      const insertItem = db.prepare(`
+        INSERT INTO order_items (
+          id, order_id, item_name, size, quantity, unit, paper_gsm, specs, imposition_info,
+          supplier_id, file_url, delivery_time, unit_cost, total_cost, unit_price, total_price, profit, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      items.forEach(it => {
+        const q = parseInt(it.quantity) || 1;
+        const uCost = Math.round(parseFloat(it.unit_cost) || 0);
+        const uPrice = Math.round(parseFloat(it.unit_price) || 0);
+        const tCost = uCost * q;
+        const tPrice = uPrice * q;
+        const profit = tPrice - tCost;
+
+        let itemStatus = it.status;
+        if (!itemStatus || !['PENDING', 'PRINTING', 'DONE'].includes(itemStatus)) {
+          if (isCompletedOrDelivered) {
+            itemStatus = 'DONE';
+          } else {
+            const matchedOldStatus = (it.id && oldStatusMap.get(it.id)) || oldStatusMap.get(`${it.item_name || ''}__${it.supplier_id || ''}`);
+            itemStatus = matchedOldStatus || 'PENDING';
+          }
+        }
+
+        insertItem.run(
+          generateId('item'), req.params.id, it.item_name || 'Ấn phẩm in', it.size || '', q, it.unit || 'bộ',
+          it.paper_gsm || '', it.specs || '', it.imposition_info || '',
+          it.supplier_id || null, it.file_url || '', String(it.delivery_time || '').trim() || null,
+          uCost, tCost, uPrice, tPrice, profit, itemStatus
+        );
+      });
+    })();
 
     res.json({ success: true, id: req.params.id, code: order.code });
   } catch (err) {
@@ -1729,7 +1766,7 @@ router.patch('/orders/:id/convert-to-quote', (req, res) => {
 });
 
 // Thêm thanh toán / Thu cọc
-router.post('/orders/:id/transactions', (req, res) => {
+router.post('/orders/:id/transactions', requireRole('ADMIN', 'ACCOUNTANT'), (req, res) => {
   try {
     const orderId = req.params.id;
     const { amount, type = 'INCOME_BALANCE', payment_method = 'BANK_TRANSFER', ref_code = '', notes = '' } = req.body;
@@ -1834,7 +1871,7 @@ router.get('/presets', (req, res) => {
   }
 });
 
-router.post('/presets', (req, res) => {
+router.post('/presets', requireRole('ADMIN'), (req, res) => {
   try {
     const {
       group_type, code, name, description, unit,
@@ -1879,7 +1916,7 @@ router.post('/presets', (req, res) => {
   }
 });
 
-router.put('/presets/:id', (req, res) => {
+router.put('/presets/:id', requireRole('ADMIN'), (req, res) => {
   try {
     const {
       name, description, unit, width, height, quantity,
@@ -1930,7 +1967,7 @@ router.put('/presets/:id', (req, res) => {
   }
 });
 
-router.delete('/presets/:id', (req, res) => {
+router.delete('/presets/:id', requireRole('ADMIN'), (req, res) => {
   try {
     const existing = db.prepare('SELECT * FROM product_presets WHERE id = ?').get(req.params.id);
     if (!existing) {

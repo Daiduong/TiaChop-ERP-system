@@ -6,6 +6,7 @@ const { calculateOptimalPrice } = require('./pricing');
 const { decryptSecret } = require('./crypto_vault');
 const { logAudit } = require('./audit');
 const { buildVietQrInfo } = require('./autopilot');
+const { requireRole } = require('./auth');
 
 const router = express.Router();
 
@@ -605,19 +606,28 @@ router.post('/playbooks/:id/track', (req, res) => {
   res.json({ success: true });
 });
 
-router.delete('/playbooks/:id', (req, res) => {
+router.delete('/playbooks/:id', requireRole('ADMIN'), (req, res) => {
   db.prepare('DELETE FROM sales_ai_playbooks WHERE id = ?').run(req.params.id);
   res.json({ success: true });
 });
 
-router.put('/config', (req, res) => {
+router.put('/config', requireRole('ADMIN'), (req, res) => {
   try {
     const b = req.body || {};
     const up = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
     if (b.morning_brief_enabled !== undefined) up.run('sales_ai_morning_brief_enabled', b.morning_brief_enabled ? '1' : '0');
-    if (b.brief_hour !== undefined) up.run('sales_ai_brief_hour', String(Math.min(23, Math.max(0, parseInt(b.brief_hour, 10) || 8))));
-    if (b.max_followups !== undefined) up.run('sales_ai_max_followups', String(Math.max(1, Math.min(10, parseInt(b.max_followups, 10) || 3))));
-    if (b.max_discount_pct !== undefined) up.run('sales_ai_max_discount_pct', String(Math.max(0, Math.min(20, Number(b.max_discount_pct) || 5))));
+    if (b.brief_hour !== undefined) {
+      const h = parseInt(b.brief_hour, 10);
+      up.run('sales_ai_brief_hour', String(Number.isFinite(h) ? Math.min(23, Math.max(0, h)) : 8));
+    }
+    if (b.max_followups !== undefined) {
+      const fu = parseInt(b.max_followups, 10);
+      up.run('sales_ai_max_followups', String(Number.isFinite(fu) ? Math.max(1, Math.min(10, fu)) : 3));
+    }
+    if (b.max_discount_pct !== undefined) {
+      const dp = Number(b.max_discount_pct);
+      up.run('sales_ai_max_discount_pct', String(Number.isFinite(dp) ? Math.max(0, Math.min(20, dp)) : 5));
+    }
     if (b.monthly_target !== undefined) up.run('sales_ai_monthly_target', String(Math.max(1000000, Number(b.monthly_target) || 150000000)));
     res.json({ success: true });
   } catch (err) {

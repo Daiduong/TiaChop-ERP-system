@@ -1077,35 +1077,36 @@ Object.assign(App, {
       sumSelling += (it.total_selling || (it.unit_price * it.quantity));
       sumProfit += (it.gross_profit || (sumSelling - sumCost));
 
+      const esc = (s) => this.escapeHtml(s);
       return `
         <tr>
           <td style="text-align: center; font-weight: 700; color: var(--text-dim);">${idx + 1}</td>
           <td style="max-width: 280px;" class="cell-wrap">
-            <strong style="color: var(--text-main); font-size: 13.5px;">${it.item_name}</strong>
-            <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">${it.specs || ''}</div>
+            <strong style="color: var(--text-main); font-size: 13.5px;">${esc(it.item_name)}</strong>
+            <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">${esc(it.specs || '')}</div>
           </td>
           <td style="text-align: center; font-weight: 700;" class="cell-nowrap">
             ${this.formatNumber(it.quantity)}
           </td>
           <td style="text-align: center; color: var(--text-dim);" class="cell-nowrap">
-            ${it.unit}
+            ${esc(it.unit)}
           </td>
           <td class="col-cost-profit cell-nowrap" style="${isSales ? 'display:none;' : ''} text-align: right; color: var(--accent-amber); font-weight: 600;">
             ${this.formatCurrency(it.total_cost || (it.unit_cost * it.quantity))}
-            <div style="font-size: 10.5px; color: var(--text-dim);">${this.formatCurrency(it.unit_cost)}/${it.unit}</div>
+            <div style="font-size: 10.5px; color: var(--text-dim);">${this.formatCurrency(it.unit_cost)}/${esc(it.unit)}</div>
           </td>
           <td class="cell-nowrap" style="text-align: right; color: var(--primary-light); font-weight: 700;">
             ${this.formatCurrency(it.total_selling || (it.unit_price * it.quantity))}
-            <div style="font-size: 10.5px; color: var(--text-dim);">${this.formatCurrency(it.unit_price)}/${it.unit}</div>
+            <div style="font-size: 10.5px; color: var(--text-dim);">${this.formatCurrency(it.unit_price)}/${esc(it.unit)}</div>
           </td>
           <td class="col-cost-profit cell-nowrap" style="${isSales ? 'display:none;' : ''} text-align: right; color: var(--accent-green); font-weight: 700;">
             ${this.formatCurrency(it.gross_profit || ((it.unit_price - it.unit_cost) * it.quantity))}
           </td>
-          <td class="rbac-admin-only cell-ellipsis" style="max-width: 140px;" title="${it.supplier_name || ''}">
-            <span style="font-size: 12px; color: var(--text-muted);">${it.supplier_name || 'Chưa gán'}</span>
+          <td class="rbac-admin-only cell-ellipsis" style="max-width: 140px;" title="${esc(it.supplier_name || '')}">
+            <span style="font-size: 12px; color: var(--text-muted);">${esc(it.supplier_name || 'Chưa gán')}</span>
           </td>
           <td style="text-align: center;" class="cell-nowrap">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="App.removeMultiCartItem('${it.id}')" style="color: var(--accent-rose); padding: 2px 7px;" title="Xóa món này khỏi giỏ">✕</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="App.removeMultiCartItem('${esc(it.id)}')" style="color: var(--accent-rose); padding: 2px 7px;" title="Xóa món này khỏi giỏ">✕</button>
           </td>
         </tr>
       `;

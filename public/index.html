@@ -1689,10 +1689,11 @@
                 <p id="seo-conn-status" style="font-size:12px; color:var(--text-muted); margin-top:4px;">Đang kiểm tra kết nối WordPress &amp; Gemini AI...</p>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn btn-secondary btn-sm" onclick="SeoAI.syncWpPosts()" title="Đồng bộ danh sách bài WordPress để tự chèn Internal Link">🔗 Đồng bộ bài WP</button>
+                <button class="btn btn-secondary btn-sm" id="btn-seo-sync-wp" onclick="SeoAI.syncWpPosts(this)" title="Đồng bộ danh sách bài WordPress để tự chèn Internal Link">🔗 Đồng bộ bài WP</button>
                 <button class="btn btn-secondary btn-sm" onclick="SeoAI.loadOverview()">🔄 Làm mới</button>
               </div>
             </div>
+            <div id="seo-wp-cache-box" style="display:none; margin-bottom:12px; padding:10px 12px; border-radius:8px; background:var(--bg-surface); border:1px solid rgba(56,189,248,0.35);"></div>
 
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:14px;">
               <div style="padding:10px 12px; border-radius:8px; background:var(--bg-surface); border:1px solid var(--border-subtle);"><div style="font-size:11px; color:var(--text-muted);">TỔNG BÀI SEO</div><div id="seo-kpi-articles" style="font-size:20px; font-weight:800;">0</div></div>
@@ -3593,7 +3594,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261219_9';
+      var v = '20261221_3';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',

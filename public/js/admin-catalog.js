@@ -82,23 +82,24 @@ Object.assign(Admin, {
         specStr = `Khổ: ${cfg.size || 'A5'} • ${cfg.pages || 0} trang • ${cfg.ruotPrint || ''} • Gói: ${cfg.bindingPackage || ''}`;
       }
 
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
       return `
         <tr>
-          <td><code style="font-size:11px; font-weight:700; color:var(--text-primary);">${p.code}</code></td>
-          <td>${groupBadges[p.group_type] || p.group_type}</td>
+          <td><code style="font-size:11px; font-weight:700; color:var(--text-primary);">${esc(p.code)}</code></td>
+          <td>${groupBadges[p.group_type] || esc(p.group_type)}</td>
           <td>
-            <div style="font-weight:600; color:var(--text-primary);">${p.name}</div>
-            ${p.description ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${p.description}</div>` : ''}
+            <div style="font-weight:600; color:var(--text-primary);">${esc(p.name)}</div>
+            ${p.description ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${esc(p.description)}</div>` : ''}
           </td>
-          <td>${sizeStr}</td>
+          <td>${esc(sizeStr)}</td>
           <td><b>${(p.quantity || 1).toLocaleString('vi-VN')}</b></td>
-          <td>${p.unit || 'cái'}</td>
+          <td>${esc(p.unit || 'cái')}</td>
           <td style="font-size:12px; color:var(--text-secondary); max-width:260px;">${specStr}</td>
           <td style="text-align: center; white-space:nowrap;">
-            <button class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; margin-right:4px;" onclick="Admin.usePresetInPricing('${p.id}')" title="Đưa vào bộ tính giá">⚡ Tính Giá</button>
-            <button class="btn btn-secondary btn-sm" style="padding:2px 6px; font-size:11px; margin-right:4px;" onclick="Admin.duplicatePreset('${p.id}')" title="Nhân bản (copy) sản phẩm mẫu">📋</button>
-            <button class="btn btn-secondary btn-sm" style="padding:2px 6px; font-size:11px; margin-right:4px;" onclick="Admin.openPresetModal('${p.id}')" title="Chỉnh sửa">✏️</button>
-            <button class="btn btn-danger btn-sm" style="padding:2px 6px; font-size:11px;" onclick="Admin.deletePreset('${p.id}', '${p.name.replace(/'/g, "\\'")}')" title="Xóa">🗑️</button>
+            <button class="btn btn-secondary btn-sm" style="padding:2px 8px; font-size:11px; margin-right:4px;" onclick="Admin.usePresetInPricing('${esc(p.id)}')" title="Đưa vào bộ tính giá">⚡ Tính Giá</button>
+            <button class="btn btn-secondary btn-sm" style="padding:2px 6px; font-size:11px; margin-right:4px;" onclick="Admin.duplicatePreset('${esc(p.id)}')" title="Nhân bản (copy) sản phẩm mẫu">📋</button>
+            <button class="btn btn-secondary btn-sm" style="padding:2px 6px; font-size:11px; margin-right:4px;" onclick="Admin.openPresetModal('${esc(p.id)}')" title="Chỉnh sửa">✏️</button>
+            <button class="btn btn-danger btn-sm" style="padding:2px 6px; font-size:11px;" onclick="Admin.deletePreset('${esc(p.id)}')" title="Xóa">🗑️</button>
           </td>
         </tr>
       `;
@@ -324,7 +325,8 @@ Object.assign(Admin, {
   },
 
   async deletePreset(id, name) {
-    if (!confirm(`Bạn có chắc muốn xóa sản phẩm mẫu "${name}" không?`)) return;
+    const presetName = name || (this.presets.find(x => x.id === id)?.name) || id;
+    if (!confirm(`Bạn có chắc muốn xóa sản phẩm mẫu "${presetName}" không?`)) return;
     try {
       const res = await fetch(`/api/presets/${id}`, { method: 'DELETE' });
       const data = await res.json();

@@ -7,6 +7,7 @@ const { calculateOptimalPrice } = require('./pricing');
 const { decryptSecret } = require('./crypto_vault');
 const { logAudit } = require('./audit');
 const wp = require('./wordpress');
+const { assertSafePublicUrlAsync } = require('./middleware');
 
 const router = express.Router();
 
@@ -389,7 +390,7 @@ function scoreSeoArticle(article = {}) {
 // ==========================================
 async function runSiteAudit(rawUrl) {
   const cfg = getSeoSettings();
-  const targetUrl = assertSafePublicUrl(rawUrl || cfg.wp_site_url || 'https://www.intiachop.com');
+  const targetUrl = await assertSafePublicUrlAsync(rawUrl || cfg.wp_site_url || 'https://www.intiachop.com');
   const start = Date.now();
   const res = await fetch(targetUrl, {
     redirect: 'follow',
@@ -460,6 +461,238 @@ async function runSiteAudit(rawUrl) {
   `).run(id, targetUrl, score, ttfbMs, JSON.stringify(findings), JSON.stringify(summary));
 
   return { id, url: targetUrl, score, ttfb_ms: ttfbMs, findings, summary };
+}
+
+// ==========================================
+// 5B. TỰ ĐỘNG SỬA LỖI SEO TRÊN WORDPRESS (REST API + SNIPPET)
+// ==========================================
+function buildSmartAltText(mediaItem, companyName = 'In Tia Chớp') {
+  const rawTitle = stripHtmlTags(mediaItem?.title?.rendered || '');
+  const slugBase = String(mediaItem?.slug || '').replace(/-\d+x\d+$/, '').replace(/[-_]+/g, ' ').trim();
+  const cleanTitle = rawTitle
+    .replace(/\.(jpg|jpeg|png|webp|gif|svg)$/i, '')
+    .replace(/-\d+x\d+$/, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  // Tránh alt vô nghĩa kiểu "IMG 1234" hoặc "image 2"
+  let base = (cleanTitle && !/^(img|image|dsc|photo|screenshot|untitled|anh|hinh)[\s\d]*$/i.test(cleanTitle))
+    ? cleanTitle
+    : (slugBase && !/^(img|image|dsc|photo|screenshot|untitled|anh|hinh)[\s\d]*$/i.test(slugBase) ? slugBase : 'Sản phẩm in ấn nhanh chất lượng cao');
+
+  if (base.length > 90) base = base.slice(0, 90).trim();
+  const low = normVn(base);
+  const compShort = String(companyName || 'In Tia Chớp').replace(/^công ty tnhh tm dv\s*/i, '').trim() || 'In Tia Chớp';
+  return low.includes('tia chop') ? base : `${base} - ${compShort}`;
+}
+
+function buildWpThemeFixSnippet(cfg = {}) {
+  const company = String(cfg.company_name || 'In Tia Chớp').replace(/^công ty tnhh tm dv\s*/i, '').trim();
+  const hotline = String(cfg.company_hotline || '0917 667 937').trim();
+  const metaDesc = `${company} chuyên in nhanh kỹ thuật số, in offset tờ rơi, namecard, decal, tem nhãn, standee giá xưởng tại TP.HCM. Tư vấn báo giá nhanh: ${hotline}.`
+    .replace(/"/g, '&quot;');
+  const h1Text = `${company} — Dịch Vụ In Nhanh & In Offset Giá Xưởng TP.HCM`;
+  const defaultAlt = `${company} - Dịch vụ in nhanh và in offset giá xưởng TP.HCM`.replace(/"/g, '&quot;');
+
+  return `<?php
+/**
+ * Plugin Name: TiaChop SEO Auto-Fix
+ * Description: Tự động vá Meta Description, thẻ H1 & alt ảnh còn thiếu ngay trên HTML đầu ra (tạo bởi ERP Tia Chớp).
+ * Cách cài: Lưu vào wp-content/mu-plugins/tiachop-seo-autofix.php HOẶC dán cuối file functions.php của theme (bỏ dòng <?php).
+ * Lưu ý: Sau khi lưu, hãy XÓA CACHE WordPress (LiteSpeed Cache / WP Rocket) rồi bấm "Quét lại website".
+ */
+add_action('template_redirect', function () {
+    if (is_admin() || wp_doing_ajax() || (defined('REST_REQUEST') && REST_REQUEST)) return;
+    ob_start(function ($html) {
+        if (!is_string($html) || stripos($html, '</head>') === false) return $html;
+
+        // 1. Chỉ chèn Meta Description nếu HTML thực tế chưa có (kể cả khi đã cài Yoast / Rank Math)
+        if ((is_front_page() || is_home()) && !preg_match('/<meta[^>]+name=["\\\']description["\\\']/i', $html)) {
+            $tag = '<meta name="description" content="${metaDesc}" />' . "\\n";
+            $html = preg_replace('/<\\/head>/i', $tag . '</head>', $html, 1);
+        }
+
+        // 2. Chỉ chèn H1 chuẩn trợ năng nếu trang chủ thực tế chưa có thẻ <h1>
+        if ((is_front_page() || is_home()) && !preg_match('/<h1[\\s>]/i', $html)) {
+            $h1 = '<h1 style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;">${h1Text}</h1>';
+            $html = preg_replace('/<body[^>]*>/i', '$0' . $h1, $html, 1);
+        }
+
+        // 3. Tự động điền thuộc tính alt cho các thẻ <img> bị thiếu alt hoặc alt=""
+        $html = preg_replace_callback('/<img\\b[^>]*>/i', function ($m) {
+            $img = $m[0];
+            if (preg_match('/\\balt\\s*=\\s*["\\\'][^"\\\']+["\\\']/i', $img)) return $img;
+            $alt = '${defaultAlt}';
+            if (preg_match('/\\bsrc\\s*=\\s*["\\\']([^"\\\']+)["\\\']/i', $img, $sm)) {
+                $name = pathinfo(parse_url($sm[1], PHP_URL_PATH) ?: '', PATHINFO_FILENAME);
+                $name = trim(preg_replace('/[-_]+|\\d+x\\d+/', ' ', (string)$name));
+                if (strlen($name) >= 3 && !preg_match('/^(img|image|dsc|photo|untitled)\\s*\\d*$/i', $name)) {
+                    $alt = esc_attr($name . ' - ${company}');
+                }
+            }
+            if (preg_match('/\\balt\\s*=\\s*["\\\']["\\\']/i', $img)) {
+                return preg_replace('/\\balt\\s*=\\s*["\\\']["\\\']/i', 'alt="' . $alt . '"', $img, 1);
+            }
+            return preg_replace('/<img\\b/i', '<img alt="' . $alt . '"', $img, 1);
+        }, $html);
+
+        return $html;
+    });
+}, 0);`;
+}
+
+async function runConcurrentPool(items, concurrency, workerFn) {
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, async () => {
+    while (idx < items.length) {
+      const current = items[idx++];
+      await workerFn(current);
+    }
+  });
+  await Promise.allSettled(workers);
+}
+
+async function autoFixWordPressIssues(opts = {}) {
+  const wpCfg = wp.getWordPressConfig();
+  const seoCfg = getSeoSettings();
+  if (!wpCfg.username || !wpCfg.app_password) {
+    throw new Error('Chưa cấu hình tài khoản WordPress (Username + Application Password) trong Admin / AI Fanpage → WordPress.');
+  }
+  const authHeaders = {
+    Authorization: wp.buildAuthHeader(wpCfg.username, wpCfg.app_password),
+    'Content-Type': 'application/json'
+  };
+  const maxMedia = Math.max(1, Math.min(100, parseInt(opts.max_media, 10) || 60));
+
+  const report = {
+    media_scanned: 0,
+    media_fixed: 0,
+    media_failed: 0,
+    media_samples: [],
+    posts_checked: 0,
+    posts_excerpt_fixed: 0,
+    tagline_updated: false,
+    manual_items: [],
+    snippet_php: buildWpThemeFixSnippet(seoCfg),
+    warnings: []
+  };
+
+  // 1. Tự động điền alt_text cho ảnh Media Library còn thiếu (quét nhiều trang đến khi tìm đủ ảnh thiếu alt)
+  try {
+    const missing = [];
+    for (let page = 1; page <= 5; page++) {
+      const mediaRes = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/media?media_type=image&per_page=100&page=${page}&_fields=id,slug,title,alt_text,source_url`, {
+        headers: { Authorization: authHeaders.Authorization }
+      });
+      if (!mediaRes.ok) {
+        if (page === 1) report.warnings.push(`Không đọc được thư viện Media WP (HTTP ${mediaRes.status}).`);
+        break;
+      }
+      const items = await mediaRes.json();
+      if (!Array.isArray(items) || !items.length) break;
+      report.media_scanned += items.length;
+      for (const m of items) {
+        if (!String(m.alt_text || '').trim() && missing.length < maxMedia) missing.push(m);
+      }
+      if (items.length < 100 || missing.length >= maxMedia) break;
+    }
+
+    await runConcurrentPool(missing, 6, async (item) => {
+      const altText = buildSmartAltText(item, seoCfg.company_name);
+      try {
+        const upRes = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/media/${item.id}`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ alt_text: altText })
+        });
+        if (upRes.ok) {
+          report.media_fixed++;
+          if (report.media_samples.length < 6) {
+            report.media_samples.push({ id: item.id, alt_text: altText, url: item.source_url || '' });
+          }
+        } else {
+          report.media_failed++;
+        }
+      } catch (_) {
+        report.media_failed++;
+      }
+    });
+  } catch (err) {
+    report.warnings.push(`Lỗi sửa alt ảnh: ${err.message}`);
+  }
+
+  // 2. Tự động bổ sung excerpt (mô tả ngắn SEO) cho các bài viết mới nhất còn trống
+  try {
+    const postRes = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/posts?per_page=15&_fields=id,title,excerpt,content,slug`, {
+      headers: { Authorization: authHeaders.Authorization }
+    });
+    if (postRes.ok) {
+      const posts = await postRes.json();
+      report.posts_checked = Array.isArray(posts) ? posts.length : 0;
+      const postsNeedExcerpt = (Array.isArray(posts) ? posts : []).filter(p => stripHtmlTags(p.excerpt?.rendered || '').length < 40);
+      await runConcurrentPool(postsNeedExcerpt, 5, async (p) => {
+        const bodyTxt = stripHtmlTags(p.content?.rendered || '');
+        const newExcerpt = (bodyTxt ? bodyTxt.slice(0, 148).trim() : `${stripHtmlTags(p.title?.rendered || '')} - Báo giá in nhanh ${seoCfg.company_hotline}`) + '...';
+        const upPost = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/posts/${p.id}`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ excerpt: newExcerpt })
+        }).catch(() => null);
+        if (upPost && upPost.ok) report.posts_excerpt_fixed++;
+      });
+    }
+  } catch (err) {
+    report.warnings.push(`Lỗi bổ sung mô tả bài viết: ${err.message}`);
+  }
+
+  // 3. Kiểm tra & bổ sung Tagline (description) WordPress nếu đang để trống
+  try {
+    const setRes = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/settings`, {
+      headers: { Authorization: authHeaders.Authorization }
+    });
+    if (setRes.ok) {
+      const st = await setRes.json();
+      if (!String(st.description || '').trim()) {
+        const newDesc = `In nhanh kỹ thuật số & in offset giá xưởng TP.HCM — Hotline ${seoCfg.company_hotline}`;
+        const upSet = await wp.wpFetch(`${wpCfg.site_url}/wp-json/wp/v2/settings`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ description: newDesc })
+        }).catch(() => null);
+        if (upSet && upSet.ok) report.tagline_updated = true;
+      }
+    }
+  } catch (_) {}
+
+  // 4. Liệt kê các mục cần snippet / plugin vì WordPress REST API không cho sửa PHP theme & server cache
+  const latestAudit = db.prepare('SELECT * FROM seo_audits ORDER BY created_at DESC LIMIT 1').get();
+  let findings = [];
+  try { findings = JSON.parse(latestAudit?.findings_json || '[]'); } catch (_) {}
+  for (const f of findings) {
+    const txt = `${f.area || ''} ${f.issue || ''}`.toLowerCase();
+    if (/meta description/.test(txt)) {
+      report.manual_items.push({
+        area: 'Meta Description trang chủ',
+        status: 'SNIPPET',
+        action: 'Copy đoạn code PHP bên dưới vào wp-content/mu-plugins/tiachop-seo-autofix.php (hoặc functions.php) — hoặc điền ô Meta Description trang chủ trong Rank Math / Yoast SEO.'
+      });
+    } else if (/<h1>/.test(txt)) {
+      report.manual_items.push({
+        area: 'Thẻ <h1> trang chủ',
+        status: 'SNIPPET',
+        action: 'Đoạn code PHP bên dưới tự thêm <h1> chuẩn SEO/trợ năng cho trang chủ (không làm vỡ bố cục giao diện).'
+      });
+    } else if (/tốc độ|ttfb|chậm/.test(txt)) {
+      report.manual_items.push({
+        area: 'Tốc độ máy chủ (TTFB)',
+        status: 'SERVER',
+        action: 'Cài & bật LiteSpeed Cache (hoặc WP Rocket), bật Page Cache + nén WebP. REST API không thể bật cache hosting trực tiếp.'
+      });
+    }
+  }
+
+  return report;
 }
 
 // ==========================================
@@ -881,7 +1114,8 @@ router.get('/overview', (req, res) => {
         wp_categories: wpCfg.categories || [],
         wp_connected: !!(wpCfg.username && wpCfg.app_password),
         has_gemini_key: cfg.has_gemini_key,
-        wp_cached_posts_count: (cfg.wp_posts_cache || []).length
+        wp_cached_posts_count: (cfg.wp_posts_cache || []).length,
+        wp_posts_cache: cfg.wp_posts_cache || []
       },
       stats: {
         total_articles: articles.length,
@@ -921,6 +1155,22 @@ router.post('/audit', async (req, res) => {
   try {
     const result = await runSiteAudit(req.body?.url);
     res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Tự động sửa lỗi SEO trên WordPress (alt ảnh, excerpt, tagline + tạo snippet vá Meta/H1)
+router.post('/audit/auto-fix', async (req, res) => {
+  try {
+    const report = await autoFixWordPressIssues(req.body || {});
+    logAudit(req, {
+      action: 'SEO_AUTO_FIX_WP',
+      entity_type: 'SEO_AUDIT',
+      entity_id: 'wordpress',
+      summary: `Tự động sửa SEO WP: +${report.media_fixed} alt ảnh, +${report.posts_excerpt_fixed} mô tả bài`
+    });
+    res.json({ success: true, ...report });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

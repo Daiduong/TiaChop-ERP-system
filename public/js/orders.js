@@ -103,7 +103,6 @@ Object.assign(App, {
     const esc = (s) => this.escapeHtml(s);
     try {
       container.innerHTML = this.state.orders.map(o => {
-        const safeCustomerName = (o.customer_name || '').replace(/'/g, '\\&apos;');
         const itemsList = (o.items || []).map(it => `
           <div class="order-card-item">
             <div style="font-weight:600; color:var(--text-main);">
@@ -130,7 +129,7 @@ Object.assign(App, {
             <!-- Header: Mã đơn, Loại, Ngày lập -->
             <div class="order-card-header">
               <div class="order-card-code-area">
-                <span class="order-card-code">${o.code}</span>
+                <span class="order-card-code">${esc(o.code)}</span>
                 <span class="badge ${o.type === 'QUOTE' ? 'badge-quote' : 'badge-confirmed'}">
                   ${o.type === 'QUOTE' ? 'BÁO GIÁ' : 'ĐƠN HÀNG'}
                 </span>
@@ -147,13 +146,13 @@ Object.assign(App, {
 
             <!-- Khách hàng -->
             <div class="order-card-customer">
-              <div class="cust-title" title="${o.customer_name || ''}">
-                🏢 ${o.customer_name || 'Khách vãng lai'}
+              <div class="cust-title" title="${esc(o.customer_name || '')}">
+                🏢 ${esc(o.customer_name || 'Khách vãng lai')}
               </div>
               <div class="cust-meta">
-                ${o.customer_code ? `<span class="cust-code-badge">${o.customer_code}</span>` : ''}
-                ${o.contact_name ? `<span>👤 ${o.contact_name}</span>` : ''}
-                ${o.customer_phone ? `<span>📞 <a href="tel:${o.customer_phone}" style="color:inherit; text-decoration:none;">${o.customer_phone}</a></span>` : ''}
+                ${o.customer_code ? `<span class="cust-code-badge">${esc(o.customer_code)}</span>` : ''}
+                ${o.contact_name ? `<span>👤 ${esc(o.contact_name)}</span>` : ''}
+                ${o.customer_phone ? `<span>📞 <a href="tel:${esc(o.customer_phone)}" style="color:inherit; text-decoration:none;">${esc(o.customer_phone)}</a></span>` : ''}
               </div>
             </div>
 
@@ -241,7 +240,7 @@ Object.assign(App, {
               ` : ''}
               <button class="btn btn-secondary btn-sm" onclick="App.copyOrder('${o.id}')" title="Nhân bản / Copy sang đơn hàng mới (in lại đơn cũ)" style="color:#38bdf8;">📋 Copy</button>
               <button class="btn btn-secondary btn-sm" onclick="App.openDeliveryModal('${o.id}')" title="Cập nhật giao hàng & phí ship" style="color:var(--primary-light);">🚚 Giao Hàng</button>
-              <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModal('${o.id}', '${o.code}', '${safeCustomerName}', ${o.remaining_amount || 0})" title="Thu tiền cọc / thanh toán">💳 Thu Tiền</button>
+              <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModalById('${esc(o.id)}')" title="Thu tiền cọc / thanh toán">💳 Thu Tiền</button>
               <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}')" title="In Xác Nhận Đơn Hàng / Phiếu Bán">🖨️ Phiếu Bán</button>
               ${o.type === 'ORDER' ? `
                 <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}', true)" title="In lại Phiếu Báo Giá cho đơn hàng này để khách làm thanh toán" style="color:var(--primary-light);">📄 In Báo Giá</button>
@@ -279,23 +278,22 @@ Object.assign(App, {
       th.style.display = isSales ? 'none' : '';
     });
 
+    const esc = (s) => this.escapeHtml(s);
     try {
       tbody.innerHTML = this.state.orders.map(o => {
         const itemsList = (o.items || []).map(it => `
           <div class="item-row">
-            <strong>• ${it.item_name}</strong> <span style="color:var(--text-dim); font-size:12px;">(${it.quantity} ${it.unit})</span>
-            ${it.specs ? `<div style="font-size:11px; color:var(--text-muted); padding-left:8px;">${it.specs}</div>` : ''}
+            <strong>• ${esc(it.item_name)}</strong> <span style="color:var(--text-dim); font-size:12px;">(${it.quantity} ${esc(it.unit)})</span>
+            ${it.specs ? `<div style="font-size:11px; color:var(--text-muted); padding-left:8px;">${esc(it.specs)}</div>` : ''}
           </div>
         `).join('');
 
         const firstItem = (o.items || [])[0] || {};
         const fileLink = firstItem.file_url ? `
-          <a href="${firstItem.file_url}" target="_blank" style="color:var(--primary-light); text-decoration:none;" title="Mở file in">🔗 Link File</a>
+          <a href="${esc(firstItem.file_url)}" target="_blank" rel="noopener" style="color:var(--primary-light); text-decoration:none;" title="Mở file in">🔗 Link File</a>
         ` : '<span style="color:var(--text-dim);">Chưa có</span>';
 
-        const supplierName = firstItem.supplier_name || 'Chưa gán';
-        // Escape customer_name để tránh lỗi onclick string
-        const safeCustomerName = (o.customer_name || '').replace(/'/g, '\\&apos;');
+        const supplierName = esc(firstItem.supplier_name || 'Chưa gán');
 
         // Phân tích trạng thái cảnh báo thông minh
         const isUndelivered = o.type === 'ORDER' && ['PRODUCED', 'DELIVERING'].includes(o.status);
@@ -305,7 +303,7 @@ Object.assign(App, {
         return `
           <tr style="${isUnpaid ? 'background: rgba(245, 158, 11, 0.04);' : ''}">
             <td class="col-order-code">
-              <strong style="color:var(--primary-light);">${o.code}</strong>
+              <strong style="color:var(--primary-light);">${esc(o.code)}</strong>
               <div style="font-size:11px; color:var(--text-dim);">${new Date(o.created_at).toLocaleDateString('vi-VN')}</div>
               ${isOverdue ? '<div style="font-size:10px; color:var(--accent-rose); font-weight:700;">🚨 Quá hạn</div>' : ''}
               ${isUndelivered ? `<div style="font-size:10px; color:var(--primary-light); font-weight:600;">${o.status === 'PRODUCED' ? '📦 Đã có hàng' : '🚚 Đang giao'}</div>` : ''}
@@ -318,11 +316,11 @@ Object.assign(App, {
               ${o.priority_level === 'VIP_RUSH' ? '<div style="margin-top:3px;"><span class="badge" style="font-size:10px; background:rgba(244,63,94,0.18); color:#fb7185;">🔥 VIP Hỏa Tốc</span></div>' : (o.priority_level === 'RUSH' ? '<div style="margin-top:3px;"><span class="badge" style="font-size:10px; background:rgba(245,158,11,0.18); color:#fbbf24;">⚡ In Gấp</span></div>' : '')}
             </td>
             <td class="col-customer">
-              <div class="cust-name-line" title="${o.customer_name || ''}">${o.customer_name || ''}</div>
+              <div class="cust-name-line" title="${esc(o.customer_name || '')}">${esc(o.customer_name || '')}</div>
               <div class="cust-sub-line">
-                ${o.customer_code ? `<span class="cust-code-badge">${o.customer_code}</span>` : ''}
-                ${o.contact_name ? `<span>👤 ${o.contact_name}</span>` : ''}
-                ${o.customer_phone ? `<span>📞 ${o.customer_phone}</span>` : ''}
+                ${o.customer_code ? `<span class="cust-code-badge">${esc(o.customer_code)}</span>` : ''}
+                ${o.contact_name ? `<span>👤 ${esc(o.contact_name)}</span>` : ''}
+                ${o.customer_phone ? `<span>📞 ${esc(o.customer_phone)}</span>` : ''}
               </div>
             </td>
             <td class="col-specs">
@@ -372,27 +370,27 @@ Object.assign(App, {
               </select>
               ${o.shipping_method ? `
                 <div style="font-size:10.5px; color:var(--text-muted); margin-top:4px;">
-                  🚚 ${o.shipping_method}${o.tracking_code ? ` - ${o.tracking_code}` : ''}
+                  🚚 ${esc(o.shipping_method)}${o.tracking_code ? ` - ${esc(o.tracking_code)}` : ''}
                 </div>
               ` : ''}
             </td>
             <td class="col-actions">
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 ${o.status === 'PENDING_REVIEW' ? `
-                  <button class="btn btn-accent btn-sm" onclick="App.changeOrderStatus('${o.id}', 'ORDER_CONFIRMED')" title="Đã kiểm tra file &amp; giá đúng — Xác nhận in">✅ Duyệt &amp; Xác Nhận</button>
+                  <button class="btn btn-accent btn-sm" onclick="App.changeOrderStatus('${esc(o.id)}', 'ORDER_CONFIRMED')" title="Đã kiểm tra file &amp; giá đúng — Xác nhận in">✅ Duyệt &amp; Xác Nhận</button>
                 ` : ''}
                 ${o.type === 'QUOTE' ? `
-                  <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${o.id}')" title="Chốt thành đơn hàng">⚡ Chốt</button>
+                  <button class="btn btn-accent btn-sm" onclick="App.convertToOrder('${esc(o.id)}')" title="Chốt thành đơn hàng">⚡ Chốt</button>
                 ` : ''}
                 ${this.state.currentRole === 'ADMIN' && o.type === 'ORDER' && !['COMPLETED', 'CANCELLED'].includes(o.status) ? `
-                  <button class="btn btn-secondary btn-sm" onclick="App.convertToQuote('${o.id}', '${o.code}')" title="Chỉ Admin: Chuyển ngược Đơn hàng này thành Báo giá" style="color:#c084fc;">↩️ Về BG</button>
+                  <button class="btn btn-secondary btn-sm" onclick="App.convertToQuote('${esc(o.id)}', '${esc(o.code)}')" title="Chỉ Admin: Chuyển ngược Đơn hàng này thành Báo giá" style="color:#c084fc;">↩️ Về BG</button>
                 ` : ''}
                 ${!['COMPLETED', 'CANCELLED'].includes(o.status) ? `
-                  <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${o.id}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
+                  <button class="btn btn-secondary btn-sm" onclick="App.editOrder('${esc(o.id)}')" title="Sửa thông tin đơn hàng" style="color:var(--accent-amber);">✏️ Sửa</button>
                 ` : ''}
-                <button class="btn btn-secondary btn-sm" onclick="App.copyOrder('${o.id}')" title="Nhân bản / Copy sang đơn hàng mới (in lại đơn cũ)" style="color:#38bdf8;">📋 Copy</button>
-                <button class="btn btn-secondary btn-sm" onclick="App.openDeliveryModal('${o.id}')" title="Cập nhật giao hàng & phí ship" style="color:var(--primary-light);">🚚 Giao</button>
-                <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModal('${o.id}', '${o.code}', '${safeCustomerName}', ${o.remaining_amount || 0})" title="Thu cọc / Thanh toán">💳 Thu</button>
+                <button class="btn btn-secondary btn-sm" onclick="App.copyOrder('${esc(o.id)}')" title="Nhân bản / Copy sang đơn hàng mới (in lại đơn cũ)" style="color:#38bdf8;">📋 Copy</button>
+                <button class="btn btn-secondary btn-sm" onclick="App.openDeliveryModal('${esc(o.id)}')" title="Cập nhật giao hàng & phí ship" style="color:var(--primary-light);">🚚 Giao</button>
+                <button class="btn btn-secondary btn-sm" onclick="App.openPaymentModalById('${esc(o.id)}')" title="Thu cọc / Thanh toán">💳 Thu</button>
                 <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}')" title="In Xác Nhận Đơn Hàng / Phiếu Bán">🖨️ Phiếu Bán</button>
                 ${o.type === 'ORDER' ? `
                   <button class="btn btn-secondary btn-sm" onclick="App.printQuote('${o.id}', true)" title="In lại Phiếu Báo Giá cho đơn hàng này để khách làm thủ tục thanh toán" style="color:var(--primary-light);">📄 Báo Giá</button>
@@ -1256,6 +1254,12 @@ Object.assign(App, {
   // ==========================================
   // PAYMENT / THU CỌC MODAL
   // ==========================================
+  openPaymentModalById(orderId) {
+    const o = (this.state.orders || []).find(x => x.id === orderId);
+    if (!o) return;
+    this.openPaymentModal(o.id, o.code, o.customer_name || '', o.remaining_amount || 0);
+  },
+
   openPaymentModal(orderId, orderCode, customerName, remaining) {
     this.state.currentActiveOrderId = orderId;
     document.getElementById('pay-order-code').textContent = orderCode;

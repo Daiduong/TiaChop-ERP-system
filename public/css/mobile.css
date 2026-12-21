@@ -46,6 +46,7 @@
   .stats-grid,.kpi-grid,.dashboard-grid,.summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 
   /* Modal toàn màn hình */
+  .modal-overlay{padding:0}
   .modal-dialog{width:100%!important;max-width:100%!important;height:100dvh;max-height:100dvh;
     margin:0;border-radius:0}
   .modal-body{overflow-y:auto;-webkit-overflow-scrolling:touch}

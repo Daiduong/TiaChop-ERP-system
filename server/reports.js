@@ -593,7 +593,14 @@ router.post('/vat-invoices', (req, res) => {
   if (db.prepare("SELECT 1 FROM vat_invoices WHERE invoice_no = ? AND status = 'ACTIVE'").get(no)) {
     return res.status(400).json({ error: 'Số hóa đơn đã tồn tại' });
   }
-  const orders = order_ids.map(id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id));
+  const uniqOrderIds = [...new Set(order_ids.filter(Boolean))];
+  const orderMap = new Map();
+  for (let i = 0; i < uniqOrderIds.length; i += 400) {
+    const chunk = uniqOrderIds.slice(i, i + 400);
+    const rows = db.prepare(`SELECT * FROM orders WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk);
+    rows.forEach(r => orderMap.set(r.id, r));
+  }
+  const orders = order_ids.map(id => orderMap.get(id));
   if (orders.some(o => !o)) return res.status(404).json({ error: 'Có đơn hàng không tồn tại' });
   const custId = customer_id || orders[0].customer_id;
   if (orders.some(o => o.customer_id !== custId)) return res.status(400).json({ error: 'Các đơn phải cùng một khách hàng' });
@@ -934,7 +941,11 @@ router.post('/statements', (req, res) => {
     if (!customerId) return res.status(400).json({ error: 'Vui lòng chọn khách hàng' });
     if (!orderIds.length) return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 đơn hàng để lập bảng kê' });
 
-    const orders = orderIds.map(id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id)).filter(Boolean);
+    const orders = [];
+    for (let i = 0; i < orderIds.length; i += 400) {
+      const chunk = orderIds.slice(i, i + 400);
+      orders.push(...db.prepare(`SELECT * FROM orders WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk));
+    }
     if (!orders.length) return res.status(404).json({ error: 'Không tìm thấy đơn hàng hợp lệ' });
     if (orders.some(o => o.customer_id !== customerId)) {
       return res.status(400).json({ error: 'Tất cả đơn hàng trong bảng kê phải cùng một khách hàng' });
@@ -1009,7 +1020,11 @@ router.put('/statements/:id', (req, res) => {
       if (Array.isArray(b.order_ids)) {
         const uniq = [...new Set(b.order_ids.filter(Boolean))];
         if (!uniq.length) throw new Error('Bảng kê phải có ít nhất 1 đơn hàng');
-        const orders = uniq.map(id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id)).filter(Boolean);
+        const orders = [];
+        for (let i = 0; i < uniq.length; i += 400) {
+          const chunk = uniq.slice(i, i + 400);
+          orders.push(...db.prepare(`SELECT * FROM orders WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk));
+        }
         if (orders.some(o => o.customer_id !== existing.customer_id)) {
           throw new Error('Các đơn hàng phải cùng một khách hàng');
         }

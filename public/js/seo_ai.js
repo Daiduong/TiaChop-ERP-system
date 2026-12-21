@@ -47,7 +47,8 @@ window.SeoAI = {
       if (statusEl) {
         const wpOk = data.config.wp_connected;
         const aiOk = data.config.has_gemini_key;
-        statusEl.innerHTML = `${wpOk ? '🟢 WordPress Đã Kết Nối' : '🟡 Chưa cấu hình WP'} • ${aiOk ? '🟢 Gemini AI Sẵn Sàng' : '🟡 Dùng mẫu chuẩn SEO'} • 🔗 ${data.config.wp_cached_posts_count || 0} bài WP cache`;
+        const cnt = data.config.wp_cached_posts_count || 0;
+        statusEl.innerHTML = `${wpOk ? '🟢 WordPress Đã Kết Nối' : '🟡 Chưa cấu hình WP'} • ${aiOk ? '🟢 Gemini AI Sẵn Sàng' : '🟡 Dùng mẫu chuẩn SEO'} • <a href="javascript:void(0)" onclick="SeoAI.toggleWpCacheBox()" style="color:#38bdf8; text-decoration:underline; font-weight:600;">🔗 ${cnt} bài WP cache (xem)</a>`;
       }
 
       // Populate WP categories dropdown
@@ -323,15 +324,53 @@ window.SeoAI = {
     await this.loadOverview();
   },
 
-  async syncWpPosts() {
+  renderWpCacheBox(posts = null) {
+    const box = document.getElementById('seo-wp-cache-box');
+    if (!box) return;
+    const list = Array.isArray(posts) ? posts : (this.state.overview?.config?.wp_posts_cache || []);
+    box.style.display = 'block';
+    if (!list.length) {
+      box.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:12px; color:var(--text-muted);">Chưa có bài viết WordPress nào được đồng bộ.</span><button class="btn btn-secondary btn-sm" style="padding:2px 7px;" onclick="document.getElementById('seo-wp-cache-box').style.display='none'">✕</button></div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <strong style="font-size:12.5px; color:#38bdf8;">🔗 Đã lưu ${list.length} bài viết WordPress (dùng để tự chèn Internal Link)</strong>
+        <button class="btn btn-secondary btn-sm" style="padding:2px 7px;" onclick="document.getElementById('seo-wp-cache-box').style.display='none'">✕</button>
+      </div>
+      <div style="max-height:200px; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:6px; font-size:12px;">
+        ${list.map(p => `<a href="${this.esc(p.link)}" target="_blank" style="padding:5px 8px; border-radius:6px; background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); color:var(--text-primary); text-decoration:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${this.esc(p.title)}">• ${this.esc(p.title)}</a>`).join('')}
+      </div>`;
+  },
+
+  toggleWpCacheBox() {
+    const box = document.getElementById('seo-wp-cache-box');
+    if (!box) return;
+    if (box.style.display === 'block') box.style.display = 'none';
+    else this.renderWpCacheBox();
+  },
+
+  async syncWpPosts(btnEl = null) {
+    const btn = btnEl || document.getElementById('btn-seo-sync-wp');
+    const box = document.getElementById('seo-wp-cache-box');
+    const oldHtml = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Đang đồng bộ WP...'; }
+    if (box) { box.style.display = 'block'; box.innerHTML = '<span style="font-size:12px; color:#38bdf8;">⏳ Đang kéo danh sách bài viết từ WordPress (intiachop.com)...</span>'; }
     try {
       const res = await fetch('/api/seo-ai/wp/sync-posts', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi đồng bộ bài WordPress');
       this.toast(`✅ Đã đồng bộ ${data.count} bài viết từ WordPress để tự động chèn Internal Link!`, 'success');
       await this.loadOverview();
+      this.renderWpCacheBox(data.posts || []);
     } catch (err) {
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center;"><span style="font-size:12px; color:#f87171;">❌ ${this.esc(err.message)}</span><button class="btn btn-secondary btn-sm" style="padding:2px 7px;" onclick="document.getElementById('seo-wp-cache-box').style.display='none'">✕</button></div>`;
+      }
       this.toast('❌ ' + err.message, 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = oldHtml || '🔗 Đồng bộ bài WP'; }
     }
   },
 
@@ -355,6 +394,67 @@ window.SeoAI = {
     }
   },
 
+  async autoFixAudit(btnEl = null) {
+    const box = document.getElementById('seo-audit-autofix-result');
+    const oldHtml = btnEl ? btnEl.innerHTML : '';
+    if (btnEl) { btnEl.disabled = true; btnEl.innerHTML = '⏳ Đang tự động sửa lỗi WP...'; }
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = '<div style="padding:10px 12px; color:#38bdf8; font-size:12.5px;">⏳ Đang quét thư viện ảnh Media &amp; bài viết WordPress để tự động điền alt ảnh, mô tả ngắn (excerpt) và tạo snippet vá Meta Description / H1...</div>';
+    }
+    try {
+      const res = await fetch('/api/seo-ai/audit/auto-fix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ max_media: 60 })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Lỗi tự động sửa lỗi WordPress');
+      this._lastWpSnippet = d.snippet_php || '';
+      const samplesHtml = (d.media_samples || []).length
+        ? `<div style="margin-top:6px; font-size:11.5px; color:var(--text-muted);"><strong>Ví dụ ảnh vừa bổ sung alt:</strong><ul style="margin:4px 0 0 18px;">${d.media_samples.map(s => `<li>#${s.id}: ${this.esc(s.alt_text)}</li>`).join('')}</ul></div>`
+        : '';
+      const manualHtml = (d.manual_items || []).length
+        ? `<div style="margin-top:8px;">${d.manual_items.map(m => `<div style="padding:6px 10px; margin-bottom:5px; border-radius:6px; background:rgba(245,158,11,0.08); border-left:3px solid #fbbf24; font-size:12px;"><strong>${this.esc(m.area)}:</strong> ${this.esc(m.action)}</div>`).join('')}</div>`
+        : '';
+      const warnHtml = (d.warnings || []).length
+        ? `<div style="margin-top:6px; font-size:11.5px; color:#fbbf24;">⚠️ ${d.warnings.map(w => this.esc(w)).join(' • ')}</div>`
+        : '';
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `
+          <div style="padding:12px; border-radius:10px; background:rgba(34,197,94,0.08); border:1px solid rgba(74,222,128,0.35);">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+              <strong style="color:#4ade80; font-size:13.5px;">✅ Kết quả tự động sửa lỗi trên WordPress</strong>
+              <button class="btn btn-secondary btn-sm" onclick="SeoAI.runAudit()">🩺 Quét lại website</button>
+            </div>
+            <div style="font-size:12.5px; display:flex; gap:14px; flex-wrap:wrap;">
+              <span>🖼️ Ảnh đã bổ sung alt: <strong>${d.media_fixed}</strong> / ${d.media_scanned} ảnh quét${d.media_failed ? ` (${d.media_failed} lỗi)` : ''}</span>
+              <span>📝 Bài đã điền excerpt SEO: <strong>${d.posts_excerpt_fixed}</strong></span>
+              ${d.tagline_updated ? '<span>🏷️ Đã bổ sung Tagline website</span>' : ''}
+            </div>
+            ${samplesHtml}
+            ${warnHtml}
+            ${manualHtml}
+            ${d.snippet_php ? `
+              <div style="margin-top:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                  <strong style="font-size:12px; color:#38bdf8;">📋 Đoạn code WordPress vá triệt để Meta Description &amp; H1 trang chủ:</strong>
+                  <button class="btn btn-primary btn-sm" style="padding:2px 8px; font-size:11px;" onclick="navigator.clipboard?.writeText(SeoAI._lastWpSnippet).then(()=>SeoAI.toast('✅ Đã copy code PHP! Dán vào wp-content/mu-plugins/tiachop-seo-autofix.php','success'))">📋 Copy PHP</button>
+                </div>
+                <pre style="margin:0; padding:8px 10px; border-radius:6px; background:rgba(15,23,42,0.7); border:1px solid var(--border-subtle); font-size:11px; max-height:170px; overflow:auto; white-space:pre-wrap;">${this.esc(d.snippet_php)}</pre>
+              </div>` : ''}
+          </div>`;
+      }
+      this.toast(`✅ Đã tự sửa ${d.media_fixed} alt ảnh & ${d.posts_excerpt_fixed} mô tả bài trên WordPress!`, 'success');
+    } catch (err) {
+      if (box) box.innerHTML = `<div style="padding:10px 12px; color:#f87171; font-size:12.5px;">❌ ${this.esc(err.message)}</div>`;
+      this.toast('❌ ' + err.message, 'error');
+    } finally {
+      if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = oldHtml || '🪄 Tự Động Sửa Lỗi (WP)'; }
+    }
+  },
+
   renderAudits(list) {
     const box = document.getElementById('seo-audit-result');
     if (!box) return;
@@ -372,8 +472,12 @@ window.SeoAI = {
           <strong style="font-size:14px;">${this.esc(latest.url)}</strong>
           <div style="font-size:11.5px; color:var(--text-muted);">TTFB: <strong>${latest.ttfb_ms} ms</strong> • ${findings.length} vấn đề cần tối ưu</div>
         </div>
-        <div style="font-size:26px; font-weight:900; color:${scCol};">${latest.score}/100</div>
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          ${findings.length ? `<button class="btn btn-primary btn-sm" style="background:linear-gradient(135deg,#0284c7,#16a34a); border-color:transparent;" onclick="SeoAI.autoFixAudit(this)">🪄 Tự Động Sửa Lỗi (WP)</button>` : ''}
+          <div style="font-size:26px; font-weight:900; color:${scCol};">${latest.score}/100</div>
+        </div>
       </div>
+      <div id="seo-audit-autofix-result" style="display:none; margin-bottom:10px;"></div>
       ${findings.length ? findings.map(f => `
         <div style="padding:8px 12px; border-left:3px solid ${f.priority === 'P0' ? '#f87171' : (f.priority === 'P1' ? '#fbbf24' : '#38bdf8')}; background:var(--bg-surface); border-radius:6px; margin-bottom:6px; font-size:12.5px;">
           <strong style="color:${f.priority === 'P0' ? '#f87171' : (f.priority === 'P1' ? '#fbbf24' : '#38bdf8')};">[${this.esc(f.priority)}] ${this.esc(f.area)}:</strong> ${this.esc(f.issue)}

@@ -693,6 +693,15 @@ const App = {
       .replace(/'/g, '&#39;');
   },
 
+  async parseJsonSafe(res) {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch (_) {
+      throw new Error(res.status >= 500 ? `Máy chủ tạm gián đoạn (HTTP ${res.status})` : `Phản hồi không hợp lệ (HTTP ${res.status})`);
+    }
+  },
+
   // Bộ phân tích câu yêu cầu in tiếng Việt dùng chung cho cả Tab Tính Giá & Modal Tạo Đơn
   parsePrintText(rawText) {
     if (window.PrintParser && typeof window.PrintParser.parse === 'function') {

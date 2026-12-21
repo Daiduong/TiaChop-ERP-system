@@ -203,8 +203,12 @@ router.post('/auth/logout', (req, res) => {
 router.put('/profile', requirePartnerAuth, (req, res) => {
   try {
     const { company_name, logo_url, bank_info, email } = req.body || {};
+    const cleanLogo = String(logo_url || '').trim();
+    if (cleanLogo && !/^(https?:\/\/|\/uploads\/)/i.test(cleanLogo)) {
+      return res.status(400).json({ error: 'Link logo chỉ hỗ trợ http://, https:// hoặc /uploads/...' });
+    }
     db.prepare('UPDATE partners SET company_name = ?, logo_url = ?, bank_info = ?, email = ? WHERE id = ?')
-      .run(String(company_name || '').trim(), String(logo_url || '').trim(), String(bank_info || '').trim(), String(email || '').trim(), req.partner.id);
+      .run(String(company_name || '').trim(), cleanLogo, String(bank_info || '').trim(), String(email || '').trim(), req.partner.id);
     const updated = db.prepare('SELECT * FROM partners WHERE id = ?').get(req.partner.id);
     res.json({ success: true, partner: safePartnerProfile(updated) });
   } catch (err) {
@@ -284,7 +288,11 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
     }
 
     const orderId = `dh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const code = `DH_${Date.now().toString().slice(-8)}`;
+    let code = `DH_${Date.now().toString().slice(-8)}`;
+    for (let i = 0; i < 5; i++) {
+      if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(code)) break;
+      code = `DH_${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
+    }
     const itemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const supMap = { OFFSET: 'ncc_thanhdanh', DIGITAL: 'ncc_ngocminh', LARGE_FORMAT: 'ncc_sackim', DOCUMENT_SPIRAL: 'ncc_ttl' };
     const sizeText = calc.group === 'DOCUMENT_SPIRAL'

@@ -2,6 +2,8 @@
 const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
+const dns = require('dns');
+const net = require('net');
 
 const COMPRESSIBLE_RE = /^(text\/|application\/json|application\/javascript|application\/xml|image\/svg\+xml)/i;
 
@@ -132,10 +134,60 @@ function pruneOldLogs(db, retainDays = 90) {
   return deleted;
 }
 
+function isPrivateIpAddress(ip) {
+  let clean = String(ip || '').trim().toLowerCase();
+  if (!clean) return true;
+  if (clean.startsWith('::ffff:')) clean = clean.slice(7);
+  if (clean === '::1' || clean === '::' || clean === '0.0.0.0') return true;
+  if (net.isIPv6(clean)) {
+    return clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80') || clean === '::1';
+  }
+  if (!net.isIPv4(clean)) return true;
+  const parts = clean.split('.').map(Number);
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  return false;
+}
+
+// Chống SSRF đầy đủ: chỉ cho HTTP/HTTPS, chặn hostname nội bộ, IPv4/IPv6 riêng tư, IP dạng số/hex & DNS phân giải về IP nội bộ
+async function assertSafePublicUrlAsync(rawUrl) {
+  const parsed = new URL(String(rawUrl || '').trim());
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Chỉ hỗ trợ URL HTTP/HTTPS');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Không được phép truy cập địa chỉ nội bộ (SSRF protection)');
+  }
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+    throw new Error('Không cho phép địa chỉ IP dạng số/hex (SSRF protection)');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateIpAddress(host)) throw new Error('Không được phép truy cập IP nội bộ (SSRF protection)');
+    return parsed.toString();
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    if (!records || !records.length || records.some(r => isPrivateIpAddress(r.address))) {
+      throw new Error('Tên miền trỏ về IP nội bộ (SSRF protection)');
+    }
+  } catch (err) {
+    if (/SSRF protection/.test(err.message)) throw err;
+    throw new Error('Không phân giải được tên miền URL');
+  }
+  return parsed.toString();
+}
+
 module.exports = {
   gzipCompression,
   securityHeaders,
   createRateLimiter,
   healthCheckHandler,
-  pruneOldLogs
+  pruneOldLogs,
+  isPrivateIpAddress,
+  assertSafePublicUrlAsync
 };

@@ -157,7 +157,8 @@ Object.assign(Admin, {
         telegram_bot_token: document.getElementById('tg-debt-bot-token')?.value.trim() || '',
         telegram_chat_id: document.getElementById('tg-debt-chat-id')?.value.trim() || ''
       });
-      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ ${data.message}</span>`;
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ ${esc(data.message)}</span>`;
     } catch (err) {
       if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
     }
@@ -239,7 +240,8 @@ Object.assign(Admin, {
         gemini_api_key: document.getElementById('ai-conf-api-key')?.value.trim() || '',
         gemini_model: document.getElementById('ai-conf-model')?.value || 'gemini-4-hydrogen'
       });
-      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối thành công (${data.model}):</span> <em>"${data.reply}"</em>`;
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối thành công (${esc(data.model)}):</span> <em>"${esc(data.reply)}"</em>`;
     } catch (err) {
       if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
     }

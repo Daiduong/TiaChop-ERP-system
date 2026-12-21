@@ -14,6 +14,8 @@ const { getAIConfig } = require('./ai_assistant');
 const harness = require('./ai_harness');
 const gdrive = require('./gdrive');
 const wordpress = require('./wordpress');
+const { assertSafePublicUrlAsync } = require('./middleware');
+const { requireRole } = require('./auth');
 
 const router = express.Router();
 const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
@@ -603,6 +605,7 @@ async function downloadRemoteMediaBuffer(rawUrl, kind = 'IMAGE') {
 
   for (const url of candidates) {
     try {
+      await assertSafePublicUrlAsync(url);
       const r = await fetch(url, { redirect: 'follow' });
       if (!r.ok) continue;
       const ct = String(r.headers.get('content-type') || '').toLowerCase();
@@ -1608,7 +1611,7 @@ router.get('/overview', (req, res) => {
   }
 });
 
-router.put('/config', (req, res) => {
+router.put('/config', requireRole('ADMIN'), (req, res) => {
   try {
     const b = req.body || {};
     const up = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
@@ -1828,7 +1831,7 @@ router.post('/posts/:id/upload-media', (req, res) => {
 });
 
 // Gắn trực tiếp link Google Drive (ảnh hoặc video) vào bài viết — không cần upload qua server!
-router.post('/posts/:id/attach-link', (req, res) => {
+router.post('/posts/:id/attach-link', async (req, res) => {
   try {
     const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(req.params.id);
     if (!post) return res.status(404).json({ error: 'Không tìm thấy bài viết' });
@@ -1836,6 +1839,7 @@ router.post('/posts/:id/attach-link', (req, res) => {
     if (!/^https?:\/\//i.test(rawUrl)) {
       return res.status(400).json({ error: 'Vui lòng dán đường dẫn hợp lệ (bắt đầu bằng https://)' });
     }
+    await assertSafePublicUrlAsync(rawUrl);
     const mediaType = String(req.body?.media_type || '').toUpperCase() === 'VIDEO' ? 'VIDEO' : 'IMAGE';
     const driveId = gdrive.extractDriveFileId(rawUrl);
     const finalUrl = driveId

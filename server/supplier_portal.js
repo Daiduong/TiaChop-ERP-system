@@ -113,6 +113,9 @@ router.post('/jobs/:itemId/status', (req, res) => {
       WHERE oi.id = ? AND oi.supplier_id = ?
     `).get(req.params.itemId, sup.id);
     if (!item) return res.status(404).json({ error: 'Không tìm thấy lệnh in thuộc xưởng của bạn' });
+    if (['DELIVERING', 'COMPLETED', 'CANCELLED'].includes(item.order_status)) {
+      return res.status(400).json({ error: 'Đơn hàng đã giao / hoàn thành / hủy, không thể đảo ngược trạng thái xưởng' });
+    }
 
     let nextOrderStatus = item.order_status;
     db.transaction(() => {

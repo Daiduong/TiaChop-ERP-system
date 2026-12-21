@@ -145,6 +145,28 @@ app.use('/api/management-reports', auth.requireAuth, auth.requireRole('ADMIN', '
 app.post('/api/suppliers', auth.requireAuth, auth.requireRole('ADMIN', 'COORDINATOR'));
 app.use('/api', auth.requireAuth, auth.maskCostForSales, apiRoutes);
 
+// Đảm bảo mọi index cho các bảng được tạo sau db.js (auth, reports, supplier_debt, AI modules)
+(function ensureAllIndexes() {
+  const idxSqls = [
+    'CREATE INDEX IF NOT EXISTS idx_orders_vat_invoice ON orders(vat_invoice_id)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_created_by_user ON orders(created_by_user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_statements_customer ON statements(customer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_statement_orders_order ON statement_orders(order_id)',
+    'CREATE INDEX IF NOT EXISTS idx_supplier_statements_sup ON supplier_statements(supplier_id)',
+    'CREATE INDEX IF NOT EXISTS idx_supplier_statement_items_oi ON supplier_statement_items(order_item_id)',
+    'CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)',
+    'CREATE INDEX IF NOT EXISTS idx_job_tickets_lookup ON job_tickets(order_id, supplier_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_customer_contacts_cust ON customer_contacts(customer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_chat_conv_channel_ext ON chat_conversations(channel_id, external_user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_chat_conv_cust ON chat_conversations(customer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_seo_articles_cluster ON seo_articles(cluster_id)',
+    'CREATE INDEX IF NOT EXISTS idx_seo_audits_created ON seo_audits(created_at DESC)'
+  ];
+  for (const sql of idxSqls) {
+    try { db.exec(sql); } catch (_) {}
+  }
+})();
+
 // Đảm bảo mọi route /api/* không tồn tại trả về JSON 404 thay vì HTML index.html
 app.use('/api', (req, res) => {
   res.status(404).json({ error: `API không tồn tại: ${req.method} ${req.originalUrl}` });
