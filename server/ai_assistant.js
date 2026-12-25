@@ -20,6 +20,24 @@ Quy tắc:
 - Thời gian giao hàng tiêu chuẩn: 5 - 7 ngày làm việc kể từ ngày chốt đơn & duyệt file (in nhanh KTS có thể hỗ trợ sớm hơn).
 - Không tự bịa giá cố định nếu chưa có giá từ hệ thống; nếu đã đủ thông số, viết câu trả lời gọn gàng để hệ thống tự điền mức giá tham khảo.`;
 
+const NO_SELF_QUOTE_SYSTEM_PROMPT = `Bạn là Trợ lý Tiếp Nhận Yêu Cầu In Ấn của Công ty TNHH TM DV In Tia Chớp (TP.HCM).
+Nhiệm vụ: Đọc đoạn hội thoại với khách hàng (Facebook Messenger / Zalo), nhận diện nhu cầu in ấn, trích xuất thông số kỹ thuật vào JSON và soạn "reply_draft" lịch sự, tự nhiên bằng tiếng Việt (xưng "em", gọi khách là "anh/chị").
+
+QUY TẮC CẤM TỰ BÁO GIÁ TUYỆT ĐỐI (BẮT BUỘC):
+1. TUYỆT ĐỐI KHÔNG ĐƯỢC tính giá, ước lượng giá, hay nhắc tới BẤT KỲ con số tiền tệ, đơn giá, tổng tiền, chiết khấu, thuế VAT, khoảng giá hay mức giá tham khảo nào trong "reply_draft" (cấm các từ như: đ, đồng, VNĐ, k, ngàn, triệu, khoảng X, tầm X, giá từ...).
+2. Nếu chưa phát hiện rõ sản phẩm/quy cách hoặc còn thiếu thông số bắt buộc (như kích thước, số lượng, chất liệu giấy/decal, số mặt in), hãy liệt kê đầy đủ các mục còn thiếu vào "missing_info" và trong "reply_draft" chỉ chào hỏi lịch sự (nếu là lượt đầu) rồi hỏi khách các thông tin còn thiếu đó.
+3. Nếu đã thu thập đủ thông tin để tính giá ("missing_info" rỗng), trong "reply_draft" chỉ xác nhận lại thông số khách đã cung cấp (KHÔNG kèm giá) và thông báo đã chuyển bộ phận Admin/Kinh doanh kiểm tra để báo giá chính xác cho anh/chị trong ít phút.`;
+
+let geminiClientFactory = null;
+
+function setGeminiClientFactory(factoryFn) {
+  geminiClientFactory = typeof factoryFn === 'function' ? factoryFn : null;
+}
+
+function resetGeminiClientFactory() {
+  geminiClientFactory = null;
+}
+
 function initAISettings() {
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   ins.run('gemini_api_key', '');
@@ -338,9 +356,45 @@ function computeAutoPrice(extracted, customerId = null) {
   return null;
 }
 
+function normalizeNoSelfQuoteMissingInfo(parsed, normalizedItems) {
+  const hasExplicitArray = Array.isArray(parsed.missing_info);
+  const normalized = hasExplicitArray
+    ? parsed.missing_info.map(s => String(s || '').trim()).filter(Boolean)
+    : [];
+
+  if (!parsed.detected) {
+    parsed.missing_info = normalized;
+    return parsed.missing_info;
+  }
+
+  if (!hasExplicitArray) {
+    const topQty = Math.max(0, Math.round(Number(parsed.quantity) || 0));
+    const itemsHaveQty = Array.isArray(normalizedItems) && normalizedItems.some(it => (Number(it.quantity) || 0) > 0);
+    if (topQty <= 0 && !itemsHaveQty) {
+      normalized.push('Số lượng');
+    }
+
+    const w = parseFloat(parsed.width_mm) || 0;
+    const h = parseFloat(parsed.height_mm) || 0;
+    const itemHasDims = Array.isArray(normalizedItems) && normalizedItems.some(it => (parseFloat(it.width_mm) || 0) > 0 && (parseFloat(it.height_mm) || 0) > 0);
+    const refText = `${parsed.product_name || ''} ${parsed.specs || ''} ${(normalizedItems || []).map(i => `${i.product_name || ''} ${i.specs || ''}`).join(' ')}`.toLowerCase();
+    const hasStandardSize = /\b(?:a3|a4|a5|a6)\b/i.test(refText)
+      || /\d+(?:[.,]\d+)?\s*[x×*]\s*\d+(?:[.,]\d+)?/i.test(refText)
+      || /namecard|danh thiếp|card visit|folder|bìa hồ sơ/i.test(refText);
+    const needsDims = !hasStandardSize;
+    if (needsDims && (w <= 0 || h <= 0) && !itemHasDims) {
+      normalized.push('Kích thước');
+    }
+  }
+
+  parsed.missing_info = [...new Set(normalized)];
+  return parsed.missing_info;
+}
+
 async function analyzeConversationWithGemini(messages, fallbackAnalyzer, options = {}) {
   const cfg = getAIConfig();
-  if (!cfg.gemini_api_key) {
+  const noSelfQuote = Boolean(options && options.noSelfQuote);
+  if (!cfg.gemini_api_key && !geminiClientFactory) {
     return { source: 'RULES', ai_configured: false, data: fallbackAnalyzer() };
   }
 
@@ -360,6 +414,10 @@ async function analyzeConversationWithGemini(messages, fallbackAnalyzer, options
       : `[NHÂN VIÊN SHOP / AUTO-REPLY]: ${msgTxt}`;
   }).join('\n');
 
+  const noQuoteRule = noSelfQuote
+    ? `\n4. CHẾ ĐỘ CHỐNG TỰ BÁO GIÁ: TUYỆT ĐỐI KHÔNG đưa bất kỳ con số tiền tệ, đơn giá, tổng tiền, % giảm giá, VAT hay khoảng giá ước lượng nào vào "reply_draft". Chỉ chào khách, hỏi các thông tin còn thiếu trong "missing_info", hoặc xác nhận đã ghi nhận đủ thông tin để chuyển Admin báo giá.`
+    : '';
+
   const prompt = `Danh mục giấy hiện có tại xưởng: ${papers.map(p => `${p.code} (${p.name})`).join(', ') || 'C150, C200, C250, C300, F80, DECAL'}.
 Một số sản phẩm mẫu phổ biến: ${presets.map(p => `${p.name} [${p.width}x${p.height}mm, ĐVT: ${p.unit}]`).join('; ') || 'Sticker Decal, Namecard C300, Tờ rơi A5, Catalogue A4'}.
 
@@ -371,16 +429,19 @@ ${transcript}
 QUY TẮC PHÂN BIỆT VAI TRÒ BẮT BUỘC:
 1. CHỈ trích xuất nhu cầu in ấn, thông số, số lượng, file/ảnh đính kèm từ các dòng bắt đầu bằng [KHÁCH HÀNG].
 2. Các dòng [NHÂN VIÊN SHOP / AUTO-REPLY] là tin nhắn do bên mình / hệ thống tự động gửi đi — CHỈ dùng để biết Shop đã hỏi hoặc đã trả lời những gì rồi nhằm tránh hỏi lặp lại; TUYỆT ĐỐI KHÔNG hiểu nhầm ảnh/file hoặc nội dung do Shop gửi là do Khách gửi!
-3. Trong "reply_draft", chỉ phản hồi dựa trên nội dung [KHÁCH HÀNG] đã nhắn (VD: nếu khách chỉ nhắn "Giá in màu" mà chưa gửi file hay ảnh, tuyệt đối không nói "đã nhận được hình ảnh anh/chị gửi").
+3. Trong "reply_draft", chỉ phản hồi dựa trên nội dung [KHÁCH HÀNG] đã nhắn (VD: nếu khách chỉ nhắn "Giá in màu" mà chưa gửi file hay ảnh, tuyệt đối không nói "đã nhận được hình ảnh anh/chị gửi").${noQuoteRule}
 
 Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu cầu.
 QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file in khác nhau (VD: Menu Card 5 món 30 tờ, Menu Card 12 món 5 tờ, Tag giáng sinh, Thiệp, Tentcard...), BẮT BUỘC tách từng món thành 1 phần tử riêng biệt trong mảng "items" (mỗi món có tên, kích thước, số lượng, đơn vị, quy cách riêng — KHÔNG gộp chung nhiều món vào 1 dòng!). Nếu khách chỉ đặt 1 món thì mảng "items" chứa đúng 1 phần tử đó.`;
 
   try {
-    const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+    const ai = geminiClientFactory ? geminiClientFactory(cfg) : new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+    const systemInstruction = noSelfQuote
+      ? NO_SELF_QUOTE_SYSTEM_PROMPT
+      : (cfg.gemini_system_prompt || DEFAULT_SYSTEM_PROMPT);
     const interaction = await ai.interactions.create({
       model: cfg.gemini_model,
-      system_instruction: cfg.gemini_system_prompt || DEFAULT_SYSTEM_PROMPT,
+      system_instruction: systemInstruction,
       input: prompt,
       response_format: {
         type: 'text',
@@ -409,6 +470,24 @@ QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file 
           is_rush: !!parsed.is_rush,
           specs: parsed.specs || ''
         }] : []);
+
+    if (noSelfQuote) {
+      const normalizedItems = rawItems.map(it => ({
+        ...it,
+        product_name: String(it.product_name || parsed.product_name || 'Ấn phẩm in ấn').trim(),
+        quantity: Math.max(0, Math.round(Number(it.quantity) || 0)),
+        unit: String(it.unit || 'cái').trim(),
+        specs: String(it.specs || '').trim()
+      }));
+      parsed.items = normalizedItems;
+      normalizeNoSelfQuoteMissingInfo(parsed, normalizedItems);
+      return {
+        source: 'GEMINI',
+        model: cfg.gemini_model,
+        ai_configured: true,
+        data: parsed
+      };
+    }
 
     const { getPortalDeliveryConfig } = require('./tiers');
     const pdCfg = getPortalDeliveryConfig();
@@ -509,6 +588,9 @@ module.exports = {
   router,
   getAIConfig,
   analyzeConversationWithGemini,
+  setGeminiClientFactory,
+  resetGeminiClientFactory,
+  NO_SELF_QUOTE_SYSTEM_PROMPT,
   ALLOWED_MODELS
 };
 

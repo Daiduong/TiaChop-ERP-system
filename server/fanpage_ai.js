@@ -16,6 +16,7 @@ const gdrive = require('./gdrive');
 const wordpress = require('./wordpress');
 const { assertSafePublicUrlAsync } = require('./middleware');
 const { requireRole } = require('./auth');
+const telegramBot = require('./telegram_bot');
 
 const router = express.Router();
 const MEDIA_DIR = path.join(__dirname, '..', 'uploads', 'fanpage');
@@ -1089,88 +1090,63 @@ async function syncPostMetricsFromFacebook({ force = false } = {}) {
 // ==========================================
 // 6D. #5 TELEGRAM INTERACTIVE HITL (DUYỆT / ĐĂNG / TỪ CHỐI 1-CLICK NGAY TRÊN TELEGRAM)
 // ==========================================
-let tgUpdateOffset = 0;
-let tgPollingBusy = false;
+async function handleFanpageTelegramCallback(cb) {
+  if (!cb || !cb.data) return;
+  const tgCfg = telegramBot.getTelegramConfig();
+  const allowedChatId = String(tgCfg.chatId || '').trim();
+  if (!allowedChatId) return;
+  const chatId = String(cb.message?.chat?.id || '');
+  if (chatId !== allowedChatId) return;
+
+  const m = String(cb.data).match(/^(fp_pub|fp_app|fp_rej):(.+)$/);
+  if (!m) return;
+  const [, action, postId] = m;
+  const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
+  const actor = cb.from?.first_name ? `Telegram (${cb.from.first_name})` : 'Telegram Admin';
+
+  let answerText = '';
+  let statusLine = '';
+  if (!post) {
+    answerText = 'Không tìm thấy bài viết (có thể đã bị xóa).';
+  } else if (action === 'fp_rej') {
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'REJECTED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(post.id);
+    logAgent('PUBLISHER', '❌ Từ chối bài từ Telegram', `${post.title} (${actor})`);
+    answerText = 'Đã từ chối bài viết!';
+    statusLine = `\n\n❌ <b>ĐÃ TỪ CHỐI</b> bởi ${actor}`;
+  } else if (action === 'fp_app') {
+    const sched = post.scheduled_at || getVnNow().toISOString().slice(0, 16);
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(sched, actor, post.id);
+    logAgent('PUBLISHER', '✅ Duyệt hẹn giờ từ Telegram', `${post.title} → ${sched} (${actor})`);
+    answerText = `Đã duyệt hẹn đăng lúc ${sched.replace('T', ' ')}!`;
+    statusLine = `\n\n✅ <b>ĐÃ DUYỆT HẸN ĐĂNG</b> lúc ${sched.replace('T', ' ')} (${actor})`;
+  } else if (action === 'fp_pub') {
+    db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(actor, post.id);
+    try {
+      const pub = await publishPostToFacebook(post.id);
+      answerText = `🚀 Đã đăng lên ${pub.published_pages || 1} Fanpage!`;
+      statusLine = `\n\n🚀 <b>ĐÃ DUYỆT & ĐĂNG THÀNH CÔNG</b> lên ${pub.published_pages || 1}/${pub.total_pages || 1} Fanpage (${actor})`;
+    } catch (pubErr) {
+      answerText = `Lỗi đăng FB: ${pubErr.message.slice(0, 120)}`;
+      statusLine = `\n\n⚠️ <b>ĐĂNG FB LỖI:</b> ${pubErr.message}`;
+    }
+  }
+
+  await telegramBot.answerCallbackQuery(cb.id, answerText, { show_alert: false }).catch(() => {});
+
+  if (statusLine && cb.message?.message_id) {
+    const baseText = cb.message.text || `Bài: ${post?.title || postId}`;
+    await telegramBot.editMessageText(allowedChatId, cb.message.message_id, `${baseText}${statusLine}`, {
+      parse_mode: 'HTML'
+    }).catch(() => {});
+  }
+}
+
+telegramBot.registerCallbackHandler('fp_', handleFanpageTelegramCallback);
 
 async function pollTelegramHitlCallbacks() {
-  if (tgPollingBusy) return;
-  const cfg = getFanpageSettings();
-  if (!cfg.telegram_bot_token || !cfg.telegram_chat_id) return;
-  tgPollingBusy = true;
-  try {
-    const token = cfg.telegram_bot_token;
-    const allowedChatId = String(cfg.telegram_chat_id).trim();
-    const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=0&limit=10&allowed_updates=${encodeURIComponent('["callback_query"]')}${tgUpdateOffset ? `&offset=${tgUpdateOffset}` : ''}`;
-    const r = await fetch(url);
-    const data = await r.json().catch(() => null);
-    if (!r.ok || !data?.ok || !Array.isArray(data.result)) return;
-
-    for (const upd of data.result) {
-      if (upd.update_id >= tgUpdateOffset) tgUpdateOffset = upd.update_id + 1;
-      const cb = upd.callback_query;
-      if (!cb || !cb.data) continue;
-      const chatId = String(cb.message?.chat?.id || '');
-      if (chatId !== allowedChatId) continue;
-
-      const m = String(cb.data).match(/^(fp_pub|fp_app|fp_rej):(.+)$/);
-      if (!m) continue;
-      const [, action, postId] = m;
-      const post = db.prepare('SELECT * FROM fanpage_ai_posts WHERE id = ?').get(postId);
-      const actor = cb.from?.first_name ? `Telegram (${cb.from.first_name})` : 'Telegram Admin';
-
-      let answerText = '';
-      let statusLine = '';
-      if (!post) {
-        answerText = 'Không tìm thấy bài viết (có thể đã bị xóa).';
-      } else if (action === 'fp_rej') {
-        db.prepare("UPDATE fanpage_ai_posts SET status = 'REJECTED', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(post.id);
-        logAgent('PUBLISHER', '❌ Từ chối bài từ Telegram', `${post.title} (${actor})`);
-        answerText = 'Đã từ chối bài viết!';
-        statusLine = `\n\n❌ <b>ĐÃ TỪ CHỐI</b> bởi ${actor}`;
-      } else if (action === 'fp_app') {
-        const sched = post.scheduled_at || getVnNow().toISOString().slice(0, 16);
-        db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', scheduled_at = ?, approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-          .run(sched, actor, post.id);
-        logAgent('PUBLISHER', '✅ Duyệt hẹn giờ từ Telegram', `${post.title} → ${sched} (${actor})`);
-        answerText = `Đã duyệt hẹn đăng lúc ${sched.replace('T', ' ')}!`;
-        statusLine = `\n\n✅ <b>ĐÃ DUYỆT HẸN ĐĂNG</b> lúc ${sched.replace('T', ' ')} (${actor})`;
-      } else if (action === 'fp_pub') {
-        db.prepare("UPDATE fanpage_ai_posts SET status = 'APPROVED', approved_by = ?, fb_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-          .run(actor, post.id);
-        try {
-          const pub = await publishPostToFacebook(post.id);
-          answerText = `🚀 Đã đăng lên ${pub.published_pages || 1} Fanpage!`;
-          statusLine = `\n\n🚀 <b>ĐÃ DUYỆT & ĐĂNG THÀNH CÔNG</b> lên ${pub.published_pages || 1}/${pub.total_pages || 1} Fanpage (${actor})`;
-        } catch (pubErr) {
-          answerText = `Lỗi đăng FB: ${pubErr.message.slice(0, 120)}`;
-          statusLine = `\n\n⚠️ <b>ĐĂNG FB LỖI:</b> ${pubErr.message}`;
-        }
-      }
-
-      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ callback_query_id: cb.id, text: answerText, show_alert: false })
-      }).catch(() => {});
-
-      if (statusLine && cb.message?.message_id) {
-        const baseText = cb.message.text || `Bài: ${post?.title || postId}`;
-        await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: allowedChatId,
-            message_id: cb.message.message_id,
-            text: `${baseText}${statusLine}`,
-            parse_mode: 'HTML'
-          })
-        }).catch(() => {});
-      }
-    }
-  } catch (_) {
-  } finally {
-    tgPollingBusy = false;
-  }
+  return telegramBot.pollOnce();
 }
 
 // ==========================================
@@ -1519,13 +1495,15 @@ function startFanpageAIScheduler() {
   };
 
   let schedulerTickCount = 0;
-  setTimeout(tick, 20000);
-  setInterval(tick, 5 * 60 * 1000);
-  // #5 Telegram Interactive HITL: lắng nghe nút bấm Duyệt / Đăng ngay trên Telegram mỗi 6 giây
-  setInterval(() => { pollTelegramHitlCallbacks().catch(() => {}); }, 6000);
+  const initTickTimer = setTimeout(tick, 20000);
+  if (initTickTimer.unref) initTickTimer.unref();
+  const mainTickTimer = setInterval(tick, 5 * 60 * 1000);
+  if (mainTickTimer.unref) mainTickTimer.unref();
+  // #5 Telegram Interactive HITL: dùng bộ điều phối Telegram thống nhất (hỗ trợ cả fp_* và CSKH AI)
+  telegramBot.startPolling(6000);
 
   // Tự phục hồi Durable Workflow & Video đang chạy dở nếu server vừa restart
-  setTimeout(async () => {
+  const recoverTimer = setTimeout(async () => {
     try {
       const stuckRuns = db.prepare("SELECT id FROM ai_workflow_runs WHERE status = 'RUNNING' AND retry_count < 2 LIMIT 2").all();
       for (const r of stuckRuns) {
@@ -1539,6 +1517,7 @@ function startFanpageAIScheduler() {
       }
     } catch (_) {}
   }, 12000);
+  if (recoverTimer.unref) recoverTimer.unref();
 }
 
 // ==========================================

@@ -16,6 +16,25 @@ const { db } = require('./db');
 
 const CHANNEL_ID = 'channel_zalo_personal';
 
+let incomingCustomerHandler = null;
+let customZaloSender = null;
+
+function setIncomingCustomerHandler(fn) {
+  incomingCustomerHandler = typeof fn === 'function' ? fn : null;
+}
+
+function resetIncomingCustomerHandler() {
+  incomingCustomerHandler = null;
+}
+
+function setZaloSender(fn) {
+  customZaloSender = typeof fn === 'function' ? fn : null;
+}
+
+function resetZaloSender() {
+  customZaloSender = null;
+}
+
 const state = {
   status: 'DISCONNECTED', // DISCONNECTED | QR_READY | SCANNED | CONNECTING | CONNECTED | ERROR
   qrImage: null,
@@ -188,17 +207,21 @@ function upsertZaloConversation({ convKey, convName, avatar, preview, isSelf, is
     const msgId = generateId('zmsg');
     const senderType = isSelf ? 'AGENT' : 'CUSTOMER';
 
-    db.prepare(`
+    const r = db.prepare(`
       INSERT OR IGNORE INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, status, mid)
       VALUES (?, ?, ?, ?, ?, ?, 'SENT', ?)
     `).run(msgId, convId, senderType, senderName, text, attachments.length ? JSON.stringify(attachments) : null, mid);
+
+    return { convId, msgId, inserted: r.changes > 0 };
   } catch (dbErr) {
     console.warn('[Zalo CSKH save message]', dbErr.message);
+    return { convId: null, msgId: null, inserted: false };
   }
 }
 
-function handleIncomingMessage(api, msg) {
+async function handleIncomingMessage(api, msg) {
   try {
+    if (!msg) return;
     const isGroup = msg.type === ThreadType.Group;
     const isUser = msg.type === ThreadType.User;
     if (!isUser && !isGroup) return;
@@ -217,43 +240,56 @@ function handleIncomingMessage(api, msg) {
 
     if (isGroup) {
       const senderUid = String(msg.data?.uidFrom || '');
-      Promise.all([
+      const [groupProfile, memberProfile] = await Promise.all([
         resolveZaloGroup(api, threadId),
         isSelf
           ? Promise.resolve({ name: state.account?.name || 'Zalo Tia Chớp' })
           : (fallbackName ? Promise.resolve({ name: fallbackName }) : resolveZaloUser(api, senderUid, ''))
-      ]).then(([groupProfile, memberProfile]) => {
-        const memberName = memberProfile?.name || fallbackName || 'Thành viên nhóm';
-        const convName = `[Nhóm] ${groupProfile.name}`;
-        upsertZaloConversation({
-          convKey: `grp_${threadId}`,
-          convName,
-          avatar: groupProfile.avatar,
-          preview: `${memberName}: ${previewBody}`,
-          isSelf,
-          isGroup: true,
-          senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : memberName,
-          text,
-          attachments,
-          mid
-        });
-      }).catch(() => {});
-    } else {
-      resolveZaloUser(api, threadId, fallbackName).then(profile => {
-        upsertZaloConversation({
-          convKey: threadId,
-          convName: profile.name,
-          avatar: profile.avatar,
-          preview: previewBody,
-          isSelf,
-          isGroup: false,
-          senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : profile.name,
-          text,
-          attachments,
-          mid
-        });
-      }).catch(() => {});
+      ]);
+      const memberName = memberProfile?.name || fallbackName || 'Thành viên nhóm';
+      const convName = `[Nhóm] ${groupProfile.name}`;
+      return upsertZaloConversation({
+        convKey: `grp_${threadId}`,
+        convName,
+        avatar: groupProfile.avatar,
+        preview: `${memberName}: ${previewBody}`,
+        isSelf,
+        isGroup: true,
+        senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : memberName,
+        text,
+        attachments,
+        mid
+      });
     }
+
+    const profile = await resolveZaloUser(api, threadId, fallbackName);
+    const upRes = upsertZaloConversation({
+      convKey: threadId,
+      convName: profile.name,
+      avatar: profile.avatar,
+      preview: previewBody,
+      isSelf,
+      isGroup: false,
+      senderName: isSelf ? (state.account?.name || 'Zalo Tia Chớp') : profile.name,
+      text,
+      attachments,
+      mid
+    });
+
+    if (!isSelf && !isGroup && upRes && upRes.inserted && incomingCustomerHandler) {
+      try {
+        await incomingCustomerHandler({
+          conversationId: upRes.convId,
+          messageId: upRes.msgId,
+          platform: 'ZALO',
+          channelId: CHANNEL_ID,
+          isHistorical: false
+        });
+      } catch (hookErr) {
+        console.warn('[Zalo CSKH incoming handler]', hookErr.message);
+      }
+    }
+    return upRes;
   } catch (err) {
     console.warn('[Zalo CSKH message handler]', err.message);
   }
@@ -297,7 +333,11 @@ async function attachApi(api, credsToSave = null) {
       .run(uid, `Zalo: ${name}`, JSON.stringify(state.account), CHANNEL_ID);
   }
 
-  api.listener.on('message', msg => handleIncomingMessage(api, msg));
+  api.listener.on('message', msg => {
+    Promise.resolve(handleIncomingMessage(api, msg)).catch(err => {
+      console.warn('[Zalo CSKH listener]', err?.message || err);
+    });
+  });
   api.listener.on('closed', (code, reason) => {
     console.warn(`[Zalo Listener] Đã đóng kết nối (${code}): ${reason || ''}`);
     if (state.api === api && state.status === 'CONNECTED') {
@@ -464,6 +504,9 @@ function disconnect() {
 }
 
 async function sendTextMessage(senderId, text) {
+  if (customZaloSender) {
+    return await customZaloSender(String(senderId || ''), String(text));
+  }
   if (!state.api || state.status !== 'CONNECTED') {
     throw new Error('Zalo cá nhân chưa được kết nối. Vui lòng vào Quản Trị → Kênh Kết Nối để quét mã QR.');
   }
@@ -494,6 +537,12 @@ module.exports = {
   reconnectSaved,
   disconnect,
   sendTextMessage,
-  getStatus
+  getStatus,
+  handleIncomingMessage,
+  upsertZaloConversation,
+  setIncomingCustomerHandler,
+  resetIncomingCustomerHandler,
+  setZaloSender,
+  resetZaloSender
 };
 

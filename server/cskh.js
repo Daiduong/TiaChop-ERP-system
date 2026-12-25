@@ -103,6 +103,119 @@ function initCSKHTables() {
 }
 initCSKHTables();
 
+const cskhAiIntake = require('./cskh_ai_intake');
+cskhAiIntake.initIntakeSchema();
+
+let customMessengerSender = null;
+function setMessengerSender(fn) {
+  customMessengerSender = typeof fn === 'function' ? fn : null;
+}
+function resetMessengerSender() {
+  customMessengerSender = null;
+}
+
+async function sendFacebookTextMessage(channelOrId, psid, text) {
+  let channel = null;
+  if (channelOrId && typeof channelOrId === 'object') {
+    channel = channelOrId;
+  } else if (typeof channelOrId === 'string' && channelOrId.trim()) {
+    channel = getFbChannelById(channelOrId.trim()) || getFbChannel();
+  } else {
+    channel = getFbChannel();
+  }
+
+  const recipientId = String(psid || '');
+  const msgText = String(text || '');
+
+  if (customMessengerSender) {
+    try {
+      const r = await customMessengerSender({ channel, psid: recipientId, text: msgText });
+      if (!r || typeof r !== 'object') {
+        return { ok: Boolean(r), messageId: null, warning: null, error: r ? null : 'Gửi Messenger thất bại' };
+      }
+      if (r.error) {
+        return { ok: false, messageId: null, warning: r.error, error: r.error };
+      }
+      return {
+        ok: r.ok !== undefined ? Boolean(r.ok) : true,
+        messageId: r.messageId || r.message_id || null,
+        warning: r.warning || null,
+        error: null
+      };
+    } catch (e) {
+      return { ok: false, messageId: null, warning: e.message, error: e.message };
+    }
+  }
+
+  if (recipientId.startsWith('sim_')) {
+    return {
+      ok: true,
+      messageId: `sim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      warning: null,
+      error: null
+    };
+  }
+
+  if (!channel?.access_token) {
+    const warn = 'Chưa cấu hình Page Access Token nên tin chưa được gửi tới khách.';
+    return { ok: false, messageId: null, warning: warn, error: warn };
+  }
+
+  try {
+    const payload = { recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text: msgText } };
+    let r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payload });
+    // Nếu một ứng dụng khác (Meta AI Agent / Page Inbox) đang giữ quyền thread → tự động tiếp quản rồi gửi lại
+    if (r.error && (r.error.code === 10 || /thread|kiểm soát/i.test(r.error.message || ''))) {
+      await graph('/me/take_thread_control', channel.access_token, {
+        method: 'POST',
+        body: { recipient: { id: recipientId }, metadata: 'ERP Tia Chop takeover' }
+      }).catch(() => null);
+      r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payload });
+    }
+    if (r.error) {
+      return { ok: false, messageId: null, warning: r.error.message, error: r.error.message };
+    }
+    return {
+      ok: true,
+      messageId: r.message_id ? String(r.message_id) : null,
+      warning: null,
+      error: null
+    };
+  } catch (e) {
+    const warn = 'Không kết nối được Facebook: ' + e.message;
+    return { ok: false, messageId: null, warning: warn, error: warn };
+  }
+}
+
+cskhAiIntake.setChannelSender(async ({ platform, channelId, conversationId, senderId, text }) => {
+  const p = String(platform || '').toUpperCase();
+  if (p === 'FACEBOOK') {
+    let ch = channelId ? getFbChannelById(channelId) : null;
+    if (!ch && conversationId) {
+      const conv = db.prepare('SELECT channel_id FROM chat_conversations WHERE id = ?').get(conversationId);
+      if (conv?.channel_id) ch = getFbChannelById(conv.channel_id);
+    }
+    if (!ch) ch = getFbChannel();
+    return await sendFacebookTextMessage(ch, senderId, text);
+  }
+  if (p === 'ZALO') {
+    try {
+      const r = await zaloPersonal.sendTextMessage(senderId, text);
+      return {
+        ok: true,
+        messageId: r?.msgId ? String(r.msgId) : (r?.messageId || r?.message_id || null),
+        warning: null,
+        error: null
+      };
+    } catch (e) {
+      return { ok: false, messageId: null, warning: e.message, error: e.message };
+    }
+  }
+  return { ok: false, messageId: null, warning: null, error: `Kênh không hỗ trợ: ${platform}` };
+});
+
+zaloPersonal.setIncomingCustomerHandler((evt) => cskhAiIntake.onIncomingCustomerMessage(evt));
+
 function generateId(prefix = 'cskh') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -222,6 +335,7 @@ webhook.post('/facebook', async (req, res) => {
       INSERT OR IGNORE INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, attachments, suggested_order_data, mid)
       VALUES (?, ?, 'CUSTOMER', ?, ?, ?, ?, ?)
     `);
+    const pendingIntakeEvents = [];
 
     for (const entry of body.entry) {
       const channel = getFbChannel(entry.id);
@@ -271,13 +385,18 @@ webhook.post('/facebook', async (req, res) => {
         db.transaction(() => {
           let convId = existing?.id;
           if (!convId) {
+            const recheck = db.prepare("SELECT id FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ?").get(psid);
+            convId = recheck?.id;
+          }
+          if (!convId) {
             convId = generateId('conv');
             db.prepare(`
               INSERT INTO chat_conversations (id, channel_id, platform, sender_id, sender_name, sender_avatar, last_message, last_message_at, unread_count)
               VALUES (?, ?, 'FACEBOOK', ?, ?, ?, ?, CURRENT_TIMESTAMP, 0)
             `).run(convId, channel.id, psid, senderName, senderAvatar, text);
           }
-          const r = insertMsg.run(generateId('msg'), convId, senderName, text, attachments,
+          const msgId = generateId('msg');
+          const r = insertMsg.run(msgId, convId, senderName, text, attachments,
             suggested ? JSON.stringify(suggested) : null, msg.mid || null);
           if (r.changes === 0) return; // webhook gửi lại → đã xử lý rồi
           db.prepare(`
@@ -289,10 +408,22 @@ webhook.post('/facebook', async (req, res) => {
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
           `).run(text, senderName, senderName, senderAvatar, senderAvatar, convId);
+          pendingIntakeEvents.push({
+            conversationId: convId,
+            messageId: msgId,
+            platform: 'FACEBOOK',
+            channelId: channel.id,
+            isHistorical: false
+          });
         })();
       }
     }
     res.status(200).send('EVENT_RECEIVED');
+    for (const evt of pendingIntakeEvents) {
+      Promise.resolve(cskhAiIntake.onIncomingCustomerMessage(evt)).catch(err => {
+        console.warn('[CSKH AI Webhook Intake]', err.message);
+      });
+    }
   } catch (err) {
     console.error('Lỗi tiếp nhận Webhook Facebook:', err.message);
     res.sendStatus(500); // Meta sẽ gửi lại; mid chống trùng
@@ -362,8 +493,14 @@ router.get('/conversations', (req, res) => {
   try {
     const { status, platform, q, unread_only, channel_id } = req.query;
     let query = `
-      SELECT c.*, cust.name as customer_name, cust.code as customer_code, cust.phone as customer_phone,
-             ch.name as channel_name, ch.page_id as channel_page_id
+      SELECT c.*,
+             COALESCE(c.ai_intake_state, 'IDLE') AS ai_intake_state,
+             COALESCE(c.ai_paused, 0) AS ai_paused,
+             cust.name as customer_name, cust.code as customer_code, cust.phone as customer_phone,
+             ch.name as channel_name, ch.page_id as channel_page_id,
+             (SELECT qr.id FROM cskh_quote_requests qr WHERE qr.conversation_id = c.id AND qr.status IN ('PENDING_PRICE', 'SEND_FAILED') ORDER BY qr.created_at DESC, qr.rowid DESC LIMIT 1) AS pending_quote_id,
+             (SELECT qr.quote_code FROM cskh_quote_requests qr WHERE qr.conversation_id = c.id AND qr.status IN ('PENDING_PRICE', 'SEND_FAILED') ORDER BY qr.created_at DESC, qr.rowid DESC LIMIT 1) AS pending_quote_code,
+             (SELECT qr.status FROM cskh_quote_requests qr WHERE qr.conversation_id = c.id AND qr.status IN ('PENDING_PRICE', 'SEND_FAILED') ORDER BY qr.created_at DESC, qr.rowid DESC LIMIT 1) AS pending_quote_status
       FROM chat_conversations c
       LEFT JOIN customers cust ON c.customer_id = cust.id
       LEFT JOIN chat_channels ch ON c.channel_id = ch.id
@@ -469,29 +606,16 @@ router.post('/conversations/:id/reply', async (req, res) => {
     let warning = null;
     let fbMid = null;
 
-    if (conv.sender_id.startsWith('sim_')) {
+    if (conv.sender_id.startsWith('sim_') && !(conv.platform === 'FACEBOOK' && customMessengerSender)) {
       status = 'SENT';
     } else if (conv.platform === 'FACEBOOK') {
       const channel = (conv.channel_id ? getFbChannelById(conv.channel_id) : null) || getFbChannel();
-      if (!channel?.access_token) {
-        status = 'FAILED'; warning = 'Chưa cấu hình Page Access Token nên tin chưa được gửi tới khách.';
-      } else {
-        try {
-          const payload = { recipient: { id: conv.sender_id }, messaging_type: 'RESPONSE', message: { text } };
-          let r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payload });
-          // Nếu một ứng dụng khác (Meta AI Agent / Page Inbox) đang giữ quyền thread → tự động tiếp quản rồi gửi lại
-          if (r.error && (r.error.code === 10 || /thread|kiểm soát/i.test(r.error.message || ''))) {
-            await graph('/me/take_thread_control', channel.access_token, {
-              method: 'POST',
-              body: { recipient: { id: conv.sender_id }, metadata: 'ERP Tia Chop takeover' }
-            }).catch(() => null);
-            r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payload });
-          }
-          if (r.error) { status = 'FAILED'; warning = r.error.message; }
-          else if (r.message_id) { fbMid = String(r.message_id); }
-        } catch (e) {
-          status = 'FAILED'; warning = 'Không kết nối được Facebook: ' + e.message;
-        }
+      const sendRes = await sendFacebookTextMessage(channel, conv.sender_id, text);
+      if (!sendRes.ok) {
+        status = 'FAILED';
+        warning = sendRes.warning || sendRes.error;
+      } else if (sendRes.messageId && !String(sendRes.messageId).startsWith('sim_')) {
+        fbMid = String(sendRes.messageId);
       }
     } else if (conv.platform === 'ZALO') {
       try {
@@ -824,6 +948,80 @@ router.post('/conversations/:id/ai-quote-vietqr', async (req, res) => {
   }
 });
 
+// -----------------------------------------------------------------------------
+// 3C. API AI AUTO-INTAKE & ADMIN BÁO GIÁ (TELEGRAM / ERP CSKH)
+// -----------------------------------------------------------------------------
+router.get('/ai-intake/config', (req, res) => {
+  try {
+    res.json(cskhAiIntake.getIntakeConfig());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/ai-intake/config', requireRole('ADMIN'), (req, res) => {
+  try {
+    res.json(cskhAiIntake.setIntakeConfig(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/quote-requests', (req, res) => {
+  try {
+    res.json(cskhAiIntake.listQuoteRequests(req.query || {}));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/quote-requests/:id/quote', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = await cskhAiIntake.submitAdminQuote(req.params.id, {
+      adminPrice: body.admin_price ?? body.adminPrice,
+      adminNote: body.admin_note ?? body.adminNote ?? '',
+      customMessage: body.custom_message ?? body.customMessage ?? '',
+      quotedVia: 'ERP_UI',
+      quotedBy: req.user?.username || req.user?.full_name || 'admin'
+    });
+    if (!result.ok) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Không thể gửi báo giá', ...result });
+    }
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/quote-requests/:id/cancel', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const actor = req.user?.username || req.user?.full_name || 'admin';
+    const result = await cskhAiIntake.cancelQuoteRequest(req.params.id, {
+      cancelledBy: actor,
+      actor
+    });
+    if (!result.ok) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Không thể hủy yêu cầu', ...result });
+    }
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/conversations/:id/ai-pause', (req, res) => {
+  try {
+    const result = cskhAiIntake.setConversationAiPaused(req.params.id, Boolean(req.body?.paused));
+    if (!result.ok) {
+      return res.status(result.statusCode || 400).json({ error: result.error || 'Không thể cập nhật trạng thái AI' });
+    }
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ---- Cấu hình kênh ----
 const maskToken = t => (t ? `••••••${String(t).slice(-6)}` : '');
 
@@ -1008,7 +1206,7 @@ router.post('/channels/:id/check', requireRole('ADMIN'), async (req, res) => {
 // (Hoạt động cả khi chạy localhost không có ngrok hoặc khi Meta AI giữ luồng)
 // -----------------------------------------------------------------------------
 let lastFbSyncAt = 0;
-async function syncFacebookConversations({ force = false } = {}) {
+async function syncFacebookConversations({ force = false, graphImpl = null } = {}) {
   const now = Date.now();
   if (!force && now - lastFbSyncAt < 10000) {
     return { skipped: true, synced_conversations: 0, new_messages: 0 };
@@ -1018,10 +1216,12 @@ async function syncFacebookConversations({ force = false } = {}) {
     throw new Error('Chưa cấu hình Page ID hoặc Page Access Token cho Fanpage Facebook nào');
   }
   lastFbSyncAt = now;
+  const callGraph = typeof graphImpl === 'function' ? graphImpl : graph;
 
   let syncedConvs = 0;
   let newMsgs = 0;
   const pageErrors = [];
+  const intakeCandidates = [];
 
   const findConv = db.prepare("SELECT id, sender_name FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ? AND (channel_id = ? OR channel_id IS NULL)");
   const insertConv = db.prepare(`
@@ -1050,7 +1250,7 @@ async function syncFacebookConversations({ force = false } = {}) {
 
   for (const ch of channels) {
     try {
-      const data = await graph(
+      const data = await callGraph(
         `/${ch.page_id}/conversations?limit=25&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time,attachments}`,
         ch.access_token,
         { timeoutMs: 12000 }
@@ -1074,6 +1274,10 @@ async function syncFacebookConversations({ force = false } = {}) {
 
           let existing = findConv.get(psid, ch.id);
           let convId = existing?.id;
+          if (!convId) {
+            const recheck = db.prepare("SELECT id FROM chat_conversations WHERE platform = 'FACEBOOK' AND sender_id = ?").get(psid);
+            convId = recheck?.id;
+          }
           const latestRaw = rawMsgs[rawMsgs.length - 1];
           const latestText = String(latestRaw.message || '').slice(0, 5000) || (latestRaw.attachments?.data?.length ? '[Hình ảnh / tệp đính kèm]' : '');
           const latestTime = toSqliteUtc(latestRaw.created_time || c.updated_time);
@@ -1084,7 +1288,8 @@ async function syncFacebookConversations({ force = false } = {}) {
           }
 
           let addedCustomerMsgs = 0;
-          for (const m of rawMsgs) {
+          for (let idx = 0; idx < rawMsgs.length; idx++) {
+            const m = rawMsgs[idx];
             const isPage = String(m.from?.id) === String(ch.page_id);
             const hasAtt = Array.isArray(m.attachments?.data) && m.attachments.data.length > 0;
             const text = String(m.message || '').slice(0, 5000) || (hasAtt ? '[Hình ảnh / tệp đính kèm]' : '');
@@ -1110,8 +1315,9 @@ async function syncFacebookConversations({ force = false } = {}) {
               }
             }
 
+            const msgId = generateId('msg');
             const r = insertMsg.run(
-              generateId('msg'), convId, isPage ? 'AGENT' : 'CUSTOMER',
+              msgId, convId, isPage ? 'AGENT' : 'CUSTOMER',
               m.from?.name || (isPage ? ch.name : customerName),
               text, attJson, suggested ? JSON.stringify(suggested) : null,
               m.id || null, createdUtc
@@ -1119,6 +1325,18 @@ async function syncFacebookConversations({ force = false } = {}) {
             if (r.changes > 0) {
               newMsgs++;
               if (!isPage && existing) addedCustomerMsgs++;
+              if (!isPage && idx === rawMsgs.length - 1) {
+                const msgTimeMs = m.created_time ? new Date(m.created_time).getTime() : NaN;
+                if (Number.isFinite(msgTimeMs) && (Date.now() - msgTimeMs <= 15 * 60 * 1000)) {
+                  intakeCandidates.push({
+                    conversationId: convId,
+                    messageId: msgId,
+                    platform: 'FACEBOOK',
+                    channelId: ch.id,
+                    isHistorical: false
+                  });
+                }
+              }
             }
           }
 
@@ -1129,6 +1347,16 @@ async function syncFacebookConversations({ force = false } = {}) {
     } catch (e) {
       pageErrors.push(`${ch.name}: ${e.message}`);
     }
+  }
+
+  if (intakeCandidates.length > 0) {
+    await Promise.allSettled(
+      intakeCandidates.map(evt =>
+        Promise.resolve(cskhAiIntake.onIncomingCustomerMessage(evt)).catch(err => {
+          console.warn('[CSKH AI Sync Intake]', err.message);
+        })
+      )
+    );
   }
 
   return { synced_conversations: syncedConvs, new_messages: newMsgs, synced_pages: channels.length, errors: pageErrors };
@@ -1179,10 +1407,14 @@ router.post('/zalo/disconnect', requireRole('ADMIN'), (req, res) => {
 });
 
 // Tự động khôi phục phiên Zalo đã lưu khi khởi động server
-setTimeout(() => zaloPersonal.initAutoReconnect(), 1500);
+const zaloReconnectTimer = setTimeout(() => zaloPersonal.initAutoReconnect(), 1500);
+if (zaloReconnectTimer.unref) zaloReconnectTimer.unref();
 
 module.exports = router;
 module.exports.webhook = webhook;
 module.exports.analyzeMessageForPrintingOrder = analyzeMessageForPrintingOrder;
 module.exports.createQuoteAndVietQrForConversation = createQuoteAndVietQrForConversation;
 module.exports.syncFacebookConversations = syncFacebookConversations;
+module.exports.sendFacebookTextMessage = sendFacebookTextMessage;
+module.exports.setMessengerSender = setMessengerSender;
+module.exports.resetMessengerSender = resetMessengerSender;

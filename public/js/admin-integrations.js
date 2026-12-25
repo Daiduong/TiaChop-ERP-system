@@ -289,8 +289,79 @@ Object.assign(Admin, {
       this.renderFBChannelsList();
       const activeFb = fbList.find(c => c.id === this.editingFbChannelId);
       if (activeFb) this.populateFBChannelForm(activeFb);
+      await this.loadCSKHAIIntakeConfig();
     } catch (err) {
       console.error('Lỗi tải cấu hình kênh CSKH:', err);
+    }
+  },
+
+  renderCSKHAIIntakeTelegramBadge(configured) {
+    const tgBadge = document.getElementById('admin-cskh-ai-tg-badge');
+    if (!tgBadge) return;
+    if (configured) {
+      tgBadge.textContent = '🟢 Telegram Admin: Đã cấu hình';
+      tgBadge.style.background = '#dcfce7';
+      tgBadge.style.color = '#166534';
+    } else {
+      tgBadge.textContent = '⚠️ Telegram Admin: Chưa cấu hình';
+      tgBadge.style.background = '#fef9c3';
+      tgBadge.style.color = '#854d0e';
+    }
+  },
+
+  async loadCSKHAIIntakeConfig() {
+    try {
+      const res = await fetch('/api/cskh/ai-intake/config');
+      const cfg = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(cfg.error || 'Không thể tải cấu hình AI Auto-Intake');
+
+      const fbChk = document.getElementById('cskh-ai-messenger-enabled');
+      const zaloChk = document.getElementById('cskh-ai-zalo-enabled');
+      if (fbChk) fbChk.checked = !!cfg.cskh_ai_messenger_enabled;
+      if (zaloChk) zaloChk.checked = !!cfg.cskh_ai_zalo_enabled;
+      this.renderCSKHAIIntakeTelegramBadge(!!cfg.telegram_configured);
+    } catch (err) {
+      const tgBadge = document.getElementById('admin-cskh-ai-tg-badge');
+      if (tgBadge) {
+        tgBadge.textContent = '⚪ Chưa kiểm tra được Telegram';
+        tgBadge.style.background = 'rgba(148,163,184,0.18)';
+        tgBadge.style.color = 'var(--text-muted)';
+      }
+      console.error('Lỗi tải cấu hình CSKH AI Auto-Intake:', err);
+    }
+  },
+
+  async saveCSKHAIIntakeConfig() {
+    const fbChk = document.getElementById('cskh-ai-messenger-enabled');
+    const zaloChk = document.getElementById('cskh-ai-zalo-enabled');
+    const feedback = document.getElementById('cskh-ai-intake-feedback');
+    const btn = document.getElementById('btn-save-cskh-ai-intake');
+    const payload = {
+      cskh_ai_messenger_enabled: !!fbChk?.checked,
+      cskh_ai_zalo_enabled: !!zaloChk?.checked
+    };
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/cskh/ai-intake/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể lưu cấu hình AI Auto-Intake');
+
+      if (fbChk) fbChk.checked = !!data.cskh_ai_messenger_enabled;
+      if (zaloChk) zaloChk.checked = !!data.cskh_ai_zalo_enabled;
+      this.renderCSKHAIIntakeTelegramBadge(!!data.telegram_configured);
+
+      const msg = `✅ Đã lưu AI Auto-Chào (Messenger: ${data.cskh_ai_messenger_enabled ? 'BẬT' : 'TẮT'} • Zalo: ${data.cskh_ai_zalo_enabled ? 'BẬT' : 'TẮT'})`;
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">${this.esc(msg)}</span>`;
+      if (window.App?.toast) App.toast(msg, 'success');
+    } catch (err) {
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${this.esc(err.message)}</span>`;
+      if (window.App?.toast) App.toast('❌ ' + err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 

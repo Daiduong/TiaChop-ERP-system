@@ -31,6 +31,7 @@
   Object.assign(App, {
     stateCSKH: {
       conversations: [], currentConvId: null, currentConv: null, currentMessages: [],
+      quoteRequests: [], quoteFilterMode: 'ACTIVE', activeQuoteRequest: null, lastRenderedQuoteKey: null,
       filterPlatform: 'ALL', filterChannelId: 'ALL', searchQuery: '', latestAiExtracted: null,
       aiCache: {}, // { [convId]: { lastMsgId, resp } } - tránh gọi AI lặp lại khi chuyển qua lại giữa các chat
       pollingTimer: null, searchTimer: null, toastTimer: null, lastChannelCheckAt: 0
@@ -71,9 +72,13 @@
         if (S.filterChannelId && S.filterChannelId !== 'ALL') url += `&channel_id=${encodeURIComponent(S.filterChannelId)}`;
         if (S.searchQuery) url += `&q=${encodeURIComponent(S.searchQuery)}`;
         S.conversations = await this.cskhFetch(url);
-        if (S.currentConvId) S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
+        if (S.currentConvId) {
+          S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
+          this.updateCSKHAIPauseButton(S.currentConv);
+        }
         this.renderCSKHConversations();
         this.updateCSKHBadge();
+        if (!isBackground) this.loadCSKHQuoteRequests(false);
 
         // Chỉ kiểm tra trạng thái kênh FB + Zalo lúc mới mở hoặc sau mỗi 60 giây (không spam mỗi 4 giây)
         if (!isBackground || Date.now() - S.lastChannelCheckAt > 60000) {
@@ -122,6 +127,7 @@
         if (S.pollTick % 3 === 0) this.syncFacebookMessages(false);
         this.loadCSKHConversations(true);
         this.refreshCurrentCSKHMessages();
+        this.loadCSKHQuoteRequests(true);
       }, 5000);
     },
 
@@ -198,20 +204,37 @@
       listEl.innerHTML = S.conversations.map(c => {
         const sel = c.id === S.currentConvId;
         const unread = (c.unread_count || 0) > 0;
+        const isPendingPrice = c.pending_quote_status === 'PENDING_PRICE';
+        const isSendFailed = c.pending_quote_status === 'SEND_FAILED';
+        const isPaused = c.ai_paused === 1 || c.ai_paused === true;
         const isGroup = String(c.sender_id || '').startsWith('grp_') || c.tags === 'GROUP';
         const icon = c.platform === 'FACEBOOK' ? '🔵' : (c.platform === 'ZALO' ? (isGroup ? '👥' : '💬') : '🌐');
         const avatarBg = c.platform === 'ZALO' ? '#0284c7' : '#2563eb';
+        const bgColor = sel
+          ? 'rgba(2,132,199,0.16)'
+          : (isPendingPrice ? 'rgba(245,158,11,0.09)' : (isSendFailed ? 'rgba(244,63,94,0.09)' : (unread ? 'rgba(244,63,94,0.06)' : 'var(--bg-card-secondary)')));
+        const borderColor = sel
+          ? 'var(--primary)'
+          : (isPendingPrice ? 'rgba(245,158,11,0.48)' : (isSendFailed ? 'rgba(244,63,94,0.48)' : (unread ? 'rgba(244,63,94,0.3)' : 'transparent')));
+        const quoteBadgeHtml = isPendingPrice
+          ? `<span class="cskh-quote-badge" style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; background:rgba(245,158,11,0.2); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); margin-top:3px;">⏳ Chờ báo giá${c.pending_quote_code ? ' #' + esc(c.pending_quote_code) : ''}</span>`
+          : (isSendFailed
+            ? `<span class="cskh-quote-badge" style="display:inline-block; font-size:10px; font-weight:700; padding:1px 6px; border-radius:999px; background:rgba(244,63,94,0.2); color:#fb7185; border:1px solid rgba(244,63,94,0.45); margin-top:3px;">⚠️ Gửi lỗi${c.pending_quote_code ? ' #' + esc(c.pending_quote_code) : ''}</span>`
+            : '');
+        const pausedBadgeHtml = isPaused
+          ? `<span style="display:inline-block; font-size:10px; padding:1px 6px; border-radius:999px; background:rgba(148,163,184,0.18); color:var(--text-muted); margin-top:3px; margin-left:3px;">⏸ AI tắt</span>`
+          : '';
         return `
           <div data-conv="${esc(c.id)}" class="cskh-conv-item"
             style="padding:9px 10px; border-radius:8px; cursor:pointer; display:flex; gap:9px; align-items:center;
-                   background:${sel ? 'rgba(2,132,199,0.16)' : (unread ? 'rgba(244,63,94,0.06)' : 'var(--bg-card-secondary)')};
-                   border:1px solid ${sel ? 'var(--primary)' : (unread ? 'rgba(244,63,94,0.3)' : 'transparent')}; transition:background 0.15s;">
+                   background:${bgColor};
+                   border:1px solid ${borderColor}; transition:background 0.15s;">
             <div style="width:36px; height:36px; border-radius:50%; background:${avatarBg}; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:700; flex-shrink:0;">
               ${esc((c.sender_name || 'K').charAt(0).toUpperCase())}
             </div>
             <div style="flex:1; min-width:0;">
               <div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">
-                <span style="font-weight:${unread ? '800' : '600'}; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                <span style="font-weight:${unread || isPendingPrice ? '800' : '600'}; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                   ${icon} ${esc(c.sender_name || 'Khách vãng lai')}
                 </span>
                 <span style="font-size:10.5px; color:var(--text-muted); flex-shrink:0;">${hhmm(c.last_message_at)}</span>
@@ -219,6 +242,7 @@
               <div style="font-size:11.8px; color:${unread ? 'var(--text-main)' : 'var(--text-muted)'}; font-weight:${unread ? '600' : '400'}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
                 ${c.customer_id ? '<span style="color:#4ade80;">✓ </span>' : ''}${esc(c.last_message || '')}
               </div>
+              ${quoteBadgeHtml || pausedBadgeHtml ? `<div style="display:flex; flex-wrap:wrap; align-items:center;">${quoteBadgeHtml}${pausedBadgeHtml}</div>` : ''}
               ${c.platform === 'FACEBOOK' && c.channel_name ? `<div style="font-size:10px; color:#38bdf8; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">📘 ${esc(c.channel_name)}</div>` : ''}
             </div>
             ${unread ? `<span style="background:var(--accent-rose); color:#fff; font-size:10px; font-weight:800; border-radius:10px; padding:2px 6px; flex-shrink:0;">${c.unread_count}</span>` : ''}
@@ -227,6 +251,380 @@
 
       listEl.querySelectorAll('.cskh-conv-item').forEach(el =>
         el.addEventListener('click', () => this.selectCSKHConversation(el.dataset.conv)));
+    },
+
+    updateCSKHAIPauseButton(conv) {
+      const btn = document.getElementById('btn-cskh-ai-pause');
+      if (!btn || !conv) return;
+      const paused = conv.ai_paused === 1 || conv.ai_paused === true;
+      btn.textContent = paused ? '▶️ Bật lại AI' : '⏸️ Tạm dừng AI';
+      btn.style.borderColor = paused ? 'rgba(245,158,11,0.55)' : '';
+      btn.style.color = paused ? '#fbbf24' : '';
+      btn.title = paused
+        ? 'AI tự động đang tạm dừng cho hội thoại này — bấm để bật lại'
+        : 'Tạm dừng AI tự động chào & hỏi thông tin cho hội thoại này';
+    },
+
+    async toggleCSKHAIPause() {
+      const S = this.stateCSKH;
+      if (!S.currentConvId || !S.currentConv) return;
+      const nextPaused = !(S.currentConv.ai_paused === 1 || S.currentConv.ai_paused === true);
+      const btn = document.getElementById('btn-cskh-ai-pause');
+      if (btn) btn.disabled = true;
+      try {
+        await this.cskhFetch(`/api/cskh/conversations/${encodeURIComponent(S.currentConvId)}/ai-pause`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: nextPaused })
+        });
+        S.currentConv.ai_paused = nextPaused ? 1 : 0;
+        const inList = S.conversations.find(c => c.id === S.currentConvId);
+        if (inList) inList.ai_paused = S.currentConv.ai_paused;
+        this.updateCSKHAIPauseButton(S.currentConv);
+        this.renderCSKHConversations();
+        this.showCSKHToast(nextPaused ? '⏸️ Đã tạm dừng AI tự động cho hội thoại này.' : '▶️ Đã bật lại AI tự động cho hội thoại này.', 'info');
+      } catch (err) {
+        this.showCSKHToast('❌ ' + err.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
+
+    async loadCSKHQuoteRequests(isBackground = false) {
+      const S = this.stateCSKH;
+      try {
+        const rows = await this.cskhFetch('/api/cskh/quote-requests?status=ALL');
+        S.quoteRequests = Array.isArray(rows) ? rows : [];
+        this.renderCSKHQuoteRequestsPanel();
+        this.renderActiveCSKHQuotePanel(isBackground);
+      } catch (err) {
+        if (!isBackground) console.error('Lỗi tải danh sách yêu cầu báo giá:', err.message);
+      }
+    },
+
+    toggleCSKHQuoteFilter(mode) {
+      this.stateCSKH.quoteFilterMode = mode === 'ALL' ? 'ALL' : 'ACTIVE';
+      const btnActive = document.getElementById('btn-cskh-qr-filter-active');
+      const btnAll = document.getElementById('btn-cskh-qr-filter-all');
+      if (btnActive && btnAll) {
+        btnActive.className = `btn btn-sm ${this.stateCSKH.quoteFilterMode === 'ACTIVE' ? 'btn-primary' : 'btn-secondary'}`;
+        btnAll.className = `btn btn-sm ${this.stateCSKH.quoteFilterMode === 'ALL' ? 'btn-primary' : 'btn-secondary'}`;
+      }
+      this.renderCSKHQuoteRequestsPanel();
+    },
+
+    renderCSKHQuoteRequestsPanel() {
+      const S = this.stateCSKH;
+      const panel = document.getElementById('cskh-pending-quotes-panel');
+      const countEl = document.getElementById('cskh-pending-quotes-count');
+      const listEl = document.getElementById('cskh-pending-quotes-list');
+      if (!panel || !listEl) return;
+
+      const rows = S.quoteRequests || [];
+      const pendingRows = rows.filter(q => q.status === 'PENDING_PRICE' || q.status === 'SEND_FAILED');
+      if (countEl) countEl.textContent = pendingRows.length;
+
+      const displayed = S.quoteFilterMode === 'ALL'
+        ? rows.filter(q => ['PENDING_PRICE', 'SEND_FAILED', 'COLLECTING', 'QUOTED'].includes(q.status)).slice(0, 20)
+        : pendingRows;
+
+      if (displayed.length === 0 && S.quoteFilterMode === 'ACTIVE') {
+        panel.style.display = 'none';
+        listEl.innerHTML = '';
+        return;
+      }
+
+      panel.style.display = 'block';
+      if (displayed.length === 0) {
+        listEl.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:4px 2px;">Chưa có yêu cầu báo giá nào.</div>';
+        return;
+      }
+
+      const stBadge = q => {
+        if (q.status === 'PENDING_PRICE') return '<span style="color:#fbbf24; font-weight:700;">⏳ Chờ báo giá</span>';
+        if (q.status === 'SEND_FAILED') return '<span style="color:#fb7185; font-weight:700;">⚠️ Gửi lỗi</span>';
+        if (q.status === 'COLLECTING') return '<span style="color:#38bdf8; font-weight:700;">🔍 Đang hỏi</span>';
+        if (q.status === 'QUOTED') return `<span style="color:#4ade80; font-weight:700;">✅ ${this.formatCurrency(q.admin_price || 0)}</span>`;
+        return esc(q.status);
+      };
+
+      listEl.innerHTML = displayed.map(q => {
+        const icon = q.platform === 'ZALO' ? '💬' : '🔵';
+        const active = q.conversation_id === S.currentConvId;
+        const borderCol = active
+          ? 'var(--primary)'
+          : (q.status === 'SEND_FAILED' ? 'rgba(244,63,94,0.45)' : (q.status === 'PENDING_PRICE' ? 'rgba(245,158,11,0.45)' : 'var(--border-subtle)'));
+        return `
+          <div class="cskh-pending-quote-card" data-quote-id="${esc(q.id)}" data-conv-id="${esc(q.conversation_id)}"
+            style="min-width:230px; max-width:290px; flex-shrink:0; padding:8px 10px; border-radius:8px; cursor:pointer;
+                   background:${active ? 'rgba(2,132,199,0.16)' : 'var(--bg-card)'}; border:1px solid ${borderCol};">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:11px; margin-bottom:3px;">
+              <strong style="color:var(--primary-light);">#${esc(q.quote_code || q.id)}</strong>
+              ${stBadge(q)}
+            </div>
+            <div style="font-size:12px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              ${icon} ${esc(q.sender_name || 'Khách hàng')} — ${esc(q.product_name || 'Ấn phẩm in')}
+            </div>
+            <div style="font-size:11px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:2px;">
+              ${esc(q.specs_summary || '')}
+            </div>
+          </div>`;
+      }).join('');
+
+      listEl.querySelectorAll('.cskh-pending-quote-card').forEach(card => {
+        card.addEventListener('click', () => this.selectCSKHQuoteRequest(card.dataset.quoteId, card.dataset.convId));
+      });
+    },
+
+    async selectCSKHQuoteRequest(quoteId, convId) {
+      const S = this.stateCSKH;
+      if (!convId) return;
+      if (!S.conversations.some(c => c.id === convId)) {
+        S.filterPlatform = 'ALL';
+        S.filterChannelId = 'ALL';
+        S.searchQuery = '';
+        const searchEl = document.getElementById('cskh-search-input');
+        if (searchEl) searchEl.value = '';
+        document.querySelectorAll('.cskh-filter-btn').forEach(b => b.classList.toggle('active', b.dataset.filter === 'ALL'));
+        await this.loadCSKHConversations(true);
+      }
+      await this.selectCSKHConversation(convId);
+      if (this.state.currentRole === 'ADMIN') {
+        const priceEl = document.getElementById('cskh-aq-price');
+        if (priceEl) priceEl.focus();
+      }
+    },
+
+    parseCSKHPriceInput(raw) {
+      if (typeof raw === 'number') {
+        return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+      }
+      const str = String(raw ?? '').trim();
+      if (!str) return 0;
+
+      const pipeIdx = str.indexOf('|');
+      const pricePart = (pipeIdx >= 0 ? str.slice(0, pipeIdx) : str).trim();
+      if (!pricePart) return 0;
+
+      const m = pricePart.match(/^([+-]?\d[\d.,]*)\s*(k|ngàn|nghìn|tr|triệu|trieu|củ|đ|đồng|vnd|vnđ)?(?=$|\s|[|,;])/iu);
+      if (!m) return 0;
+
+      const numStr = m[1].trim();
+      if (!numStr || /^-/.test(numStr)) return 0;
+      const clean = numStr.replace(/^\+/, '');
+      if (!/^\d[\d.,]*$/.test(clean)) return 0;
+
+      const unitToken = (m[2] || '').toLowerCase();
+      let multType = null;
+      let multiplier = 1;
+      if (unitToken === 'k' || unitToken === 'ngàn' || unitToken === 'nghìn') {
+        multType = 'k';
+        multiplier = 1000;
+      } else if (unitToken === 'tr' || unitToken === 'triệu' || unitToken === 'trieu' || unitToken === 'củ') {
+        multType = 'tr';
+        multiplier = 1000000;
+      }
+
+      let base = null;
+      if (multType) {
+        if (/^\d{1,3}(?:\.\d{3})+$/.test(clean) && !/,/.test(clean) && multType === 'k') {
+          base = Number(clean.replace(/\./g, ''));
+        } else if (/^\d{1,3}(?:,\d{3})+$/.test(clean) && !/\./.test(clean) && multType === 'k') {
+          base = Number(clean.replace(/,/g, ''));
+        } else {
+          const normalized = clean.replace(/,/g, '.');
+          if ((normalized.match(/\./g) || []).length > 1) return 0;
+          base = Number(normalized);
+        }
+      } else if (/^\d{1,3}(?:\.\d{3})+$/.test(clean)) {
+        base = Number(clean.replace(/\./g, ''));
+      } else if (/^\d{1,3}(?:,\d{3})+$/.test(clean)) {
+        base = Number(clean.replace(/,/g, ''));
+      } else if (/[.,]/.test(clean)) {
+        const normalized = clean.replace(/,/g, '.');
+        if ((normalized.match(/\./g) || []).length > 1) return 0;
+        base = Number(normalized);
+      } else {
+        base = Number(clean);
+      }
+
+      if (!Number.isFinite(base) || base <= 0) return 0;
+      const finalPrice = Math.round(base * multiplier);
+      return Number.isFinite(finalPrice) && finalPrice > 0 ? finalPrice : 0;
+    },
+
+    previewCSKHAdminPrice() {
+      const inputEl = document.getElementById('cskh-aq-price');
+      const prevEl = document.getElementById('cskh-aq-price-preview');
+      if (!inputEl || !prevEl) return;
+      const val = this.parseCSKHPriceInput(inputEl.value);
+      prevEl.textContent = val > 0 ? `= ${this.formatCurrency(val)}` : '';
+    },
+
+    renderActiveCSKHQuotePanel(preserveInputs = false) {
+      const S = this.stateCSKH;
+      const panel = document.getElementById('cskh-active-quote-panel');
+      if (!panel) return;
+      if (!S.currentConvId) {
+        panel.style.display = 'none';
+        S.activeQuoteRequest = null;
+        S.lastRenderedQuoteKey = null;
+        return;
+      }
+
+      const convQuotes = (S.quoteRequests || []).filter(q => q.conversation_id === S.currentConvId);
+      const activeQ = convQuotes.find(q => q.status === 'PENDING_PRICE' || q.status === 'SEND_FAILED')
+        || convQuotes.find(q => q.status === 'COLLECTING');
+
+      if (!activeQ) {
+        panel.style.display = 'none';
+        S.activeQuoteRequest = null;
+        S.lastRenderedQuoteKey = null;
+        return;
+      }
+
+      S.activeQuoteRequest = activeQ;
+      panel.style.display = 'block';
+
+      const codeEl = document.getElementById('cskh-aq-code');
+      const statusEl = document.getElementById('cskh-aq-status');
+      const prodEl = document.getElementById('cskh-aq-product');
+      const specsEl = document.getElementById('cskh-aq-specs');
+      const errEl = document.getElementById('cskh-aq-error');
+      const adminForm = document.getElementById('cskh-aq-admin-form');
+      const salesReadonly = document.getElementById('cskh-aq-sales-readonly');
+
+      if (codeEl) codeEl.textContent = `#${activeQ.quote_code || activeQ.id}`;
+      if (statusEl) {
+        if (activeQ.status === 'PENDING_PRICE') {
+          statusEl.textContent = '⏳ Chờ Admin báo giá';
+          statusEl.style.background = 'rgba(245,158,11,0.2)';
+          statusEl.style.color = '#fbbf24';
+        } else if (activeQ.status === 'SEND_FAILED') {
+          statusEl.textContent = '⚠️ Gửi khách lỗi — thử lại';
+          statusEl.style.background = 'rgba(244,63,94,0.2)';
+          statusEl.style.color = '#fb7185';
+        } else {
+          statusEl.textContent = '🔍 Đang thu thập thông tin';
+          statusEl.style.background = 'rgba(56,189,248,0.2)';
+          statusEl.style.color = '#38bdf8';
+        }
+      }
+      if (prodEl) prodEl.textContent = activeQ.product_name || 'Yêu cầu báo giá in ấn';
+
+      let specsDisplay = activeQ.specs_summary || '';
+      if (!specsDisplay && activeQ.extracted) {
+        const ext = activeQ.extracted;
+        const parts = [];
+        if (ext.width_mm > 0 && ext.height_mm > 0) parts.push(`Kích thước: ${ext.width_mm}×${ext.height_mm}mm`);
+        if (ext.quantity > 0) parts.push(`Số lượng: ${this.formatNumber(ext.quantity)} ${ext.unit || 'cái'}`);
+        if (ext.specs) parts.push(`Quy cách: ${ext.specs}`);
+        specsDisplay = parts.join('\n');
+      }
+      if (activeQ.status === 'COLLECTING' && Array.isArray(activeQ.missing_info) && activeQ.missing_info.length) {
+        specsDisplay = `${specsDisplay ? specsDisplay + '\n' : ''}Còn thiếu: ${activeQ.missing_info.join(', ')}`;
+      }
+      if (specsEl) specsEl.textContent = specsDisplay || 'Chưa có tóm tắt thông số.';
+
+      if (errEl) {
+        if (activeQ.status === 'SEND_FAILED' && activeQ.send_error) {
+          errEl.style.display = 'block';
+          errEl.textContent = `Lỗi gửi tin trước đó: ${activeQ.send_error}`;
+        } else {
+          errEl.style.display = 'none';
+          errEl.textContent = '';
+        }
+      }
+
+      const isAdmin = this.state.currentRole === 'ADMIN';
+      if (adminForm) adminForm.style.display = isAdmin ? 'block' : 'none';
+      if (salesReadonly) {
+        salesReadonly.style.display = isAdmin ? 'none' : 'block';
+        salesReadonly.textContent = activeQ.status === 'COLLECTING'
+          ? '🤖 AI đang hỏi thêm thông tin khách hàng'
+          : '⏳ Đang chờ Admin báo giá';
+      }
+
+      const renderKey = `${activeQ.id}:${activeQ.status}`;
+      if (!preserveInputs || S.lastRenderedQuoteKey !== renderKey) {
+        S.lastRenderedQuoteKey = renderKey;
+        const priceEl = document.getElementById('cskh-aq-price');
+        const noteEl = document.getElementById('cskh-aq-note');
+        const msgEl = document.getElementById('cskh-aq-custom-msg');
+        const prevEl = document.getElementById('cskh-aq-price-preview');
+        if (priceEl) priceEl.value = activeQ.admin_price > 0 ? String(Math.round(activeQ.admin_price)) : '';
+        if (noteEl) noteEl.value = activeQ.admin_note || '';
+        if (msgEl) msgEl.value = '';
+        if (prevEl) prevEl.textContent = activeQ.admin_price > 0 ? `= ${this.formatCurrency(activeQ.admin_price)}` : '';
+      }
+    },
+
+    async submitCSKHQuotePrice() {
+      const S = this.stateCSKH;
+      const q = S.activeQuoteRequest;
+      if (!q || !q.id) return;
+      const rawPrice = document.getElementById('cskh-aq-price')?.value?.trim() || '';
+      const adminNote = document.getElementById('cskh-aq-note')?.value?.trim() || '';
+      const customMsg = document.getElementById('cskh-aq-custom-msg')?.value?.trim() || '';
+
+      const parsed = this.parseCSKHPriceInput(rawPrice);
+      if (!rawPrice || parsed <= 0) {
+        this.showCSKHToast('⚠️ Vui lòng nhập giá báo hợp lệ (> 0 đ), VD: 550000 hoặc 550k.', 'warn');
+        document.getElementById('cskh-aq-price')?.focus();
+        return;
+      }
+
+      const btn = document.getElementById('btn-cskh-aq-submit');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi...'; }
+      try {
+        const resp = await this.cskhFetch(`/api/cskh/quote-requests/${encodeURIComponent(q.id)}/quote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            admin_price: rawPrice,
+            admin_note: adminNote,
+            custom_message: customMsg
+          })
+        });
+        if (resp.warning || resp.delivered === false) {
+          this.showCSKHToast(`⚠ Đã lưu giá nhưng gửi khách bị lỗi: ${resp.warning || 'Không gửi được'}`, 'warn');
+        } else {
+          this.showCSKHToast(`✅ Đã gửi báo giá #${q.quote_code || ''} (${this.formatCurrency(parsed)}) cho khách!`, 'ok');
+        }
+        S.lastRenderedQuoteKey = null;
+        if (S.currentConvId) {
+          S.currentMessages = await this.cskhFetch(`/api/cskh/conversations/${S.currentConvId}/messages`);
+          this.renderCSKHMessages(true);
+        }
+        await Promise.all([this.loadCSKHQuoteRequests(false), this.loadCSKHConversations(true)]);
+      } catch (err) {
+        this.showCSKHToast('❌ Lỗi gửi báo giá: ' + err.message, 'err');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '📨 Gửi báo giá cho khách'; }
+      }
+    },
+
+    async cancelCSKHQuoteRequest() {
+      const S = this.stateCSKH;
+      const q = S.activeQuoteRequest;
+      if (!q || !q.id) return;
+      if (!confirm(`Hủy yêu cầu báo giá #${q.quote_code || q.id}?`)) return;
+      const btn = document.getElementById('btn-cskh-aq-cancel');
+      if (btn) btn.disabled = true;
+      try {
+        await this.cskhFetch(`/api/cskh/quote-requests/${encodeURIComponent(q.id)}/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        S.lastRenderedQuoteKey = null;
+        this.showCSKHToast(`ℹ️ Đã hủy yêu cầu #${q.quote_code || ''}.`, 'info');
+        await Promise.all([this.loadCSKHQuoteRequests(false), this.loadCSKHConversations(true)]);
+      } catch (err) {
+        this.showCSKHToast('❌ Lỗi hủy yêu cầu: ' + err.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     },
 
     async selectCSKHConversation(convId) {
@@ -247,8 +645,11 @@
         document.getElementById('cskh-current-platform').textContent = `Kênh: ${conv.platform}${conv.channel_name ? ' (' + conv.channel_name + ')' : ''}${String(conv.sender_id || '').startsWith('grp_') ? ' (Nhóm Chat)' : ''}${conv.customer_name ? ' • KH ERP: ' + conv.customer_name : ''}`;
         document.getElementById('cskh-chat-actions').style.display = 'flex';
         document.getElementById('cskh-reply-box').style.display = 'block';
+        this.updateCSKHAIPauseButton(conv);
         this.renderCSKHCustomerProfile(conv);
       }
+      this.renderCSKHQuoteRequestsPanel();
+      this.renderActiveCSKHQuotePanel(false);
 
       // Khôi phục kết quả AI đã cache (nếu có) hoặc reset gọn gàng — KHÔNG spam gọi Gemini tự động mỗi lần click!
       const cached = S.aiCache[convId];

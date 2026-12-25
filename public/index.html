@@ -1331,6 +1331,22 @@
             <button type="button" class="cskh-mtab" data-mpane="ai" onclick="App.switchCSKHMobilePane('ai')">✨ Trợ Lý AI</button>
           </div>
 
+          <!-- Yêu cầu chờ Admin báo giá (từ AI Auto-Intake) -->
+          <div id="cskh-pending-quotes-panel" class="card-panel" style="display:none; margin-bottom:10px; padding:10px 12px; border:1px solid rgba(245,158,11,0.38); background:rgba(245,158,11,0.06);">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <strong style="font-size:13px; color:#fbbf24;">⏳ Yêu cầu chờ Admin báo giá</strong>
+                <span id="cskh-pending-quotes-count" class="badge" style="background:rgba(245,158,11,0.22); color:#fbbf24; font-size:11px; padding:2px 8px;">0</span>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <button type="button" id="btn-cskh-qr-filter-active" class="btn btn-sm btn-primary" onclick="App.toggleCSKHQuoteFilter('ACTIVE')" style="padding:2px 8px; font-size:11px;">Chờ báo giá</button>
+                <button type="button" id="btn-cskh-qr-filter-all" class="btn btn-sm btn-secondary" onclick="App.toggleCSKHQuoteFilter('ALL')" style="padding:2px 8px; font-size:11px;">Gồm đã báo giá</button>
+                <button type="button" class="btn btn-sm btn-secondary" onclick="App.loadCSKHQuoteRequests(false)" style="padding:2px 8px; font-size:11px;" title="Tải lại danh sách yêu cầu báo giá">🔄</button>
+              </div>
+            </div>
+            <div id="cskh-pending-quotes-list" style="display:flex; gap:8px; overflow-x:auto; padding-bottom:2px;"></div>
+          </div>
+
           <div class="cskh-workspace">
             
             <!-- Cột 1: Danh sách hội thoại khách hàng -->
@@ -1382,7 +1398,8 @@
                     <div id="cskh-current-platform" style="font-size: 11px; color: var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Vui lòng chọn khách từ danh sách</div>
                   </div>
                 </div>
-                <div id="cskh-chat-actions" style="display:none; gap:6px; flex-shrink:0;">
+                <div id="cskh-chat-actions" style="display:none; gap:6px; flex-shrink:0; align-items:center;">
+                  <button type="button" id="btn-cskh-ai-pause" class="btn btn-secondary btn-sm" onclick="App.toggleCSKHAIPause()" title="Tạm dừng hoặc bật lại AI tự động chào &amp; hỏi thông tin cho hội thoại này" style="font-size:11.5px;">⏸️ Tạm dừng AI</button>
                   <button class="btn btn-accent btn-sm" onclick="App.aiAnalyzeCurrentChat(true)" title="AI đọc tin nhắn và đề xuất chốt đơn">🤖 <span class="hide-on-mobile">AI Báo Giá / Chốt Đơn</span><span class="show-on-mobile">AI</span></button>
                 </div>
               </div>
@@ -1411,6 +1428,43 @@
 
             <!-- Cột 3: Hồ sơ khách & Trợ lý AI Báo giá / Chốt đơn tự động -->
             <div class="card-panel cskh-pane cskh-pane-ai" style="display: flex; flex-direction: column; margin-bottom: 0; padding: 12px; overflow-y: auto; min-width: 0;">
+              <!-- Yêu cầu báo giá đang chờ Admin xử lý cho hội thoại này -->
+              <div id="cskh-active-quote-panel" style="display:none; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.42); border-radius:var(--radius-md); padding:10px 12px; margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; flex-wrap:wrap;">
+                  <strong id="cskh-aq-code" style="font-size:13px; color:#fbbf24;">#BGQ_1001</strong>
+                  <span id="cskh-aq-status" class="badge" style="font-size:10.5px; padding:2px 7px; background:rgba(245,158,11,0.2); color:#fbbf24;">⏳ Chờ báo giá</span>
+                </div>
+                <div id="cskh-aq-product" style="font-size:12.5px; font-weight:700; color:var(--text-main); margin-bottom:4px;"></div>
+                <div id="cskh-aq-specs" style="font-size:11.5px; color:var(--text-secondary); line-height:1.45; white-space:pre-line; background:rgba(15,23,42,0.35); padding:7px 9px; border-radius:6px; margin-bottom:8px;"></div>
+                <div id="cskh-aq-error" style="display:none; font-size:11px; color:#fb7185; background:rgba(244,63,94,0.12); padding:5px 7px; border-radius:6px; margin-bottom:8px;"></div>
+
+                <!-- Trạng thái chỉ đọc cho Sales -->
+                <div id="cskh-aq-sales-readonly" style="display:none; font-size:12px; font-weight:600; color:#fbbf24; padding:7px 9px; border-radius:6px; background:rgba(245,158,11,0.12); text-align:center;">
+                  ⏳ Đang chờ Admin báo giá
+                </div>
+
+                <!-- Form nhập giá dành riêng cho Admin -->
+                <div id="cskh-aq-admin-form" class="rbac-admin-only" style="display:none;">
+                  <div class="form-group" style="margin-bottom:7px;">
+                    <label class="form-label" for="cskh-aq-price" style="font-size:11.5px; margin-bottom:3px;">💰 Giá báo chính xác cho khách (VNĐ) *</label>
+                    <input type="text" id="cskh-aq-price" class="form-control form-control-sm" inputmode="numeric" placeholder="VD: 550000 hoặc 550k" oninput="App.previewCSKHAdminPrice()">
+                    <div id="cskh-aq-price-preview" style="font-size:11px; color:#4ade80; margin-top:3px; min-height:14px;"></div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:7px;">
+                    <label class="form-label" for="cskh-aq-note" style="font-size:11.5px; margin-bottom:3px;">📝 Ghi chú (tùy chọn)</label>
+                    <input type="text" id="cskh-aq-note" class="form-control form-control-sm" placeholder="VD: Giao sau 2 ngày làm việc">
+                  </div>
+                  <div class="form-group" style="margin-bottom:8px;">
+                    <label class="form-label" for="cskh-aq-custom-msg" style="font-size:11.5px; margin-bottom:3px;">💬 Lời nhắn tùy chỉnh (để trống = mẫu chuẩn)</label>
+                    <textarea id="cskh-aq-custom-msg" class="form-control" rows="2" style="font-size:11.5px; line-height:1.4;" placeholder="Để trống hệ thống sẽ tự gửi đúng giá Admin đã nhập..."></textarea>
+                  </div>
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" id="btn-cskh-aq-submit" class="btn btn-primary btn-sm" onclick="App.submitCSKHQuotePrice()" style="flex:1.6; font-size:11.5px; font-weight:700;">📨 Gửi báo giá cho khách</button>
+                    <button type="button" id="btn-cskh-aq-cancel" class="btn btn-secondary btn-sm" onclick="App.cancelCSKHQuoteRequest()" style="flex:0.8; font-size:11.5px; color:#fb7185;">❌ Hủy</button>
+                  </div>
+                </div>
+              </div>
+
               <h3 style="font-size: 14px; font-weight: 700; margin-bottom: 10px; display:flex; align-items:center; gap:6px;">
                 <span>✨ Trợ Lý AI &amp; Tạo Đơn Nhanh</span>
               </h3>
@@ -2890,6 +2944,43 @@
                 <div style="font-size:12.5px; color:var(--text-muted);">Bấm <strong>📱 Tạo Mã QR Đăng Nhập</strong> rồi mở app Zalo trên điện thoại → Quét mã QR để kết nối.</div>
               </div>
             </div>
+
+            <!-- AI TỰ ĐỘNG CHÀO & HỎI THIẾU THÔNG TIN (KHÔNG TỰ BÁO GIÁ) -->
+            <div id="admin-cskh-ai-intake-card" style="margin-top:24px; padding-top:20px; border-top:1px solid var(--border-subtle);">
+              <div class="panel-header" style="flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                <div>
+                  <h3 class="panel-title" style="font-size:16px;">🤖 AI Tự Động Chào Khách &amp; Hỏi Thiếu Thông Tin (Chờ Admin Báo Giá)</h3>
+                  <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                    Bật/tắt độc lập cho từng kênh. Khi đủ thông tin, hệ thống gửi yêu cầu về <strong>Telegram Admin</strong> &amp; <strong>tab CSKH</strong> — AI tuyệt đối <strong>không tự báo giá</strong>.
+                  </p>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <span id="admin-cskh-ai-tg-badge" style="font-size:12px; padding:4px 10px; border-radius:12px; font-weight:600; background:rgba(148,163,184,0.18); color:var(--text-muted);">
+                    ⏳ Đang kiểm tra Telegram Admin...
+                  </span>
+                  <button type="button" id="btn-save-cskh-ai-intake" class="btn btn-primary btn-sm" onclick="Admin.saveCSKHAIIntakeConfig()">💾 Lưu Cấu Hình AI</button>
+                </div>
+              </div>
+
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px;">
+                <label for="cskh-ai-messenger-enabled" style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle); cursor:pointer;">
+                  <input type="checkbox" id="cskh-ai-messenger-enabled" onchange="Admin.saveCSKHAIIntakeConfig()" style="width:18px; height:18px; margin-top:2px; cursor:pointer; accent-color:var(--primary);">
+                  <div>
+                    <div style="font-weight:700; font-size:13px;">🔵 Facebook Messenger AI Auto-Chào &amp; Hỏi Thiếu Thông Tin</div>
+                    <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">Tự động chào khách nhắn mới từ Fanpage &amp; hỏi đủ kích thước, số lượng, chất liệu.</div>
+                  </div>
+                </label>
+
+                <label for="cskh-ai-zalo-enabled" style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle); cursor:pointer;">
+                  <input type="checkbox" id="cskh-ai-zalo-enabled" onchange="Admin.saveCSKHAIIntakeConfig()" style="width:18px; height:18px; margin-top:2px; cursor:pointer; accent-color:var(--primary);">
+                  <div>
+                    <div style="font-weight:700; font-size:13px;">💬 Zalo Cá Nhân AI Auto-Chào &amp; Hỏi Thiếu Thông Tin</div>
+                    <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">Tự động chào &amp; hỏi thiếu thông tin trên tin nhắn Zalo Cá Nhân 1-1 (độc lập với Messenger).</div>
+                  </div>
+                </label>
+              </div>
+              <div id="cskh-ai-intake-feedback" style="margin-top:8px; font-size:12.5px;"></div>
+            </div>
           </div>
 
           <!-- TRỢ LÝ AI GEMINI (GOOGLE AI STUDIO - CHỈ ADMIN) -->
@@ -3594,7 +3685,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261221_3';
+      var v = '20261225_1';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',
