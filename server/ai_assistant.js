@@ -348,18 +348,30 @@ async function analyzeConversationWithGemini(messages, fallbackAnalyzer, options
   const papers = db.prepare('SELECT code, name, gsm FROM papers WHERE is_active = 1 LIMIT 30').all();
   const presets = db.prepare('SELECT name, group_type, width, height, unit FROM product_presets WHERE is_active = 1 LIMIT 25').all();
 
+  const custLabel = options.customerName ? ` (${options.customerName})` : '';
   const transcript = messages.map(m => {
-    const role = m.sender_type === 'CUSTOMER' ? 'Khách' : 'Shop';
-    return `${role}: ${m.message_text || ''}`;
+    const isCustomer = m.sender_type === 'CUSTOMER';
+    let msgTxt = String(m.message_text || '').trim();
+    if (!isCustomer && msgTxt === '[Hình ảnh / tệp đính kèm]') {
+      msgTxt = '[Shop gửi ảnh/tệp mẫu — KHÔNG phải khách gửi]';
+    }
+    return isCustomer
+      ? `[KHÁCH HÀNG${custLabel}]: ${msgTxt}`
+      : `[NHÂN VIÊN SHOP / AUTO-REPLY]: ${msgTxt}`;
   }).join('\n');
 
   const prompt = `Danh mục giấy hiện có tại xưởng: ${papers.map(p => `${p.code} (${p.name})`).join(', ') || 'C150, C200, C250, C300, F80, DECAL'}.
 Một số sản phẩm mẫu phổ biến: ${presets.map(p => `${p.name} [${p.width}x${p.height}mm, ĐVT: ${p.unit}]`).join('; ') || 'Sticker Decal, Namecard C300, Tờ rơi A5, Catalogue A4'}.
 
-Nội dung đoạn chat gần nhất với khách hàng:
+Nội dung đoạn chat gần nhất (đã phân rõ vai trò người gửi):
 """
 ${transcript}
 """
+
+QUY TẮC PHÂN BIỆT VAI TRÒ BẮT BUỘC:
+1. CHỈ trích xuất nhu cầu in ấn, thông số, số lượng, file/ảnh đính kèm từ các dòng bắt đầu bằng [KHÁCH HÀNG].
+2. Các dòng [NHÂN VIÊN SHOP / AUTO-REPLY] là tin nhắn do bên mình / hệ thống tự động gửi đi — CHỈ dùng để biết Shop đã hỏi hoặc đã trả lời những gì rồi nhằm tránh hỏi lặp lại; TUYỆT ĐỐI KHÔNG hiểu nhầm ảnh/file hoặc nội dung do Shop gửi là do Khách gửi!
+3. Trong "reply_draft", chỉ phản hồi dựa trên nội dung [KHÁCH HÀNG] đã nhắn (VD: nếu khách chỉ nhắn "Giá in màu" mà chưa gửi file hay ảnh, tuyệt đối không nói "đã nhận được hình ảnh anh/chị gửi").
 
 Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu cầu.
 QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file in khác nhau (VD: Menu Card 5 món 30 tờ, Menu Card 12 món 5 tờ, Tag giáng sinh, Thiệp, Tentcard...), BẮT BUỘC tách từng món thành 1 phần tử riêng biệt trong mảng "items" (mỗi món có tên, kích thước, số lượng, đơn vị, quy cách riêng — KHÔNG gộp chung nhiều món vào 1 dòng!). Nếu khách chỉ đặt 1 món thì mảng "items" chứa đúng 1 phần tử đó.`;

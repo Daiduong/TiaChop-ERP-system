@@ -82,6 +82,24 @@ function initCSKHTables() {
       VALUES ('channel_fb_main', 'FACEBOOK', 'Fanpage Facebook Tia Chớp', '', ?, 'ACTIVE')
     `).run(DEFAULT_VERIFY_TOKEN);
   }
+
+  // Dọn tin nhắn AGENT bị nhân đôi trước đây (bản ERP chưa có mid vs bản FB sync có mid)
+  try {
+    db.prepare(`
+      DELETE FROM chat_messages
+      WHERE sender_type != 'CUSTOMER'
+        AND (mid IS NULL OR mid = '')
+        AND EXISTS (
+          SELECT 1 FROM chat_messages m2
+          WHERE m2.conversation_id = chat_messages.conversation_id
+            AND m2.id != chat_messages.id
+            AND m2.sender_type != 'CUSTOMER'
+            AND m2.mid IS NOT NULL AND m2.mid != ''
+            AND TRIM(m2.message_text) = TRIM(chat_messages.message_text)
+            AND ABS(strftime('%s', m2.created_at) - strftime('%s', chat_messages.created_at)) <= 600
+        )
+    `).run();
+  } catch (_) {}
 }
 initCSKHTables();
 
@@ -449,6 +467,7 @@ router.post('/conversations/:id/reply', async (req, res) => {
     const senderName = req.user?.full_name || req.user?.username || 'Nhân viên CSKH';
     let status = 'SENT';
     let warning = null;
+    let fbMid = null;
 
     if (conv.sender_id.startsWith('sim_')) {
       status = 'SENT';
@@ -469,6 +488,7 @@ router.post('/conversations/:id/reply', async (req, res) => {
             r = await graph('/me/messages', channel.access_token, { method: 'POST', body: payload });
           }
           if (r.error) { status = 'FAILED'; warning = r.error.message; }
+          else if (r.message_id) { fbMid = String(r.message_id); }
         } catch (e) {
           status = 'FAILED'; warning = 'Không kết nối được Facebook: ' + e.message;
         }
@@ -483,8 +503,8 @@ router.post('/conversations/:id/reply', async (req, res) => {
     }
 
     db.transaction(() => {
-      db.prepare(`INSERT INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, status)
-                  VALUES (?, ?, 'AGENT', ?, ?, ?)`).run(msgId, conv.id, senderName, text, status);
+      db.prepare(`INSERT INTO chat_messages (id, conversation_id, sender_type, sender_name, message_text, mid, status)
+                  VALUES (?, ?, 'AGENT', ?, ?, ?, ?)`).run(msgId, conv.id, senderName, text, fbMid, status);
       db.prepare('UPDATE chat_conversations SET last_message = ?, last_message_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(text, conv.id);
     })();
@@ -518,7 +538,7 @@ router.post('/conversations/:id/ai-analyze', async (req, res) => {
   try {
     const { analyzeConversationWithGemini } = require('./ai_assistant');
     const allRows = db.prepare(`
-      SELECT sender_type, message_text FROM chat_messages
+      SELECT sender_type, sender_name, message_text FROM chat_messages
       WHERE conversation_id = ?
       ORDER BY created_at DESC, rowid DESC LIMIT 20
     `).all(req.params.id).reverse();
@@ -537,9 +557,10 @@ router.post('/conversations/:id/ai-analyze', async (req, res) => {
       return merged;
     };
 
-    const conv = db.prepare('SELECT customer_id FROM chat_conversations WHERE id = ?').get(req.params.id);
+    const conv = db.prepare('SELECT customer_id, sender_name FROM chat_conversations WHERE id = ?').get(req.params.id);
     const result = await analyzeConversationWithGemini(allRows, fallbackAnalyzer, {
-      customerId: conv?.customer_id || null
+      customerId: conv?.customer_id || null,
+      customerName: conv?.sender_name || ''
     });
     res.json({ success: true, ...result });
   } catch (err) {
@@ -1071,6 +1092,23 @@ async function syncFacebookConversations({ force = false } = {}) {
             const attJson = hasAtt ? JSON.stringify(m.attachments.data) : '[]';
             const suggested = !isPage ? analyzeMessageForPrintingOrder(text) : null;
             const createdUtc = toSqliteUtc(m.created_time);
+
+            // Nếu là tin nhắn Shop gửi từ ERP trước đó (chưa có mid), gắn mid vào bản ghi cũ thay vì chèn trùng
+            if (isPage && m.id) {
+              const dupAgent = db.prepare(`
+                SELECT id FROM chat_messages
+                WHERE conversation_id = ?
+                  AND sender_type != 'CUSTOMER'
+                  AND (mid IS NULL OR mid = '')
+                  AND TRIM(message_text) = TRIM(?)
+                  AND ABS(strftime('%s', created_at) - strftime('%s', ?)) <= 1200
+                ORDER BY created_at DESC LIMIT 1
+              `).get(convId, text, createdUtc);
+              if (dupAgent) {
+                db.prepare('UPDATE chat_messages SET mid = ? WHERE id = ?').run(m.id, dupAgent.id);
+                continue;
+              }
+            }
 
             const r = insertMsg.run(
               generateId('msg'), convId, isPage ? 'AGENT' : 'CUSTOMER',
