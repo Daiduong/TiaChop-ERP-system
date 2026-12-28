@@ -1765,6 +1765,83 @@ router.patch('/orders/:id/convert-to-quote', (req, res) => {
   }
 });
 
+function syncLinkedVatAndStatementsForOrder(orderId, meta = {}) {
+  try {
+    const orderRow = db.prepare('SELECT id, vat_invoice_id FROM orders WHERE id = ?').get(orderId);
+    if (!orderRow) return;
+
+    if (orderRow.vat_invoice_id) {
+      const hasViTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vat_invoices'").get();
+      if (hasViTable) {
+        const viCols = new Set(db.prepare('PRAGMA table_info(vat_invoices)').all().map(c => c.name));
+        if (viCols.has('payment_status') && viCols.has('paid_amount')) {
+          const inv = db.prepare("SELECT * FROM vat_invoices WHERE id = ? AND status = 'ACTIVE'").get(orderRow.vat_invoice_id);
+          if (inv) {
+            const invOrders = db.prepare(`
+              SELECT total_selling, remaining_amount, payment_status
+              FROM orders
+              WHERE vat_invoice_id = ? AND COALESCE(status, '') != 'CANCELLED'
+            `).all(inv.id);
+            if (invOrders.length > 0) {
+              const invTotal = invOrders.reduce((a, o) => a + Math.max(0, Math.round(Number(o.total_selling) || 0)), 0);
+              const invRem = invOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : Math.max(0, Math.round(Number(o.remaining_amount) || 0))), 0);
+              const invPaid = Math.max(0, invTotal - invRem);
+              const invPayStatus = invRem <= 0 ? 'PAID' : (invPaid > 0 ? 'PARTIAL' : 'UNPAID');
+              const nowStr = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+              const nextPaidAt = invPayStatus === 'PAID'
+                ? (meta.paidAtDate || inv.paid_at || nowStr)
+                : (invPayStatus === 'PARTIAL' ? (meta.paidAtDate || inv.paid_at || null) : null);
+
+              db.prepare(`
+                UPDATE vat_invoices
+                SET payment_status = ?, paid_amount = ?, paid_at = ?, payment_method = ?, payment_ref = ?, payment_notes = ?, paid_by = ?
+                WHERE id = ?
+              `).run(
+                invPayStatus,
+                invPaid,
+                nextPaidAt,
+                meta.paymentMethod || inv.payment_method || null,
+                meta.refCode || inv.payment_ref || null,
+                meta.notes || inv.payment_notes || null,
+                meta.paidBy || inv.paid_by || null,
+                inv.id
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const hasStTables = db.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table' AND name IN ('statements', 'statement_orders')").get()?.cnt === 2;
+    if (hasStTables) {
+      const stRows = db.prepare(`
+        SELECT DISTINCT s.id, s.status
+        FROM statement_orders so
+        JOIN statements s ON s.id = so.statement_id
+        WHERE so.order_id = ? AND COALESCE(s.status, '') != 'CANCELLED'
+      `).all(orderId);
+      for (const st of stRows) {
+        const allStOrders = db.prepare(`
+          SELECT o.total_selling, o.remaining_amount, o.payment_status
+          FROM statement_orders so
+          JOIN orders o ON o.id = so.order_id
+          WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+        `).all(st.id);
+        if (!allStOrders.length) continue;
+        const stTotalAmt = allStOrders.reduce((a, o) => a + Math.max(0, Math.round(Number(o.total_selling) || 0)), 0);
+        const newStRem = allStOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : Math.max(0, Math.round(Number(o.remaining_amount) || 0))), 0);
+        const newStDep = Math.max(0, stTotalAmt - newStRem);
+        const newStStatus = newStRem <= 0 ? 'PAID' : st.status;
+        db.prepare(`
+          UPDATE statements
+          SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(newStDep, newStRem, newStStatus, st.id);
+      }
+    }
+  } catch (_) {}
+}
+
 // Thêm thanh toán / Thu cọc
 router.post('/orders/:id/transactions', requireRole('ADMIN', 'ACCOUNTANT'), (req, res) => {
   try {
@@ -1804,6 +1881,13 @@ router.post('/orders/:id/transactions', requireRole('ADMIN', 'ACCOUNTANT'), (req
         SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(totalPaid, newRemaining, newPayStatus, orderId);
+
+      syncLinkedVatAndStatementsForOrder(orderId, {
+        paymentMethod: payment_method,
+        refCode: ref_code,
+        notes,
+        paidBy: req.user?.full_name || req.user?.username || null
+      });
     })();
 
     logAudit(req, {

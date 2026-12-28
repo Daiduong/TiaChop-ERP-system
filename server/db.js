@@ -10,6 +10,18 @@ if (!fs.existsSync(dbDir)) {
 
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
+db.pragma('busy_timeout = 10000');
+
+const _origTransaction = db.transaction.bind(db);
+db.transaction = function (fn) {
+  const tx = _origTransaction(fn);
+  const wrapped = (...args) => tx.immediate(...args);
+  wrapped.immediate = tx.immediate.bind(tx);
+  wrapped.deferred = tx.deferred.bind(tx);
+  wrapped.exclusive = tx.exclusive.bind(tx);
+  wrapped.default = tx;
+  return wrapped;
+};
 
 // Khởi tạo các bảng
 function initDatabase() {
@@ -548,7 +560,7 @@ initDatabase();
   try {
     db.pragma('cache_size = -16000');
     db.pragma('temp_store = MEMORY');
-    db.pragma('busy_timeout = 5000');
+    db.pragma('busy_timeout = 10000');
   } catch (_) {}
 
   const indexes = [

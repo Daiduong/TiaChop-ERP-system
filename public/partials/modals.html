@@ -737,6 +737,74 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL: XÁC NHẬN THU TIỀN THEO BẢNG KÊ / SỐ HĐ VAT ==================== -->
+  <div class="modal-overlay" id="modal-vat-payment">
+    <div class="modal-dialog" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 id="vp-modal-title">💰 Xác Nhận Thu Tiền Hóa Đơn VAT</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="vp-mode">
+        <input type="hidden" id="vp-statement-id">
+        <input type="hidden" id="vp-invoice-id">
+        <input type="hidden" id="vp-invoice-no">
+
+        <div id="vp-lookup-box" style="display:none; background:rgba(15,23,42,0.45); border:1px solid var(--border-subtle); border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+          <div class="form-group" style="margin-bottom:8px;">
+            <label class="form-label" style="font-size:12px;">Chọn Hóa Đơn VAT Chưa Thu Đủ</label>
+            <select id="vp-invoice-select" class="form-control form-control-sm" onchange="Reports.onVatInvoiceSelectChange()">
+              <option value="">-- Chọn số HĐ VAT cần thu tiền --</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" style="font-size:12px;">Hoặc Nhập Số Hóa Đơn VAT Để Tra Cứu</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" id="vp-invoice-no-input" class="form-control form-control-sm" placeholder="VD: 282, HD00123..." oninput="Reports.onVatInvoiceNoInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();Reports.lookupVatInvoiceByNo();}">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-vp-lookup" style="white-space:nowrap;" onclick="Reports.lookupVatInvoiceByNo()">🔍 Tra cứu</button>
+            </div>
+          </div>
+          <div id="vp-lookup-feedback" style="font-size:11.5px; margin-top:6px;"></div>
+        </div>
+
+        <div id="vp-summary-box" style="background:rgba(14,165,233,0.08); border:1px solid rgba(56,189,248,0.3); border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12.5px; line-height:1.6;"></div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Số Tiền Thực Thu (đ) *</label>
+            <input type="number" id="vp-amount" class="form-control" min="1" step="1000">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Ngày Thu Tiền</label>
+            <input type="date" id="vp-date" class="form-control">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Hình Thức Thanh Toán</label>
+            <select id="vp-method" class="form-control">
+              <option value="BANK_TRANSFER" selected>🏦 Chuyển khoản ngân hàng</option>
+              <option value="CASH">💵 Tiền mặt</option>
+              <option value="VIETQR">📱 Quét VietQR</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Mã Giao Dịch / Số UNC</label>
+            <input type="text" id="vp-ref" class="form-control" placeholder="VD: FT26349...">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Ghi Chú Phiếu Thu</label>
+          <input type="text" id="vp-notes" class="form-control" placeholder="VD: Khách chuyển đủ theo HĐ VAT / Bảng kê">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-vat-pay" onclick="Reports.submitVatPayment()">✅ Xác Nhận Thu Tiền</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== MODAL: TẠO / SỬA BẢNG GIÁ RIÊNG ==================== -->
   <div class="modal-overlay" id="modal-price-list">
     <div class="modal-dialog" style="max-width: 520px;">

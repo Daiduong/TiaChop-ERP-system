@@ -447,18 +447,41 @@ router.get('/payment-request', (req, res) => {
 
 // ---------- Theo dõi hóa đơn VAT ----------
 // Nếu đơn hàng đã thuộc một Bảng Kê (chưa hủy), gom hiển thị 1 dòng theo Bảng Kê và ẩn các đơn lẻ bên trong
+const roundMoney = val => Math.max(0, Math.round(Number(val) || 0));
+
+function computeOrderLivePaid(o) {
+  const total = roundMoney(o.total_selling);
+  const rem = o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount);
+  const paid = Math.max(0, total - rem);
+  return { total, rem, paid };
+}
+
+function resolveOrdersPaidAt(ordersList) {
+  const viDates = ordersList.map(o => String(o.vi_paid_at || '').trim()).filter(Boolean);
+  if (viDates.length) return viDates.sort().pop();
+  const txDates = ordersList.map(o => String(o.latest_tx_date || '').trim()).filter(Boolean);
+  if (txDates.length) return txDates.sort().pop();
+  return '';
+}
+
 router.get('/vat', (req, res) => {
-  const { status = 'all', customer_id } = req.query;
+  const { status = 'all', customer_id, payment_status = 'ALL', q = '' } = req.query;
 
   // 1. Lấy tất cả đơn hàng có VAT (kèm thông tin bảng kê active mới nhất nếu có)
   let sql = `
     SELECT o.id, o.code, o.customer_id, o.vat_invoice_id, o.created_at, o.vat_rate,
-      o.vat_amount, o.total_selling, o.vat_invoice_no, o.vat_invoiced_at,
+      o.vat_amount, o.total_selling, o.deposit_amount, o.remaining_amount, o.payment_status,
+      o.vat_invoice_no, o.vat_invoiced_at,
       c.name AS customer_name,
       (SELECT s.id FROM statement_orders so
        JOIN statements s ON s.id = so.statement_id
        WHERE so.order_id = o.id AND s.status != 'CANCELLED'
-       ORDER BY s.created_at DESC LIMIT 1) AS statement_id
+       ORDER BY s.created_at DESC LIMIT 1) AS statement_id,
+      (SELECT vi.paid_at FROM vat_invoices vi
+       WHERE vi.id = o.vat_invoice_id AND vi.status = 'ACTIVE'
+       LIMIT 1) AS vi_paid_at,
+      (SELECT MAX(t.transaction_date) FROM transactions t
+       WHERE t.order_id = o.id AND t.type LIKE 'INCOME%') AS latest_tx_date
     FROM orders o
     JOIN customers c ON c.id = o.customer_id
     WHERE o.type = 'ORDER' AND o.vat_rate > 0 AND o.status != 'CANCELLED'
@@ -477,9 +500,17 @@ router.get('/vat', (req, res) => {
       if (!byStatement.has(o.statement_id)) byStatement.set(o.statement_id, []);
       byStatement.get(o.statement_id).push(o);
     } else {
+      const { paid, rem } = computeOrderLivePaid(o);
+      const paySt = rem <= 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
+      const paidAt = (paySt === 'PAID' || paySt === 'PARTIAL') ? resolveOrdersPaidAt([o]) : '';
       standaloneOrders.push({
         row_type: 'ORDER',
-        ...o
+        ...o,
+        paid_amount: paid,
+        remaining_amount: rem,
+        payment_status: paySt,
+        paid_at: paidAt,
+        is_invoiced: !!o.vat_invoice_no
       });
     }
   }
@@ -488,10 +519,18 @@ router.get('/vat', (req, res) => {
   const statementRows = [];
   if (byStatement.size > 0) {
     const stStmt = db.prepare(`
-      SELECT s.id, s.code, s.title, s.customer_id, s.created_at, c.name AS customer_name
+      SELECT s.id, s.code, s.title, s.status, s.customer_id, s.created_at, c.name AS customer_name
       FROM statements s
       JOIN customers c ON c.id = s.customer_id
       WHERE s.id = ?
+    `);
+    const stAllOrdersStmt = db.prepare(`
+      SELECT o.id, o.total_selling, o.deposit_amount, o.remaining_amount, o.payment_status, o.vat_invoice_id,
+        (SELECT vi.paid_at FROM vat_invoices vi WHERE vi.id = o.vat_invoice_id AND vi.status = 'ACTIVE' LIMIT 1) AS vi_paid_at,
+        (SELECT MAX(t.transaction_date) FROM transactions t WHERE t.order_id = o.id AND t.type LIKE 'INCOME%') AS latest_tx_date
+      FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
     `);
     for (const [stId, orders] of byStatement.entries()) {
       const st = stStmt.get(stId);
@@ -499,16 +538,27 @@ router.get('/vat', (req, res) => {
       const pendingOrders = orders.filter(o => !o.vat_invoice_no);
       const invoicedOrders = orders.filter(o => !!o.vat_invoice_no);
       const allInvoiced = pendingOrders.length === 0 && invoicedOrders.length > 0;
-      const invoiceNos = [...new Set(invoicedOrders.map(o => o.vat_invoice_no).filter(Boolean))];
+      const invoiceNos = [...new Set(invoicedOrders.map(o => String(o.vat_invoice_no || '').trim()).filter(Boolean))];
+      const invoiceIds = [...new Set(invoicedOrders.map(o => o.vat_invoice_id).filter(Boolean))];
       const firstInv = invoicedOrders[0];
-      const vatTotal = orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0);
-      const sellingTotal = orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0);
+      const vatTotal = roundMoney(orders.reduce((a, o) => a + (Number(o.vat_amount) || 0), 0));
+      const sellingTotal = roundMoney(orders.reduce((a, o) => a + (Number(o.total_selling) || 0), 0));
       const rates = [...new Set(orders.map(o => o.vat_rate).filter(Boolean))];
+
+      const allStOrders = stAllOrdersStmt.all(st.id);
+      const statementTotalAmount = allStOrders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+      const stRemainingAmount = allStOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+      const stPaidAmount = Math.max(0, statementTotalAmount - stRemainingAmount);
+      const stPayStatus = (allStOrders.length > 0 && stRemainingAmount <= 0)
+        ? 'PAID'
+        : (stPaidAmount > 0 && stRemainingAmount > 0 ? 'PARTIAL' : 'UNPAID');
+      const stPaidAt = (stPayStatus === 'PAID' || stPayStatus === 'PARTIAL') ? resolveOrdersPaidAt(allStOrders) : '';
 
       statementRows.push({
         row_type: 'STATEMENT',
         id: st.id,
         statement_id: st.id,
+        statement_status: st.status,
         code: st.code,
         title: st.title,
         customer_id: st.customer_id,
@@ -520,9 +570,16 @@ router.get('/vat', (req, res) => {
         vat_rate: rates.length === 1 ? rates[0] : rates.join('/'),
         vat_amount: vatTotal,
         total_selling: sellingTotal,
+        statement_total_amount: statementTotalAmount,
+        paid_amount: stPaidAmount,
+        remaining_amount: stRemainingAmount,
+        payment_status: stPayStatus,
+        paid_at: stPaidAt,
         vat_invoice_no: allInvoiced ? invoiceNos.join(', ') : (invoicedOrders.length > 0 ? `Một phần (${invoicedOrders.length}/${orders.length})` : ''),
         vat_invoice_id: allInvoiced ? (firstInv?.vat_invoice_id || null) : null,
         vat_invoiced_at: allInvoiced ? (firstInv?.vat_invoiced_at || '') : '',
+        invoice_nos: invoiceNos,
+        invoice_ids: invoiceIds,
         is_invoiced: allInvoiced
       });
     }
@@ -536,12 +593,37 @@ router.get('/vat', (req, res) => {
   const isRowInvoiced = r => r.row_type === 'STATEMENT' ? !!r.is_invoiced : !!r.vat_invoice_no;
   const summary = {
     invoiced: combined.filter(isRowInvoiced).length,
-    pending: combined.filter(r => !isRowInvoiced(r)).length
+    pending: combined.filter(r => !isRowInvoiced(r)).length,
+    paid: combined.filter(r => r.payment_status === 'PAID').length,
+    partial: combined.filter(r => r.payment_status === 'PARTIAL').length,
+    unpaid: combined.filter(r => r.payment_status === 'UNPAID').length,
+    invoiced_unpaid: combined.filter(r => isRowInvoiced(r) && r.payment_status !== 'PAID').length
   };
 
   let rows = combined;
-  if (status === 'invoiced') rows = combined.filter(isRowInvoiced);
-  else if (status === 'pending') rows = combined.filter(r => !isRowInvoiced(r));
+  if (status === 'invoiced') rows = rows.filter(isRowInvoiced);
+  else if (status === 'pending') rows = rows.filter(r => !isRowInvoiced(r));
+
+  const payFilter = String(payment_status || 'ALL').trim().toUpperCase();
+  if (payFilter && payFilter !== 'ALL') {
+    const allowedPay = new Set(payFilter.split(',').map(s => s.trim()).filter(Boolean));
+    rows = rows.filter(r => allowedPay.has(r.payment_status));
+  }
+
+  const qStr = String(q || '').trim().toLowerCase();
+  if (qStr) {
+    rows = rows.filter(r => {
+      const haystack = [
+        r.code,
+        r.title,
+        r.customer_name,
+        r.vat_invoice_no,
+        ...(Array.isArray(r.invoice_nos) ? r.invoice_nos : []),
+        ...(Array.isArray(r.order_codes) ? r.order_codes : [])
+      ].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(qStr);
+    });
+  }
 
   res.json({ rows: rows.slice(0, 300), summary });
 });
@@ -575,13 +657,333 @@ db.exec(`
 if (!db.prepare('PRAGMA table_info(orders)').all().some(c => c.name === 'vat_invoice_id')) {
   db.exec('ALTER TABLE orders ADD COLUMN vat_invoice_id TEXT');
 }
+{
+  const viCols = new Set(db.prepare('PRAGMA table_info(vat_invoices)').all().map(c => c.name));
+  const viMigrations = [
+    ['payment_status', "TEXT DEFAULT 'UNPAID'"],
+    ['paid_amount', 'REAL DEFAULT 0'],
+    ['paid_at', 'DATETIME'],
+    ['payment_method', 'TEXT'],
+    ['payment_ref', 'TEXT'],
+    ['payment_notes', 'TEXT'],
+    ['paid_by', 'TEXT']
+  ];
+  for (const [col, def] of viMigrations) {
+    if (!viCols.has(col)) {
+      db.exec(`ALTER TABLE vat_invoices ADD COLUMN ${col} ${def}`);
+    }
+  }
+}
+
+function syncVatInvoiceFromOrders(vatInvoiceId, meta = {}) {
+  if (!vatInvoiceId) return null;
+  const inv = db.prepare("SELECT * FROM vat_invoices WHERE id = ? AND status = 'ACTIVE'").get(vatInvoiceId);
+  if (!inv) return null;
+  const invOrders = db.prepare(`
+    SELECT id, total_selling, deposit_amount, remaining_amount, payment_status
+    FROM orders
+    WHERE vat_invoice_id = ? AND COALESCE(status, '') != 'CANCELLED'
+  `).all(inv.id);
+  if (!invOrders.length) return null;
+
+  const invTotal = invOrders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+  const invRem = invOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+  const invPaid = Math.max(0, invTotal - invRem);
+  const invPayStatus = invRem <= 0 ? 'PAID' : (invPaid > 0 ? 'PARTIAL' : 'UNPAID');
+
+  let txDateFallback = null;
+  if (invPayStatus !== 'UNPAID' && !meta.paidAtDate && !inv.paid_at) {
+    const placeholders = invOrders.map(() => '?').join(',');
+    txDateFallback = db.prepare(`SELECT MAX(transaction_date) AS dt FROM transactions WHERE order_id IN (${placeholders}) AND type LIKE 'INCOME%'`).get(...invOrders.map(o => o.id))?.dt || null;
+  }
+
+  const nextPaidAt = invPayStatus === 'PAID'
+    ? (meta.paidAtDate || inv.paid_at || txDateFallback || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 19).replace('T', ' '))
+    : (invPayStatus === 'PARTIAL' ? (meta.paidAtDate || inv.paid_at || txDateFallback || null) : null);
+
+  const nextMethod = meta.paymentMethod !== undefined ? (meta.paymentMethod || inv.payment_method || null) : (inv.payment_method || null);
+  const nextRef = meta.refCode !== undefined ? (meta.refCode || inv.payment_ref || null) : (inv.payment_ref || null);
+  const nextNotes = meta.notes !== undefined ? (meta.notes || inv.payment_notes || null) : (inv.payment_notes || null);
+  const nextPaidBy = meta.paidBy !== undefined ? (meta.paidBy || inv.paid_by || null) : (inv.paid_by || null);
+
+  db.prepare(`
+    UPDATE vat_invoices
+    SET payment_status = ?, paid_amount = ?, paid_at = ?, payment_method = ?, payment_ref = ?, payment_notes = ?, paid_by = ?
+    WHERE id = ?
+  `).run(invPayStatus, invPaid, nextPaidAt, nextMethod, nextRef, nextNotes, nextPaidBy, inv.id);
+
+  return { id: inv.id, invoice_no: inv.invoice_no, payment_status: invPayStatus, paid_amount: invPaid, remaining_amount: invRem, paid_at: nextPaidAt };
+}
+
+try {
+  const activeViIds = db.prepare("SELECT id FROM vat_invoices WHERE status = 'ACTIVE'").all().map(r => r.id);
+  for (const viId of activeViIds) {
+    syncVatInvoiceFromOrders(viId);
+  }
+} catch (_) {}
+
+function enrichVatInvoiceRow(v) {
+  const linkedOrders = db.prepare(`
+    SELECT o.id, o.code, o.total_selling, o.deposit_amount, o.remaining_amount, o.payment_status,
+      (SELECT s.id FROM statement_orders so JOIN statements s ON s.id = so.statement_id WHERE so.order_id = o.id AND COALESCE(s.status, '') != 'CANCELLED' ORDER BY s.created_at DESC LIMIT 1) AS statement_id,
+      (SELECT s.code FROM statement_orders so JOIN statements s ON s.id = so.statement_id WHERE so.order_id = o.id AND COALESCE(s.status, '') != 'CANCELLED' ORDER BY s.created_at DESC LIMIT 1) AS statement_code
+    FROM orders o
+    WHERE o.vat_invoice_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+    ORDER BY o.created_at ASC
+  `).all(v.id);
+
+  let liveTotal = roundMoney(v.total);
+  let livePaid = roundMoney(v.paid_amount);
+  let liveRem = Math.max(0, liveTotal - livePaid);
+  let livePayStatus = String(v.payment_status || 'UNPAID');
+
+  if (v.status === 'ACTIVE' && linkedOrders.length > 0) {
+    liveTotal = linkedOrders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+    liveRem = linkedOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+    livePaid = Math.max(0, liveTotal - liveRem);
+    livePayStatus = liveRem <= 0 ? 'PAID' : (livePaid > 0 ? 'PARTIAL' : 'UNPAID');
+  }
+
+  return {
+    ...v,
+    payment_status: v.status === 'ACTIVE' && linkedOrders.length > 0 ? livePayStatus : (v.payment_status || 'UNPAID'),
+    paid_amount: v.status === 'ACTIVE' && linkedOrders.length > 0 ? livePaid : roundMoney(v.paid_amount),
+    live_paid_amount: livePaid,
+    live_remaining_amount: liveRem,
+    live_payment_status: livePayStatus,
+    order_codes: linkedOrders.map(o => o.code),
+    statement_id: linkedOrders.find(o => o.statement_id)?.statement_id || null,
+    statement_code: linkedOrders.find(o => o.statement_code)?.statement_code || null,
+    is_legacy: false
+  };
+}
 
 router.get('/vat-invoices', (req, res) => {
-  const rows = db.prepare(`SELECT v.*, c.name AS customer_name,
+  const { status = 'ALL', payment_status = 'ALL', q = '', include_legacy = '0' } = req.query || {};
+  const statusFilter = String(status || 'ALL').trim().toUpperCase();
+  const where = [];
+  const params = [];
+  if (statusFilter === 'ACTIVE' || statusFilter === 'CANCELLED') {
+    where.push('v.status = ?');
+    params.push(statusFilter);
+  }
+
+  const rawRows = db.prepare(`SELECT v.*, c.name AS customer_name,
       (SELECT COUNT(*) FROM orders o WHERE o.vat_invoice_id = v.id) AS orders_count
     FROM vat_invoices v JOIN customers c ON c.id = v.customer_id
-    ORDER BY v.created_at DESC LIMIT 200`).all();
-  res.json(rows);
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ORDER BY v.created_at DESC`).all(...params);
+
+  let rows = rawRows.map(enrichVatInvoiceRow);
+
+  if (String(include_legacy) === '1' && statusFilter !== 'CANCELLED') {
+    const legacyOrders = db.prepare(`
+      SELECT o.*, c.name AS customer_name,
+        (SELECT s.id FROM statement_orders so JOIN statements s ON s.id = so.statement_id WHERE so.order_id = o.id AND COALESCE(s.status, '') != 'CANCELLED' ORDER BY s.created_at DESC LIMIT 1) AS statement_id,
+        (SELECT s.code FROM statement_orders so JOIN statements s ON s.id = so.statement_id WHERE so.order_id = o.id AND COALESCE(s.status, '') != 'CANCELLED' ORDER BY s.created_at DESC LIMIT 1) AS statement_code
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      WHERE o.vat_invoice_id IS NULL
+        AND TRIM(COALESCE(o.vat_invoice_no, '')) != ''
+        AND COALESCE(o.status, '') != 'CANCELLED'
+      ORDER BY o.created_at DESC
+    `).all();
+
+    const byLegacyNo = new Map();
+    for (const o of legacyOrders) {
+      const no = String(o.vat_invoice_no || '').trim();
+      if (!no) continue;
+      if (!byLegacyNo.has(no)) byLegacyNo.set(no, []);
+      byLegacyNo.get(no).push(o);
+    }
+
+    for (const [no, group] of byLegacyNo.entries()) {
+      const total = group.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+      const vat = group.reduce((a, o) => a + roundMoney(o.vat_amount), 0);
+      const rem = group.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+      const paid = Math.max(0, total - rem);
+      const paySt = rem <= 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID');
+      const first = group[0];
+      rows.push({
+        id: null,
+        is_legacy: true,
+        invoice_no: no,
+        invoice_date: first.vat_invoiced_at || '',
+        mode: 'ORDER',
+        customer_id: first.customer_id,
+        customer_name: first.customer_name,
+        subtotal: Math.max(0, total - vat),
+        vat_amount: vat,
+        total,
+        notes: null,
+        status: 'ACTIVE',
+        created_by: first.created_by || null,
+        created_at: first.created_at,
+        orders_count: group.length,
+        payment_status: paySt,
+        paid_amount: paid,
+        paid_at: null,
+        payment_method: null,
+        payment_ref: null,
+        payment_notes: null,
+        paid_by: null,
+        live_paid_amount: paid,
+        live_remaining_amount: rem,
+        live_payment_status: paySt,
+        order_codes: group.map(o => o.code),
+        statement_id: group.find(o => o.statement_id)?.statement_id || null,
+        statement_code: group.find(o => o.statement_code)?.statement_code || null
+      });
+    }
+  }
+
+  const payFilter = String(payment_status || 'ALL').trim().toUpperCase();
+  if (payFilter && payFilter !== 'ALL') {
+    const allowedPay = new Set(payFilter.split(',').map(s => s.trim()).filter(Boolean));
+    rows = rows.filter(r => allowedPay.has(r.live_payment_status));
+  }
+
+  const qStr = String(q || '').trim().toLowerCase();
+  if (qStr) {
+    rows = rows.filter(r => {
+      const haystack = [
+        r.invoice_no,
+        r.customer_name,
+        r.statement_code,
+        r.notes,
+        ...(Array.isArray(r.order_codes) ? r.order_codes : [])
+      ].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(qStr);
+    });
+  }
+
+  res.json(rows.slice(0, 200));
+});
+
+router.get('/vat-invoices/lookup', (req, res) => {
+  const invoiceNo = String(req.query?.invoice_no || '').trim();
+  if (!invoiceNo) return res.status(400).json({ error: 'Vui lòng nhập số hóa đơn VAT' });
+
+  const inv = db.prepare(`
+    SELECT v.*, c.name AS customer_name
+    FROM vat_invoices v
+    JOIN customers c ON c.id = v.customer_id
+    WHERE TRIM(v.invoice_no) = TRIM(?) AND v.status = 'ACTIVE'
+    ORDER BY v.created_at DESC LIMIT 1
+  `).get(invoiceNo);
+
+  if (inv) {
+    const orders = db.prepare(`
+      SELECT o.*, c.name AS customer_name
+      FROM orders o
+      JOIN customers c ON c.id = o.customer_id
+      WHERE o.vat_invoice_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+      ORDER BY o.created_at ASC
+    `).all(inv.id);
+
+    const total = orders.length > 0
+      ? orders.reduce((a, o) => a + roundMoney(o.total_selling), 0)
+      : roundMoney(inv.total);
+    const remainingAmount = orders.length > 0
+      ? orders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0)
+      : Math.max(0, total - roundMoney(inv.paid_amount));
+    const paidAmount = Math.max(0, total - remainingAmount);
+    const paymentStatus = orders.length > 0
+      ? (remainingAmount <= 0 ? 'PAID' : (paidAmount > 0 ? 'PARTIAL' : 'UNPAID'))
+      : (inv.payment_status || 'UNPAID');
+
+    let statement = null;
+    if (orders.length > 0) {
+      const ph = orders.map(() => '?').join(',');
+      statement = db.prepare(`
+        SELECT s.id, s.code, s.title, s.status
+        FROM statement_orders so
+        JOIN statements s ON s.id = so.statement_id
+        WHERE so.order_id IN (${ph}) AND COALESCE(s.status, '') != 'CANCELLED'
+        ORDER BY s.created_at DESC LIMIT 1
+      `).get(...orders.map(o => o.id)) || null;
+    }
+
+    const outInvoice = {
+      ...inv,
+      payment_status: paymentStatus,
+      paid_amount: paidAmount
+    };
+    return res.json({
+      invoice: outInvoice,
+      is_legacy: false,
+      orders,
+      statement,
+      summary: {
+        total,
+        paid_amount: paidAmount,
+        remaining_amount: remainingAmount,
+        payment_status: paymentStatus
+      }
+    });
+  }
+
+  // Fallback legacy: chỉ khi KHÔNG có bản ghi ACTIVE nào trong vat_invoices
+  const legacyOrders = db.prepare(`
+    SELECT o.*, c.name AS customer_name
+    FROM orders o
+    JOIN customers c ON c.id = o.customer_id
+    WHERE o.vat_invoice_id IS NULL
+      AND TRIM(COALESCE(o.vat_invoice_no, '')) = TRIM(?)
+      AND COALESCE(o.status, '') != 'CANCELLED'
+    ORDER BY o.created_at ASC
+  `).all(invoiceNo);
+
+  if (legacyOrders.length > 0) {
+    const total = legacyOrders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+    const vatAmount = legacyOrders.reduce((a, o) => a + roundMoney(o.vat_amount), 0);
+    const remainingAmount = legacyOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+    const paidAmount = Math.max(0, total - remainingAmount);
+    const paymentStatus = remainingAmount <= 0 ? 'PAID' : (paidAmount > 0 ? 'PARTIAL' : 'UNPAID');
+    const first = legacyOrders[0];
+
+    const ph = legacyOrders.map(() => '?').join(',');
+    const statement = db.prepare(`
+      SELECT s.id, s.code, s.title, s.status
+      FROM statement_orders so
+      JOIN statements s ON s.id = so.statement_id
+      WHERE so.order_id IN (${ph}) AND COALESCE(s.status, '') != 'CANCELLED'
+      ORDER BY s.created_at DESC LIMIT 1
+    `).get(...legacyOrders.map(o => o.id)) || null;
+
+    return res.json({
+      invoice: {
+        id: null,
+        is_legacy: true,
+        invoice_no: invoiceNo,
+        invoice_date: first.vat_invoiced_at || '',
+        mode: 'ORDER',
+        customer_id: first.customer_id,
+        customer_name: first.customer_name,
+        subtotal: Math.max(0, total - vatAmount),
+        vat_amount: vatAmount,
+        total,
+        status: 'ACTIVE',
+        payment_status: paymentStatus,
+        paid_amount: paidAmount
+      },
+      is_legacy: true,
+      orders: legacyOrders,
+      statement,
+      summary: {
+        total,
+        paid_amount: paidAmount,
+        remaining_amount: remainingAmount,
+        payment_status: paymentStatus
+      }
+    });
+  }
+
+  const cancelled = db.prepare("SELECT id, invoice_no FROM vat_invoices WHERE TRIM(invoice_no) = TRIM(?) AND status = 'CANCELLED' LIMIT 1").get(invoiceNo);
+  if (cancelled) {
+    return res.status(400).json({ error: `Hóa đơn VAT số ${invoiceNo} đã bị hủy` });
+  }
+  return res.status(404).json({ error: `Không tìm thấy hóa đơn VAT số ${invoiceNo}` });
 });
 
 router.post('/vat-invoices', (req, res) => {
@@ -590,7 +992,7 @@ router.post('/vat-invoices', (req, res) => {
   if (!no) return res.status(400).json({ error: 'Vui lòng nhập số hóa đơn' });
   if (!Array.isArray(order_ids) || !order_ids.length) return res.status(400).json({ error: 'Chưa chọn đơn hàng' });
   if (mode === 'ORDER' && order_ids.length !== 1) return res.status(400).json({ error: 'Xuất theo đơn hàng chỉ gồm 1 đơn' });
-  if (db.prepare("SELECT 1 FROM vat_invoices WHERE invoice_no = ? AND status = 'ACTIVE'").get(no)) {
+  if (db.prepare("SELECT 1 FROM vat_invoices WHERE TRIM(invoice_no) = TRIM(?) AND status = 'ACTIVE'").get(no)) {
     return res.status(400).json({ error: 'Số hóa đơn đã tồn tại' });
   }
   const uniqOrderIds = [...new Set(order_ids.filter(Boolean))];
@@ -608,11 +1010,24 @@ router.post('/vat-invoices', (req, res) => {
   if (bad) return res.status(400).json({ error: `Đơn ${bad.code} không có VAT hoặc đã xuất hóa đơn` });
   const total = orders.reduce((a, o) => a + (o.total_selling || 0), 0);
   const vat = orders.reduce((a, o) => a + (o.vat_amount || 0), 0);
+  const initTotal = orders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+  const initRemaining = orders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+  const initPaidAmount = Math.max(0, initTotal - initRemaining);
+  const initPayStatus = (orders.length > 0 && initRemaining <= 0) ? 'PAID' : (initPaidAmount > 0 ? 'PARTIAL' : 'UNPAID');
+  let initPaidAt = null;
+  if (initPaidAmount > 0 || initPayStatus === 'PAID') {
+    const ph = uniqOrderIds.map(() => '?').join(',');
+    const txDt = db.prepare(`SELECT MAX(transaction_date) AS dt FROM transactions WHERE order_id IN (${ph}) AND type LIKE 'INCOME%'`).get(...uniqOrderIds)?.dt || null;
+    initPaidAt = txDt || (initPayStatus === 'PAID' ? new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 19).replace('T', ' ') : null);
+  }
   const id = `vi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const date = invoice_date || new Date().toISOString().slice(0, 10);
   db.transaction(() => {
-    db.prepare(`INSERT INTO vat_invoices (id, invoice_no, invoice_date, mode, customer_id, subtotal, vat_amount, total, notes, created_by)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, no, date, mode === 'STATEMENT' ? 'STATEMENT' : 'ORDER', custId, total - vat, vat, total, notes || null, req.user?.full_name || null);
+    db.prepare(`INSERT INTO vat_invoices (id, invoice_no, invoice_date, mode, customer_id, subtotal, vat_amount, total, notes, created_by, payment_status, paid_amount, paid_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      id, no, date, mode === 'STATEMENT' ? 'STATEMENT' : 'ORDER', custId, total - vat, vat, total, notes || null,
+      req.user?.full_name || null, initPayStatus, initPaidAmount, initPaidAt
+    );
     const up = db.prepare('UPDATE orders SET vat_invoice_id = ?, vat_invoice_no = ?, vat_invoiced_at = ? WHERE id = ?');
     orders.forEach(o => up.run(id, no, date, o.id));
   })();
@@ -628,6 +1043,383 @@ router.post('/vat-invoices', (req, res) => {
   }
   res.json({ ok: true, id, statement_id: syncedStatementId });
 });
+
+function parseCollectAmountInput(rawAmount) {
+  const hasNonEmptyAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
+  if (!hasNonEmptyAmount) return { provided: false, amount: null };
+  const n = Number(rawAmount);
+  if (!Number.isFinite(n) || n <= 0) {
+    return { error: 'Số tiền thu phải là số dương hợp lệ' };
+  }
+  const rounded = Math.round(n);
+  if (rounded <= 0) {
+    return { error: 'Số tiền thu phải lớn hơn 0' };
+  }
+  return { provided: true, amount: rounded };
+}
+
+function makeHttpError(statusCode, payloadOrMsg) {
+  const msg = typeof payloadOrMsg === 'string' ? payloadOrMsg : (payloadOrMsg?.error || 'Lỗi xử lý');
+  const err = new Error(msg);
+  err.statusCode = statusCode;
+  err.payload = typeof payloadOrMsg === 'string' ? { error: payloadOrMsg } : payloadOrMsg;
+  return err;
+}
+
+function applyPaymentToOrders(ordersList, payAmount, { paymentMethod, refCode, category, buildNote, buildRefCode, txDate }) {
+  const unpaidOrders = ordersList.filter(o => o.payment_status !== 'PAID' && roundMoney(o.remaining_amount) > 0);
+  let leftToAllocate = payAmount;
+  const updatedOrderCodes = [];
+  const updatedOrderIds = [];
+
+  for (const o of unpaidOrders) {
+    if (leftToAllocate <= 0) break;
+    const oRem = roundMoney(o.remaining_amount);
+    if (oRem <= 0) continue;
+    const alloc = Math.min(leftToAllocate, oRem);
+    const txId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const noteText = buildNote(o);
+    const effectiveRef = refCode || buildRefCode(o);
+
+    db.prepare(`
+      INSERT INTO transactions (id, type, order_id, amount, payment_method, ref_code, category, notes, transaction_date)
+      VALUES (?, 'INCOME_PAYMENT', ?, ?, ?, ?, ?, ?, ?)
+    `).run(txId, o.id, alloc, paymentMethod, effectiveRef, category, noteText, txDate);
+
+    const txSum = roundMoney(db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM transactions WHERE order_id = ? AND type LIKE 'INCOME%'").get(o.id).s);
+    const ordTotal = roundMoney(o.total_selling);
+    const newRem = Math.max(0, oRem - alloc);
+    const newPaid = Math.max(txSum, Math.max(0, ordTotal - newRem));
+    const newPayStatus = newRem <= 0 ? 'PAID' : (newPaid > 0 ? 'PARTIAL' : 'UNPAID');
+
+    db.prepare(`
+      UPDATE orders SET deposit_amount = ?, remaining_amount = ?, payment_status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newPaid, newRem, newPayStatus, o.id);
+
+    leftToAllocate -= alloc;
+    updatedOrderCodes.push(o.code);
+    updatedOrderIds.push(o.id);
+  }
+
+  return { updatedOrderCodes, updatedOrderIds };
+}
+
+function syncStatementsContainingOrders(orderIds, skipStatementId = null) {
+  if (!orderIds.length) return [];
+  const ph = orderIds.map(() => '?').join(',');
+  const stRows = db.prepare(`
+    SELECT DISTINCT s.id, s.status
+    FROM statement_orders so
+    JOIN statements s ON s.id = so.statement_id
+    WHERE so.order_id IN (${ph}) AND COALESCE(s.status, '') != 'CANCELLED'
+  `).all(...orderIds);
+
+  const syncedIds = [];
+  for (const st of stRows) {
+    if (skipStatementId && st.id === skipStatementId) continue;
+    const allStOrders = db.prepare(`
+      SELECT o.total_selling, o.remaining_amount, o.payment_status
+      FROM statement_orders so
+      JOIN orders o ON o.id = so.order_id
+      WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+    `).all(st.id);
+    if (!allStOrders.length) continue;
+    const stTotalAmt = allStOrders.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+    const newStRem = allStOrders.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+    const newStDep = Math.max(0, stTotalAmt - newStRem);
+    const newStStatus = newStRem <= 0 ? 'PAID' : st.status;
+    db.prepare(`
+      UPDATE statements
+      SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newStDep, newStRem, newStStatus, st.id);
+    syncedIds.push(st.id);
+  }
+  return syncedIds;
+}
+
+// Xác nhận thu tiền theo Bảng kê từ màn hình Theo dõi xuất HĐ VAT (chấp nhận DRAFT / SENT / CONFIRMED đã xuất đủ HĐ VAT)
+router.post('/vat/collect-statement/:statementId', (req, res) => {
+  try {
+    const body = req.body || {};
+    const amtCheck = parseCollectAmountInput(body.amount);
+    if (amtCheck.error) return res.status(400).json({ error: amtCheck.error });
+
+    const paymentMethod = String(body.payment_method || 'BANK_TRANSFER').trim() || 'BANK_TRANSFER';
+    const refCode = String(body.ref_code || '').trim();
+    const txDate = String(body.transaction_date || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)).trim();
+    const extraNote = String(body.notes || '').trim();
+    const paidBy = req.user?.full_name || req.user?.username || null;
+
+    let result = null;
+    db.transaction(() => {
+      const st = db.prepare(`
+        SELECT s.*, c.name AS customer_name
+        FROM statements s
+        JOIN customers c ON c.id = s.customer_id
+        WHERE s.id = ?
+      `).get(req.params.statementId);
+      if (!st) throw makeHttpError(404, 'Không tìm thấy bảng kê');
+      if (st.status === 'CANCELLED') throw makeHttpError(400, 'Bảng kê đã bị hủy, không thể thu tiền');
+
+      const orders = db.prepare(`
+        SELECT o.*
+        FROM statement_orders so
+        JOIN orders o ON o.id = so.order_id
+        WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+        ORDER BY o.created_at ASC
+      `).all(st.id);
+      if (!orders.length) throw makeHttpError(400, 'Bảng kê không có đơn hàng hợp lệ nào để thu tiền');
+
+      const vatOrders = orders.filter(o => (Number(o.vat_rate) || 0) > 0);
+      const invoicedVatOrders = vatOrders.filter(o => !!String(o.vat_invoice_no || '').trim());
+      const uninvoicedVatOrders = vatOrders.filter(o => !String(o.vat_invoice_no || '').trim());
+      if (uninvoicedVatOrders.length > 0 || invoicedVatOrders.length === 0) {
+        throw makeHttpError(400, {
+          error: 'Bảng kê chưa xuất đủ hóa đơn VAT, không thể xác nhận thu tiền!',
+          uninvoiced_count: uninvoicedVatOrders.length,
+          uninvoiced_codes: uninvoicedVatOrders.map(o => o.code)
+        });
+      }
+
+      const unpaidOrders = orders.filter(o => o.payment_status !== 'PAID' && roundMoney(o.remaining_amount) > 0);
+      const totalRemaining = unpaidOrders.reduce((s, o) => s + roundMoney(o.remaining_amount), 0);
+      if (totalRemaining <= 0) {
+        throw makeHttpError(400, 'Bảng kê này đã được xác nhận thu đủ tiền trước đó');
+      }
+
+      const payAmount = amtCheck.provided ? Math.min(amtCheck.amount, totalRemaining) : totalRemaining;
+      const vatNos = [...new Set(invoicedVatOrders.map(o => String(o.vat_invoice_no || '').trim()).filter(Boolean))].join(', ');
+
+      const { updatedOrderCodes } = applyPaymentToOrders(unpaidOrders, payAmount, {
+        paymentMethod,
+        refCode,
+        category: 'Thu tiền theo bảng kê VAT',
+        buildNote: () => `Thu tiền theo bảng kê ${st.code}${vatNos ? ` (HĐ VAT: ${vatNos})` : ''}${extraNote ? ` — ${extraNote}` : ''}`,
+        buildRefCode: o => `${st.code}_${o.code}`,
+        txDate
+      });
+
+      const allStOrdersAfter = db.prepare(`
+        SELECT o.id, o.total_selling, o.remaining_amount, o.payment_status, o.vat_invoice_id
+        FROM statement_orders so
+        JOIN orders o ON o.id = so.order_id
+        WHERE so.statement_id = ? AND COALESCE(o.status, '') != 'CANCELLED'
+      `).all(st.id);
+      const stTotalAmt = allStOrdersAfter.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+      const newStRem = allStOrdersAfter.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+      const newStDep = Math.max(0, stTotalAmt - newStRem);
+      const newStStatus = newStRem <= 0 ? 'PAID' : st.status;
+
+      db.prepare(`
+        UPDATE statements
+        SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(newStDep, newStRem, newStStatus, st.id);
+
+      const viIds = [...new Set(allStOrdersAfter.map(o => o.vat_invoice_id).filter(Boolean))];
+      for (const viId of viIds) {
+        syncVatInvoiceFromOrders(viId, {
+          paymentMethod,
+          refCode: refCode || null,
+          notes: extraNote || null,
+          paidBy,
+          paidAtDate: txDate
+        });
+      }
+
+      result = {
+        st,
+        vatNos,
+        totalRemaining,
+        payAmount,
+        updatedOrderCodes,
+        newStStatus,
+        newStRem
+      };
+    }).immediate();
+
+    logAudit(req, {
+      action: 'VAT_STATEMENT_PAYMENT',
+      entity_type: 'STATEMENT',
+      entity_id: result.st.id,
+      entity_code: result.st.code,
+      summary: `Thu ${Math.round(result.payAmount).toLocaleString('vi-VN')} đ (${paymentMethod}) theo bảng kê ${result.st.code} (${result.st.customer_name}) — gạch nợ ${result.updatedOrderCodes.length} đơn${result.vatNos ? ` • HĐ VAT: ${result.vatNos}` : ''}`,
+      old_value: { status: result.st.status, remaining_amount: result.totalRemaining },
+      new_value: { status: result.newStStatus, remaining_amount: result.newStRem, collected: result.payAmount, orders: result.updatedOrderCodes }
+    });
+
+    res.json({
+      success: true,
+      statement_id: result.st.id,
+      statement_code: result.st.code,
+      collected_amount: result.payAmount,
+      paid_orders_count: result.updatedOrderCodes.length,
+      paid_orders: result.updatedOrderCodes,
+      statement_status: result.newStStatus,
+      payment_status: result.newStRem <= 0 ? 'PAID' : 'PARTIAL',
+      remaining_amount: result.newStRem
+    });
+  } catch (err) {
+    const code = err.statusCode || 500;
+    res.status(code).json(err.payload || { error: err.message });
+  }
+});
+
+function handleCollectVatInvoicePayment(req, res, forcedInvoiceId = null) {
+  try {
+    const body = req.body || {};
+    const invoiceId = String(forcedInvoiceId || body.invoice_id || '').trim();
+    const invoiceNoInput = String(body.invoice_no || '').trim();
+    if (!invoiceId && !invoiceNoInput) {
+      return res.status(400).json({ error: 'Vui lòng cung cấp invoice_id hoặc số hóa đơn VAT' });
+    }
+
+    const amtCheck = parseCollectAmountInput(body.amount);
+    if (amtCheck.error) return res.status(400).json({ error: amtCheck.error });
+
+    const paymentMethod = String(body.payment_method || 'BANK_TRANSFER').trim() || 'BANK_TRANSFER';
+    const refCode = String(body.ref_code || '').trim();
+    const txDate = String(body.transaction_date || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)).trim();
+    const extraNote = String(body.notes || '').trim();
+    const paidBy = req.user?.full_name || req.user?.username || null;
+
+    let result = null;
+    db.transaction(() => {
+      let inv = null;
+      if (invoiceId) {
+        inv = db.prepare(`
+          SELECT v.*, c.name AS customer_name
+          FROM vat_invoices v
+          LEFT JOIN customers c ON c.id = v.customer_id
+          WHERE v.id = ?
+        `).get(invoiceId) || null;
+        if (!inv) throw makeHttpError(404, 'Không tìm thấy hóa đơn VAT');
+        if (inv.status === 'CANCELLED') throw makeHttpError(400, 'Hóa đơn VAT đã bị hủy, không thể xác nhận thu tiền');
+      } else {
+        inv = db.prepare(`
+          SELECT v.*, c.name AS customer_name
+          FROM vat_invoices v
+          LEFT JOIN customers c ON c.id = v.customer_id
+          WHERE TRIM(v.invoice_no) = TRIM(?) AND v.status = 'ACTIVE'
+          ORDER BY v.created_at DESC LIMIT 1
+        `).get(invoiceNoInput) || null;
+      }
+
+      let orders = [];
+      let resolvedInvoiceNo = '';
+      if (inv) {
+        orders = db.prepare(`
+          SELECT * FROM orders
+          WHERE vat_invoice_id = ? AND COALESCE(status, '') != 'CANCELLED'
+          ORDER BY created_at ASC
+        `).all(inv.id);
+        resolvedInvoiceNo = inv.invoice_no;
+      } else {
+        orders = db.prepare(`
+          SELECT * FROM orders
+          WHERE vat_invoice_id IS NULL
+            AND TRIM(COALESCE(vat_invoice_no, '')) = TRIM(?)
+            AND COALESCE(status, '') != 'CANCELLED'
+          ORDER BY created_at ASC
+        `).all(invoiceNoInput);
+        resolvedInvoiceNo = invoiceNoInput;
+        if (!orders.length) {
+          const cancelled = db.prepare("SELECT id FROM vat_invoices WHERE TRIM(invoice_no) = TRIM(?) AND status = 'CANCELLED' LIMIT 1").get(invoiceNoInput);
+          if (cancelled) throw makeHttpError(400, 'Hóa đơn VAT đã bị hủy, không thể xác nhận thu tiền');
+          throw makeHttpError(404, `Không tìm thấy hóa đơn VAT số ${invoiceNoInput}`);
+        }
+      }
+
+      if (!orders.length) throw makeHttpError(400, 'Hóa đơn VAT không có đơn hàng hợp lệ nào để thu tiền');
+
+      const unpaidOrders = orders.filter(o => o.payment_status !== 'PAID' && roundMoney(o.remaining_amount) > 0);
+      const totalRemaining = unpaidOrders.reduce((s, o) => s + roundMoney(o.remaining_amount), 0);
+      if ((inv && inv.payment_status === 'PAID') || totalRemaining <= 0) {
+        throw makeHttpError(400, 'Hóa đơn VAT này đã được xác nhận thu đủ tiền trước đó');
+      }
+
+      const payAmount = amtCheck.provided ? Math.min(amtCheck.amount, totalRemaining) : totalRemaining;
+
+      const { updatedOrderCodes, updatedOrderIds } = applyPaymentToOrders(unpaidOrders, payAmount, {
+        paymentMethod,
+        refCode,
+        category: 'Thu tiền theo HĐ VAT',
+        buildNote: () => `Thu tiền theo HĐ VAT ${resolvedInvoiceNo}${extraNote ? ` — ${extraNote}` : ''}`,
+        buildRefCode: o => `HDVAT_${resolvedInvoiceNo}_${o.code}`,
+        txDate
+      });
+
+      let finalPayStatus = 'UNPAID';
+      let finalRemaining = 0;
+      if (inv) {
+        const syncedInv = syncVatInvoiceFromOrders(inv.id, {
+          paymentMethod,
+          refCode: refCode || null,
+          notes: extraNote || null,
+          paidBy,
+          paidAtDate: txDate
+        });
+        finalPayStatus = syncedInv ? syncedInv.payment_status : 'UNPAID';
+        finalRemaining = syncedInv ? syncedInv.remaining_amount : 0;
+      } else {
+        const afterLegacy = db.prepare(`
+          SELECT total_selling, remaining_amount, payment_status
+          FROM orders
+          WHERE vat_invoice_id IS NULL
+            AND TRIM(COALESCE(vat_invoice_no, '')) = TRIM(?)
+            AND COALESCE(status, '') != 'CANCELLED'
+        `).all(resolvedInvoiceNo);
+        const legTotal = afterLegacy.reduce((a, o) => a + roundMoney(o.total_selling), 0);
+        finalRemaining = afterLegacy.reduce((a, o) => a + (o.payment_status === 'PAID' ? 0 : roundMoney(o.remaining_amount)), 0);
+        const legPaid = Math.max(0, legTotal - finalRemaining);
+        finalPayStatus = finalRemaining <= 0 ? 'PAID' : (legPaid > 0 ? 'PARTIAL' : 'UNPAID');
+      }
+
+      const syncedStatementIds = syncStatementsContainingOrders(updatedOrderIds);
+
+      result = {
+        inv,
+        resolvedInvoiceNo,
+        totalRemaining,
+        payAmount,
+        updatedOrderCodes,
+        finalPayStatus,
+        finalRemaining,
+        syncedStatementIds
+      };
+    }).immediate();
+
+    logAudit(req, {
+      action: 'VAT_INVOICE_PAYMENT',
+      entity_type: result.inv ? 'VAT_INVOICE' : 'VAT_INVOICE_NO',
+      entity_id: result.inv ? result.inv.id : null,
+      entity_code: result.resolvedInvoiceNo,
+      summary: `Thu ${Math.round(result.payAmount).toLocaleString('vi-VN')} đ (${paymentMethod}) theo HĐ VAT ${result.resolvedInvoiceNo} — gạch nợ ${result.updatedOrderCodes.length} đơn`,
+      old_value: { payment_status: result.inv?.payment_status || 'UNPAID', remaining_amount: result.totalRemaining },
+      new_value: { payment_status: result.finalPayStatus, remaining_amount: result.finalRemaining, collected: result.payAmount, orders: result.updatedOrderCodes }
+    });
+
+    res.json({
+      success: true,
+      invoice_id: result.inv ? result.inv.id : null,
+      invoice_no: result.resolvedInvoiceNo,
+      collected_amount: result.payAmount,
+      paid_orders_count: result.updatedOrderCodes.length,
+      paid_orders: result.updatedOrderCodes,
+      payment_status: result.finalPayStatus,
+      remaining_amount: result.finalRemaining,
+      synced_statement_ids: result.syncedStatementIds
+    });
+  } catch (err) {
+    const code = err.statusCode || 500;
+    res.status(code).json(err.payload || { error: err.message });
+  }
+}
+
+router.post('/vat-invoices/collect-payment', (req, res) => handleCollectVatInvoicePayment(req, res, null));
+router.post('/vat-invoices/:id/collect-payment', (req, res) => handleCollectVatInvoicePayment(req, res, req.params.id));
 
 router.delete('/vat-invoices/:id', (req, res) => {
   const inv = db.prepare('SELECT * FROM vat_invoices WHERE id = ?').get(req.params.id);
@@ -1156,7 +1948,19 @@ router.post('/statements/:id/collect-payment', (req, res) => {
         SET deposit_amount = ?, remaining_amount = ?, status = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(newStDeposit, newStRem, newStStatus, st.id);
-    })();
+
+      const viIds = [...new Set(orders.map(o => o.vat_invoice_id).filter(Boolean))];
+      const paidBy = req.user?.full_name || req.user?.username || null;
+      for (const viId of viIds) {
+        syncVatInvoiceFromOrders(viId, {
+          paymentMethod,
+          refCode: refCode || null,
+          notes: extraNote || null,
+          paidBy,
+          paidAtDate: txDate
+        });
+      }
+    }).immediate();
 
     const after = db.prepare('SELECT status, remaining_amount, deposit_amount FROM statements WHERE id = ?').get(st.id);
     logAudit(req, {

@@ -2253,23 +2253,33 @@
 
           <!-- Theo dõi hóa đơn VAT -->
           <div class="card-panel" style="margin-top:24px;" id="vat-panel">
-            <div class="panel-header">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
               <div>
                 <h2 class="panel-title">🧾 Theo Dõi Xuất Hóa Đơn VAT</h2>
                 <p style="font-size:12px; color:var(--text-muted); margin-top:2px;" id="vat-summary"></p>
               </div>
-              <select class="form-control" id="vat-customer" style="width:220px;" onchange="Reports.loadVat()"><option value="">Tất cả khách hàng</option></select>
-              <select class="form-control" id="vat-filter" style="width:180px;" onchange="Reports.loadVat()">
-                <option value="pending">Chưa xuất HĐ</option>
-                <option value="invoiced">Đã xuất HĐ</option>
-                <option value="all">Tất cả</option>
-              </select>
-              <button class="btn btn-primary btn-sm" id="vat-btn-statement" onclick="Reports.issueStatement()">📋 Xuất HĐ Theo Bảng Kê (đơn đã chọn)</button>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select class="form-control form-control-sm" id="vat-customer" style="width:210px;" onchange="Reports.loadVat()"><option value="">Tất cả khách hàng</option></select>
+                <select class="form-control form-control-sm" id="vat-filter" style="width:155px;" onchange="Reports.loadVat()">
+                  <option value="pending">Chưa xuất HĐ</option>
+                  <option value="invoiced">Đã xuất HĐ</option>
+                  <option value="all">Tất cả</option>
+                </select>
+                <select class="form-control form-control-sm" id="vat-payment-filter" style="width:165px;" onchange="Reports.loadVat()">
+                  <option value="ALL">Thu tiền: Tất cả</option>
+                  <option value="UNPAID">❌ Chưa thu tiền</option>
+                  <option value="PARTIAL">⏳ Thu 1 phần</option>
+                  <option value="PAID">✅ Đã thu tiền</option>
+                </select>
+                <input type="text" class="form-control form-control-sm" id="vat-search" style="width:190px;" placeholder="🔍 Số HĐ VAT, mã BK, đơn, KH..." oninput="Reports.loadVat()">
+                <button class="btn btn-secondary btn-sm" id="vat-btn-collect-invoice" onclick="Reports.openVatInvoiceLookupModal()">💰 Thu Tiền Theo Số HĐ VAT</button>
+                <button class="btn btn-primary btn-sm" id="vat-btn-statement" onclick="Reports.issueStatement()">📋 Xuất HĐ Theo Bảng Kê (đơn đã chọn)</button>
+              </div>
             </div>
             <div class="table-responsive">
               <table class="data-table" id="vat-table">
-                <thead><tr><th></th><th>Đơn Hàng</th><th>Khách Hàng</th><th>VAT</th><th>Số Hóa Đơn</th><th>Ngày Xuất</th><th>Thao Tác</th></tr></thead>
-                <tbody></tbody>
+                <thead><tr><th></th><th>Đơn Hàng</th><th>Khách Hàng</th><th>VAT</th><th>Số Hóa Đơn</th><th>Ngày Xuất</th><th>Thu Tiền</th><th>Thao Tác</th></tr></thead>
+                <tbody><tr><td colspan="8" style="text-align:center;color:var(--text-dim)">Đang tải danh sách hóa đơn VAT...</td></tr></tbody>
               </table>
             </div>
           </div>

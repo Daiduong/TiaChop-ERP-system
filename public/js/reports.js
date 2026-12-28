@@ -164,20 +164,76 @@ window.Reports = {
 
   // ---------- VAT: xuất hóa đơn theo đơn hàng / theo bảng kê công nợ ----------
   vatRows: [],
+  vatInvoicesList: [],
+  vatPaymentContext: null,
+  _vatLoadSeq: 0,
+  _submittingVatPay: false,
+
+  renderVatPaymentCell(r) {
+    const e = this.esc;
+    const paidAmt = Math.max(0, Math.round(Number(r.paid_amount) || 0));
+    const remAmt = Math.max(0, Math.round(Number(r.remaining_amount) || 0));
+    const payStatus = r.payment_status || (r.remaining_amount !== undefined && remAmt <= 0 ? 'PAID' : (paidAmt > 0 ? 'PARTIAL' : 'UNPAID'));
+    const paidAt = r.paid_at ? String(r.paid_at).slice(0, 10) : '';
+
+    if (payStatus === 'PAID') {
+      return `<span class="badge badge-paid">✅ Đã thu tiền</span>` +
+        (paidAmt > 0 || paidAt
+          ? `<div style="font-size:11px;color:var(--accent-green);margin-top:2px;">${paidAmt > 0 ? `${this.money(paidAmt)} đ` : ''}${paidAmt > 0 && paidAt ? ' • ' : ''}${paidAt ? e(paidAt) : ''}</div>`
+          : '');
+    }
+    if (payStatus === 'PARTIAL') {
+      return `<span class="badge badge-partial">⏳ Thu 1 phần</span>` +
+        `<div style="font-size:11px;color:var(--text-dim);margin-top:2px;">Đã thu ${this.money(paidAmt)} đ • Còn ${this.money(remAmt)} đ</div>`;
+    }
+    return `<span class="badge badge-unpaid">❌ Chưa thu tiền</span>` +
+      (remAmt > 0 ? `<div style="font-size:11px;color:var(--accent-rose);margin-top:2px;">Còn ${this.money(remAmt)} đ</div>` : '');
+  },
 
   async loadVat() {
+    this._vatLoadSeq = (this._vatLoadSeq || 0) + 1;
+    const seq = this._vatLoadSeq;
     const status = document.getElementById('vat-filter')?.value || 'pending';
     const cust = document.getElementById('vat-customer')?.value || '';
-    const res = await fetch(`/api/reports/vat?status=${status}${cust ? '&customer_id=' + encodeURIComponent(cust) : ''}`);
+    const payStatus = document.getElementById('vat-payment-filter')?.value || 'ALL';
+    const q = (document.getElementById('vat-search')?.value || '').trim();
+    const params = new URLSearchParams({ status });
+    if (cust) params.set('customer_id', cust);
+    if (payStatus && payStatus !== 'ALL') params.set('payment_status', payStatus);
+    if (q) params.set('q', q);
+
+    const res = await fetch(`/api/reports/vat?${params.toString()}`);
+    if (seq !== this._vatLoadSeq) return;
     if (!res.ok) return;
     const d = await res.json();
-    this.vatRows = d.rows;
-    document.getElementById('vat-summary').textContent = `Đã xuất: ${d.summary.invoiced} mục • Chưa xuất: ${d.summary.pending} mục (các đơn đã lập bảng kê được gom theo từng bảng kê)`;
+    if (seq !== this._vatLoadSeq) return;
+    this.vatRows = Array.isArray(d.rows) ? d.rows : [];
+    const sum = d.summary || {};
+    const payPart = (sum.paid !== undefined || sum.partial !== undefined || sum.unpaid !== undefined)
+      ? ` • Đã thu: ${sum.paid || 0} • Thu 1 phần: ${sum.partial || 0} • Chưa thu: ${sum.unpaid || 0}`
+      : '';
+    const sumEl = document.getElementById('vat-summary');
+    if (sumEl) {
+      sumEl.textContent = `Đã xuất: ${sum.invoiced || 0} mục • Chưa xuất: ${sum.pending || 0} mục${payPart} (các đơn đã lập bảng kê được gom theo từng bảng kê)`;
+    }
     const e = this.esc;
-    document.querySelector('#vat-table tbody').innerHTML = d.rows.map(r => {
+    const tbody = document.querySelector('#vat-table tbody');
+    if (!tbody) return;
+    tbody.innerHTML = this.vatRows.map(r => {
+      const payCell = this.renderVatPaymentCell(r);
+      const remAmt = Math.max(0, Math.round(Number(r.remaining_amount) || 0));
+      const payStatus = r.payment_status || (r.remaining_amount !== undefined && remAmt <= 0 ? 'PAID' : 'UNPAID');
+
       if (r.row_type === 'STATEMENT') {
         const done = !!r.is_invoiced;
         const ordersTip = (r.order_codes || []).join(', ');
+        const stTotal = Math.round(Number(r.statement_total_amount) || 0);
+        const vatSell = Math.round(Number(r.total_selling) || 0);
+        const hasMixed = stTotal > 0 && stTotal !== vatSell;
+        const amountSub = hasMixed
+          ? `<div style="font-size:11px;color:var(--text-dim)">Tổng đơn VAT: ${this.money(vatSell)} đ</div><div style="font-size:11px;color:var(--primary-light);font-weight:600;">Tổng BK: ${this.money(stTotal)} đ</div>`
+          : `<div style="font-size:11px;color:var(--text-dim)">Tổng ${this.money(vatSell)} đ</div>`;
+        const canCollect = done && payStatus !== 'PAID' && remAmt > 0;
         return `<tr style="background:rgba(56,189,248,0.04);">
           <td></td>
           <td>
@@ -186,36 +242,43 @@ window.Reports = {
             <div style="font-size:11px; color:var(--text-muted);" title="${e(ordersTip)}">${e(r.title || '')}</div>
           </td>
           <td>${e(r.customer_name)}</td>
-          <td>${e(r.vat_rate)}% • ${this.money(r.vat_amount)} đ<div style="font-size:11px;color:var(--text-dim)">Tổng ${this.money(r.total_selling)} đ</div></td>
+          <td>${e(r.vat_rate)}% • ${this.money(r.vat_amount)} đ${amountSub}</td>
           <td>${done
             ? `<span class="badge badge-paid">${e(r.vat_invoice_no)}</span>`
             : (r.vat_invoice_no
               ? `<span class="badge badge-partial">${e(r.vat_invoice_no)}</span>`
               : '<span class="badge badge-unpaid">Chưa xuất</span>')}</td>
           <td>${e(r.vat_invoiced_at || '')}</td>
+          <td>${payCell}</td>
           <td>
             <div style="display:flex; gap:5px; flex-wrap:wrap;">
-              <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${r.statement_id}/export?format=html','_blank')">🖨️ Xem BK</button>
+              <button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/statements/${e(r.statement_id)}/export?format=html','_blank')">🖨️ Xem BK</button>
               ${done
-                ? `${r.vat_invoice_id ? `<button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${r.vat_invoice_id}')">Hủy HĐ</button>` : ''}`
-                : `<button class="btn btn-primary btn-sm" onclick="Reports.issueSavedStatement('${r.statement_id}')">📋 Xuất HĐ Bảng Kê</button>`}
+                ? `${canCollect ? `<button class="btn btn-primary btn-sm" onclick="Reports.openVatStatementPaymentModal('${e(r.statement_id)}')">💰 Thu tiền BK</button>` : ''}${r.vat_invoice_id ? ` <button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${e(r.vat_invoice_id)}')">Hủy HĐ</button>` : ''}`
+                : `<button class="btn btn-primary btn-sm" onclick="Reports.issueSavedStatement('${e(r.statement_id)}')">📋 Xuất HĐ Bảng Kê</button>`}
             </div>
           </td>
         </tr>`;
       }
       const done = !!r.vat_invoice_no;
+      const canCollect = done && payStatus !== 'PAID' && remAmt > 0;
       return `<tr>
-        <td>${done ? '' : `<input type="checkbox" class="vat-sel" value="${r.id}">`}</td>
+        <td>${done ? '' : `<input type="checkbox" class="vat-sel" value="${e(r.id)}">`}</td>
         <td><strong>${e(r.code)}</strong></td>
         <td>${e(r.customer_name)}</td>
-        <td>${r.vat_rate}% • ${this.money(r.vat_amount)} đ<div style="font-size:11px;color:var(--text-dim)">Tổng ${this.money(r.total_selling)} đ</div></td>
+        <td>${e(r.vat_rate)}% • ${this.money(r.vat_amount)} đ<div style="font-size:11px;color:var(--text-dim)">Tổng ${this.money(r.total_selling)} đ</div></td>
         <td>${done ? `<span class="badge badge-paid">${e(r.vat_invoice_no)}</span>` : '<span class="badge badge-unpaid">Chưa xuất</span>'}</td>
         <td>${e(r.vat_invoiced_at || '')}</td>
-        <td>${done
-          ? `${r.vat_invoice_id ? `<button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/vat-invoices/${r.vat_invoice_id}/print','_blank')">🖨️ Bảng kê</button> <button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${r.vat_invoice_id}')">Hủy HĐ</button>` : ''}`
-          : `<button class="btn btn-primary btn-sm" onclick="Reports.issueOrder('${r.id}')">Xuất HĐ theo đơn</button>`}</td>
+        <td>${payCell}</td>
+        <td>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            ${done
+              ? `${canCollect ? `<button class="btn btn-primary btn-sm" onclick="Reports.openVatRowPaymentModal('${e(r.id)}')">💰 Thu tiền HĐ</button>` : ''}${r.vat_invoice_id ? `<button class="btn btn-secondary btn-sm" onclick="window.open('/api/reports/vat-invoices/${e(r.vat_invoice_id)}/print','_blank')">🖨️ Bảng kê</button> <button class="btn btn-secondary btn-sm" onclick="Reports.cancelInvoice('${e(r.vat_invoice_id)}')">Hủy HĐ</button>` : ''}`
+              : `<button class="btn btn-primary btn-sm" onclick="Reports.issueOrder('${e(r.id)}')">Xuất HĐ theo đơn</button>`}
+          </div>
+        </td>
       </tr>`;
-    }).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--text-dim)">Không có đơn hoặc bảng kê nào</td></tr>';
+    }).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--text-dim)">Không có đơn hoặc bảng kê nào</td></tr>';
   },
 
   issueSavedStatement(statementId) {
@@ -244,6 +307,7 @@ window.Reports = {
     const d = await res.json();
     if (!res.ok) { alert(d.error || 'Xuất hóa đơn thất bại'); return; }
     this.loadVat();
+    this.loadStatements();
     if (payload.mode === 'STATEMENT' && confirm('Đã ghi nhận hóa đơn. In bảng kê kèm theo?')) {
       window.open(`/api/reports/vat-invoices/${d.id}/print`, '_blank');
     }
@@ -263,9 +327,357 @@ window.Reports = {
   },
 
   async cancelInvoice(id) {
-    if (!confirm('Hủy hóa đơn này? Các đơn liên quan sẽ trở lại trạng thái chưa xuất HĐ.')) return;
-    await fetch(`/api/reports/vat-invoices/${id}`, { method: 'DELETE' });
+    const row = (this.vatRows || []).find(r =>
+      r.vat_invoice_id === id || (Array.isArray(r.invoice_ids) && r.invoice_ids.includes(id))
+    );
+    const isPaidOrPartial = row && (row.payment_status === 'PAID' || row.payment_status === 'PARTIAL');
+    const msg = isPaidOrPartial
+      ? 'Hủy hóa đơn này? Các đơn liên quan sẽ trở lại trạng thái chưa xuất HĐ.\n\n⚠️ Lưu ý: Hóa đơn/bảng kê này đã có giao dịch thu tiền. Các phiếu thu đã ghi nhận vẫn được giữ nguyên và hóa đơn xuất thay thế sau này sẽ tự động kế thừa trạng thái đã thanh toán.'
+      : 'Hủy hóa đơn này? Các đơn liên quan sẽ trở lại trạng thái chưa xuất HĐ.';
+    if (!confirm(msg)) return;
+    const res = await fetch(`/api/reports/vat-invoices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      alert(d.error || 'Hủy hóa đơn thất bại');
+      return;
+    }
     this.loadVat();
+    this.loadStatements();
+  },
+
+  _resetVatPaymentForm(defaultAmount) {
+    this._submittingVatPay = false;
+    const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    const amtEl = document.getElementById('vp-amount');
+    if (amtEl) amtEl.value = (defaultAmount && Number(defaultAmount) > 0) ? Math.round(Number(defaultAmount)) : '';
+    const dateEl = document.getElementById('vp-date');
+    if (dateEl) dateEl.value = today;
+    const methodEl = document.getElementById('vp-method');
+    if (methodEl) methodEl.value = 'BANK_TRANSFER';
+    const refEl = document.getElementById('vp-ref');
+    if (refEl) refEl.value = '';
+    const notesEl = document.getElementById('vp-notes');
+    if (notesEl) notesEl.value = '';
+    const btn = document.getElementById('btn-confirm-vat-pay');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '✅ Xác Nhận Thu Tiền';
+    }
+  },
+
+  openVatStatementPaymentModal(statementId) {
+    const r = (this.vatRows || []).find(x => x.row_type === 'STATEMENT' && x.statement_id === statementId);
+    if (!r) return alert('Không tìm thấy thông tin bảng kê!');
+    const e = this.esc;
+    const rem = Math.max(0, Math.round(Number(r.remaining_amount) || 0));
+    const paid = Math.max(0, Math.round(Number(r.paid_amount) || 0));
+    const vatSell = Math.round(Number(r.total_selling) || 0);
+    const stTotal = Math.round(Number(r.statement_total_amount) || 0);
+    const hasMixed = stTotal > 0 && stTotal !== vatSell;
+
+    document.getElementById('vp-mode').value = 'STATEMENT';
+    document.getElementById('vp-statement-id').value = r.statement_id || '';
+    document.getElementById('vp-invoice-id').value = '';
+    document.getElementById('vp-invoice-no').value = '';
+    document.getElementById('vp-lookup-box').style.display = 'none';
+    document.getElementById('vp-modal-title').textContent = '💰 Xác Nhận Thu Tiền Theo Bảng Kê';
+
+    this.vatPaymentContext = {
+      mode: 'STATEMENT',
+      statement_id: r.statement_id,
+      remaining_amount: rem
+    };
+
+    document.getElementById('vp-summary-box').innerHTML = `
+      <div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(r.code)}</span>${r.title ? ` — ${e(r.title)}` : ''} (${r.orders_count || 0} đơn VAT)</div>
+      <div><strong>Khách hàng:</strong> ${e(r.customer_name)}</div>
+      <div><strong>Hóa đơn VAT:</strong> <span style="color:#4ade80; font-weight:700;">${e(r.vat_invoice_no || '')}</span>${r.vat_invoiced_at ? ` • Ngày xuất: ${e(r.vat_invoiced_at)}` : ''}</div>
+      ${hasMixed
+        ? `<div><strong>Tổng đơn VAT:</strong> ${this.money(vatSell)} đ • <strong>Tổng BK:</strong> <span style="color:var(--primary-light); font-weight:700;">${this.money(stTotal)} đ</span></div>`
+        : `<div><strong>Tổng giá trị:</strong> ${this.money(vatSell)} đ</div>`}
+      <div><strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span> • <strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+    `;
+
+    this._resetVatPaymentForm(rem);
+    document.getElementById('modal-vat-payment')?.classList.add('active');
+  },
+
+  openVatRowPaymentModal(rowId) {
+    const r = (this.vatRows || []).find(x => x.id === rowId);
+    if (!r) return alert('Không tìm thấy thông tin hóa đơn VAT!');
+    if (r.row_type === 'STATEMENT') return this.openVatStatementPaymentModal(r.statement_id);
+
+    const e = this.esc;
+    const rem = Math.max(0, Math.round(Number(r.remaining_amount) || 0));
+    const paid = Math.max(0, Math.round(Number(r.paid_amount) || 0));
+    const total = Math.round(Number(r.total_selling) || 0);
+
+    document.getElementById('vp-mode').value = 'INVOICE';
+    document.getElementById('vp-statement-id').value = '';
+    document.getElementById('vp-invoice-id').value = r.vat_invoice_id || '';
+    document.getElementById('vp-invoice-no').value = r.vat_invoice_no || '';
+    document.getElementById('vp-lookup-box').style.display = 'none';
+    document.getElementById('vp-modal-title').textContent = '💰 Xác Nhận Thu Tiền Theo Số HĐ VAT';
+
+    this.vatPaymentContext = {
+      mode: 'INVOICE',
+      invoice_id: r.vat_invoice_id || null,
+      invoice_no: r.vat_invoice_no || '',
+      remaining_amount: rem
+    };
+
+    document.getElementById('vp-summary-box').innerHTML = `
+      <div><strong>Số hóa đơn VAT:</strong> <span style="color:#4ade80; font-weight:700;">${e(r.vat_invoice_no || '')}</span>${r.vat_invoiced_at ? ` • Ngày xuất: ${e(r.vat_invoiced_at)}` : ''}</div>
+      <div><strong>Đơn hàng:</strong> <span style="color:var(--primary-light);">${e(r.code)}</span></div>
+      <div><strong>Khách hàng:</strong> ${e(r.customer_name)}</div>
+      <div><strong>Tổng tiền:</strong> ${this.money(total)} đ • <strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span></div>
+      <div><strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+    `;
+
+    this._resetVatPaymentForm(rem);
+    document.getElementById('modal-vat-payment')?.classList.add('active');
+  },
+
+  async openVatInvoiceLookupModal() {
+    document.getElementById('vp-mode').value = 'INVOICE';
+    document.getElementById('vp-statement-id').value = '';
+    document.getElementById('vp-invoice-id').value = '';
+    document.getElementById('vp-invoice-no').value = '';
+    document.getElementById('vp-lookup-box').style.display = 'block';
+    document.getElementById('vp-modal-title').textContent = '💰 Thu Tiền Theo Số Hóa Đơn VAT';
+    const noInput = document.getElementById('vp-invoice-no-input');
+    if (noInput) noInput.value = '';
+    const fb = document.getElementById('vp-lookup-feedback');
+    if (fb) fb.innerHTML = '';
+    const sel = document.getElementById('vp-invoice-select');
+    if (sel) sel.innerHTML = '<option value="">⏳ Đang tải danh sách HĐ VAT chưa thu đủ...</option>';
+
+    this.vatPaymentContext = null;
+    this._resetVatPaymentForm('');
+    document.getElementById('vp-summary-box').innerHTML = '<span style="color:var(--text-muted);">Chọn hóa đơn VAT từ danh sách hoặc nhập số HĐ VAT rồi bấm <strong>🔍 Tra cứu</strong>.</span>';
+    document.getElementById('modal-vat-payment')?.classList.add('active');
+
+    try {
+      const res = await fetch('/api/reports/vat-invoices?status=ACTIVE&payment_status=UNPAID,PARTIAL&include_legacy=1');
+      if (!res.ok) throw new Error('Không tải được danh sách hóa đơn VAT');
+      const list = await res.json();
+      this.vatInvoicesList = Array.isArray(list) ? list : [];
+      const e = this.esc;
+      if (sel) {
+        sel.innerHTML = `<option value="">-- Chọn số HĐ VAT (${this.vatInvoicesList.length} HĐ chưa thu đủ) --</option>` +
+          this.vatInvoicesList.map((inv, idx) => {
+            const rem = Math.max(0, Math.round(Number(inv.live_remaining_amount ?? inv.total) || 0));
+            const tag = inv.is_legacy ? ' [Đơn lẻ cũ]' : '';
+            return `<option value="${idx}">HĐ ${e(inv.invoice_no)} — ${e(inv.customer_name || '')} (Còn ${this.money(rem)} đ)${tag}</option>`;
+          }).join('');
+      }
+    } catch (err) {
+      if (sel) sel.innerHTML = '<option value="">-- Không tải được danh sách HĐ VAT --</option>';
+      if (fb) fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  onVatInvoiceNoInput() {
+    const invIdEl = document.getElementById('vp-invoice-id');
+    if (invIdEl) invIdEl.value = '';
+    const invNoEl = document.getElementById('vp-invoice-no');
+    if (invNoEl) invNoEl.value = '';
+    this.vatPaymentContext = null;
+    const sel = document.getElementById('vp-invoice-select');
+    if (sel && sel.value !== '') {
+      const selectedInv = this.vatInvoicesList[Number(sel.value)];
+      const typed = (document.getElementById('vp-invoice-no-input')?.value || '').trim();
+      if (!selectedInv || String(selectedInv.invoice_no || '').trim() !== typed) {
+        sel.value = '';
+      }
+    }
+    const fb = document.getElementById('vp-lookup-feedback');
+    if (fb) fb.innerHTML = '';
+    const btn = document.getElementById('btn-confirm-vat-pay');
+    if (btn) btn.disabled = false;
+  },
+
+  onVatInvoiceSelectChange() {
+    const sel = document.getElementById('vp-invoice-select');
+    const idxStr = sel ? sel.value : '';
+    if (!idxStr) {
+      this.vatPaymentContext = null;
+      document.getElementById('vp-invoice-id').value = '';
+      document.getElementById('vp-invoice-no').value = '';
+      const noInput = document.getElementById('vp-invoice-no-input');
+      if (noInput) noInput.value = '';
+      const fb = document.getElementById('vp-lookup-feedback');
+      if (fb) fb.innerHTML = '';
+      document.getElementById('vp-amount').value = '';
+      document.getElementById('vp-summary-box').innerHTML = '<span style="color:var(--text-muted);">Chọn hóa đơn VAT từ danh sách hoặc nhập số HĐ VAT rồi bấm <strong>🔍 Tra cứu</strong>.</span>';
+      const btn = document.getElementById('btn-confirm-vat-pay');
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const inv = this.vatInvoicesList[Number(idxStr)];
+    if (!inv) return;
+    const noInput = document.getElementById('vp-invoice-no-input');
+    if (noInput) noInput.value = inv.invoice_no || '';
+    this.lookupVatInvoiceByNo(inv.invoice_no);
+  },
+
+  async lookupVatInvoiceByNo(invoiceNoArg = null) {
+    const noInput = document.getElementById('vp-invoice-no-input');
+    const rawNo = invoiceNoArg !== null && invoiceNoArg !== undefined ? invoiceNoArg : (noInput?.value || '');
+    const invoiceNo = String(rawNo).trim();
+    const fb = document.getElementById('vp-lookup-feedback');
+    const btn = document.getElementById('btn-confirm-vat-pay');
+    if (!invoiceNo) {
+      if (fb) fb.innerHTML = '<span style="color:var(--accent-rose);">Vui lòng nhập số hóa đơn VAT cần tra cứu.</span>';
+      return;
+    }
+
+    if (fb) fb.innerHTML = '<span style="color:var(--text-muted);">⏳ Đang tra cứu hóa đơn VAT...</span>';
+    try {
+      const res = await fetch(`/api/reports/vat-invoices/lookup?invoice_no=${encodeURIComponent(invoiceNo)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không tìm thấy hóa đơn VAT');
+
+      const e = this.esc;
+      const inv = data.invoice;
+      const orders = Array.isArray(data.orders) ? data.orders : [];
+      const sum = data.summary || {};
+      const st = data.statement;
+      const total = Math.max(0, Math.round(Number(sum.total) || 0));
+      const paid = Math.max(0, Math.round(Number(sum.paid_amount) || 0));
+      const rem = Math.max(0, Math.round(Number(sum.remaining_amount) || 0));
+      const payStatus = sum.payment_status || (rem <= 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'UNPAID'));
+      const resolvedNo = inv ? inv.invoice_no : invoiceNo;
+      const custName = inv?.customer_name || orders[0]?.customer_name || '';
+      const invDate = inv?.invoice_date || orders[0]?.vat_invoiced_at || '';
+      const orderCodes = orders.map(o => o.code).filter(Boolean).join(', ');
+
+      document.getElementById('vp-mode').value = 'INVOICE';
+      document.getElementById('vp-statement-id').value = '';
+      document.getElementById('vp-invoice-id').value = inv ? inv.id : '';
+      document.getElementById('vp-invoice-no').value = resolvedNo;
+
+      this.vatPaymentContext = {
+        mode: 'INVOICE',
+        invoice_id: inv ? inv.id : null,
+        invoice_no: resolvedNo,
+        remaining_amount: rem,
+        payment_status: payStatus
+      };
+
+      const statusBadge = payStatus === 'PAID'
+        ? '<span class="badge badge-paid">✅ Đã thu tiền</span>'
+        : (payStatus === 'PARTIAL'
+          ? '<span class="badge badge-partial">⏳ Thu 1 phần</span>'
+          : '<span class="badge badge-unpaid">❌ Chưa thu tiền</span>');
+
+      document.getElementById('vp-summary-box').innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span><strong>Số hóa đơn VAT:</strong> <span style="color:#4ade80; font-weight:700;">${e(resolvedNo)}</span>${data.is_legacy ? ' <span style="font-size:11px; color:var(--text-muted);">(HĐ đơn lẻ cũ)</span>' : ''}${invDate ? ` • Ngày xuất: ${e(invDate)}` : ''}</span>
+          ${statusBadge}
+        </div>
+        <div><strong>Khách hàng:</strong> ${e(custName)}</div>
+        ${st ? `<div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(st.code)}</span>${st.title ? ` — ${e(st.title)}` : ''}</div>` : ''}
+        <div><strong>Đơn hàng (${orders.length}):</strong> ${e(orderCodes || '—')}</div>
+        <div><strong>Tổng tiền:</strong> ${this.money(total)} đ • <strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span> • <strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+      `;
+
+      const amtEl = document.getElementById('vp-amount');
+      if (amtEl) amtEl.value = rem > 0 ? rem : '';
+
+      if (payStatus === 'PAID' || rem <= 0) {
+        if (fb) fb.innerHTML = '<span style="color:var(--accent-green);">✅ Hóa đơn VAT này đã được thu đủ tiền.</span>';
+        if (btn) btn.disabled = true;
+      } else {
+        if (fb) fb.innerHTML = `<span style="color:var(--accent-green);">✅ Tìm thấy HĐ VAT ${e(resolvedNo)} — còn ${this.money(rem)} đ.</span>`;
+        if (btn) btn.disabled = false;
+      }
+    } catch (err) {
+      this.vatPaymentContext = null;
+      document.getElementById('vp-invoice-id').value = '';
+      document.getElementById('vp-invoice-no').value = '';
+      const amtEl = document.getElementById('vp-amount');
+      if (amtEl) amtEl.value = '';
+      if (fb) fb.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+      document.getElementById('vp-summary-box').innerHTML = `<span style="color:var(--accent-rose);">${this.esc(err.message)}</span>`;
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async submitVatPayment() {
+    if (this._submittingVatPay) return;
+    const mode = document.getElementById('vp-mode')?.value || 'INVOICE';
+    const amountRaw = document.getElementById('vp-amount')?.value;
+    const amount = Number(amountRaw);
+    const transaction_date = document.getElementById('vp-date')?.value || '';
+    const payment_method = document.getElementById('vp-method')?.value || 'BANK_TRANSFER';
+    const ref_code = document.getElementById('vp-ref')?.value?.trim() || '';
+    const notes = document.getElementById('vp-notes')?.value?.trim() || '';
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return alert('Vui lòng nhập số tiền thu hợp lệ!');
+    }
+
+    let url = '';
+    let payload = { amount, payment_method, ref_code, transaction_date, notes };
+
+    if (mode === 'STATEMENT') {
+      const statementId = document.getElementById('vp-statement-id')?.value;
+      if (!statementId) return alert('Thiếu thông tin bảng kê!');
+      url = `/api/reports/vat/collect-statement/${encodeURIComponent(statementId)}`;
+    } else {
+      const lookupBox = document.getElementById('vp-lookup-box');
+      const lookupVisible = !!(lookupBox && lookupBox.style.display !== 'none');
+      const typedNo = (document.getElementById('vp-invoice-no-input')?.value || '').trim();
+      const resolvedNo = (document.getElementById('vp-invoice-no')?.value || '').trim();
+      let invoice_id = document.getElementById('vp-invoice-id')?.value?.trim() || null;
+      let invoice_no = (resolvedNo || typedNo) || null;
+      if (lookupVisible && typedNo !== resolvedNo) {
+        invoice_id = null;
+        invoice_no = typedNo || null;
+        const invIdEl = document.getElementById('vp-invoice-id');
+        if (invIdEl) invIdEl.value = '';
+        const invNoEl = document.getElementById('vp-invoice-no');
+        if (invNoEl) invNoEl.value = '';
+      }
+      if (!invoice_id && !invoice_no) {
+        return alert('Vui lòng chọn hoặc tra cứu số hóa đơn VAT cần thu tiền!');
+      }
+      url = '/api/reports/vat-invoices/collect-payment';
+      payload = { ...payload, invoice_id, invoice_no };
+    }
+
+    this._submittingVatPay = true;
+    const btn = document.getElementById('btn-confirm-vat-pay');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang ghi nhận...'; }
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi xác nhận thu tiền');
+
+      if (window.App?.closeModals) App.closeModals();
+      else document.getElementById('modal-vat-payment')?.classList.remove('active');
+
+      const targetLabel = mode === 'STATEMENT'
+        ? `bảng kê ${data.statement_code || ''}`
+        : `HĐ VAT ${data.invoice_no || ''}`;
+      alert(`✅ Đã xác nhận thu ${this.money(data.collected_amount)} đ theo ${targetLabel} (${data.paid_orders_count || 0} đơn)!`);
+
+      await this.loadVat();
+      await this.loadStatements();
+      if (window.App?.loadFinance) App.loadFinance();
+      if (window.App?.loadOrders) App.loadOrders();
+      if (window.App?.loadDashboard) App.loadDashboard();
+    } catch (err) {
+      alert('❌ ' + err.message);
+    } finally {
+      this._submittingVatPay = false;
+      if (btn) { btn.disabled = false; btn.textContent = '✅ Xác Nhận Thu Tiền'; }
+    }
   },
 
   // ---------- TẠO & QUẢN LÝ BẢNG KÊ ĐÃ TẠO (STATEMENTS) ----------
