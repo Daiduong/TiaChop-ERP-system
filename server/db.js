@@ -191,6 +191,25 @@ function initDatabase() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- Bảng Tài khoản ngân hàng nhận thanh toán của công ty
+    CREATE TABLE IF NOT EXISTS company_bank_accounts (
+      id TEXT PRIMARY KEY,
+      bank_name TEXT NOT NULL,
+      bank_code TEXT NOT NULL,
+      account_no TEXT NOT NULL,
+      account_holder TEXT NOT NULL,
+      branch TEXT DEFAULT '',
+      label TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_company_bank_accounts_default
+      ON company_bank_accounts(is_active, is_default);
   `);
 
   ensureOwnerColumns();
@@ -550,7 +569,8 @@ initDatabase();
     "ALTER TABLE orders ADD COLUMN source TEXT DEFAULT 'ERP'",
     "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'",
     "ALTER TABLE orders ADD COLUMN delivery_time_text TEXT",
-    "ALTER TABLE order_items ADD COLUMN delivery_time TEXT"
+    "ALTER TABLE order_items ADD COLUMN delivery_time TEXT",
+    "ALTER TABLE customers ADD COLUMN bank_account_id TEXT"
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (e) { /* cột đã tồn tại */ }
@@ -579,6 +599,7 @@ initDatabase();
     'CREATE INDEX IF NOT EXISTS idx_transactions_ref_code ON transactions(ref_code)',
     'CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone)',
     'CREATE INDEX IF NOT EXISTS idx_customers_code ON customers(code)',
+    'CREATE INDEX IF NOT EXISTS idx_customers_bank_account ON customers(bank_account_id)',
     'CREATE INDEX IF NOT EXISTS idx_statements_customer ON statements(customer_id)',
     'CREATE INDEX IF NOT EXISTS idx_statement_orders_order ON statement_orders(order_id)',
     'CREATE INDEX IF NOT EXISTS idx_supplier_statements_sup ON supplier_statements(supplier_id)',

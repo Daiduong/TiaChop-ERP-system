@@ -267,6 +267,8 @@
           <p>Còn Nợ Cần Thu: <strong id="pay-remaining-amount" style="color: var(--accent-amber);">0 đ</strong></p>
         </div>
 
+        <div id="pay-bank-info-box" style="display:none; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.3); border-radius:8px; padding:9px 12px; margin-bottom:14px; font-size:12.5px; line-height:1.5;"></div>
+
         <div class="form-group">
           <label class="form-label">Loại Giao Dịch</label>
           <select id="pay-type" class="form-control">
@@ -470,6 +472,14 @@
           <select id="cust-price-list-id" class="form-control">
             <option value="">⭐ Bảng Giá Mặc Định (Hệ Thống)</option>
           </select>
+        </div>
+
+        <div class="form-group" style="margin-top: 10px;">
+          <label class="form-label" for="cust-bank-account-id">🏦 Tài Khoản Ngân Hàng Nhận Thanh Toán</label>
+          <select id="cust-bank-account-id" class="form-control" onchange="App.onCustomerBankAccountChange()">
+            <option value="">⭐ Dùng tài khoản mặc định của công ty</option>
+          </select>
+          <div id="cust-bank-account-hint" style="font-size:11.5px; color:var(--text-muted); margin-top:4px;"></div>
         </div>
 
         <div class="form-row" style="margin-top: 10px;">
@@ -801,6 +811,100 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
         <button type="button" class="btn btn-primary" id="btn-confirm-vat-pay" onclick="Reports.submitVatPayment()">✅ Xác Nhận Thu Tiền</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: TÀI KHOẢN NGÂN HÀNG CÔNG TY ==================== -->
+  <div class="modal-overlay" id="modal-bank-account">
+    <div class="modal-dialog" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 id="modal-bank-account-title">+ Thêm Tài Khoản Ngân Hàng</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="cba-id">
+        <div class="form-row">
+          <div class="form-group" style="flex:1.4;">
+            <label class="form-label" for="cba-bank-name">Tên Ngân Hàng *</label>
+            <input type="text" id="cba-bank-name" class="form-control" list="cba-bank-datalist" placeholder="VD: Vietcombank, ACB, Techcombank..." oninput="Admin.onBankNameInput()">
+            <datalist id="cba-bank-datalist">
+              <option value="Vietcombank">
+              <option value="ACB">
+              <option value="Techcombank">
+              <option value="MBBank">
+              <option value="BIDV">
+              <option value="VietinBank">
+              <option value="VPBank">
+              <option value="TPBank">
+              <option value="Sacombank">
+              <option value="Agribank">
+              <option value="HDBank">
+              <option value="VIB">
+              <option value="SHB">
+              <option value="OCB">
+              <option value="Eximbank">
+              <option value="MSB">
+              <option value="SeABank">
+              <option value="Nam A Bank">
+              <option value="LPBank">
+              <option value="Cake">
+              <option value="Timo">
+              <option value="VietABank">
+              <option value="PVcomBank">
+              <option value="BacABank">
+              <option value="KienlongBank">
+              <option value="Shinhan Bank">
+              <option value="Woori Bank">
+            </datalist>
+          </div>
+          <div class="form-group" style="flex:0.8;">
+            <label class="form-label" for="cba-bank-code">Mã VietQR *</label>
+            <input type="text" id="cba-bank-code" class="form-control" placeholder="VCB, ACB..." style="text-transform:uppercase;" oninput="Admin.onBankCodeInput()">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="cba-account-no">Số Tài Khoản *</label>
+            <input type="text" id="cba-account-no" class="form-control" placeholder="Nhập số tài khoản nhận tiền">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cba-account-holder">Chủ Tài Khoản *</label>
+            <input type="text" id="cba-account-holder" class="form-control" placeholder="VD: CÔNG TY TNHH TM DV IN TIA CHỚP">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="cba-label">Tên Gợi Nhớ</label>
+            <input type="text" id="cba-label" class="form-control" placeholder="VD: TK Xuất VAT, TK Khách lẻ...">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="cba-branch">Chi Nhánh</label>
+            <input type="text" id="cba-branch" class="form-control" placeholder="VD: CN Bình Thạnh, TP.HCM">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="cba-note">Ghi Chú Nội Bộ</label>
+          <input type="text" id="cba-note" class="form-control" placeholder="Ghi chú phân biệt khi sử dụng (tùy chọn)">
+        </div>
+
+        <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:8px; padding:10px 12px; background:rgba(15,23,42,0.35); border-radius:8px; border:1px solid var(--border-subtle);">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; margin:0;">
+            <input type="checkbox" id="cba-is-default" style="width:17px; height:17px;">
+            <span>⭐ Đặt làm tài khoản mặc định công ty</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; margin:0;">
+            <input type="checkbox" id="cba-is-active" checked style="width:17px; height:17px;">
+            <span>✅ Đang hoạt động</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="Admin.saveBankAccount()">💾 Lưu Tài Khoản</button>
       </div>
     </div>
   </div>

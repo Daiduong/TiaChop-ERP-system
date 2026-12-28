@@ -5,20 +5,22 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('./db');
-const { resolveVietQrBankCode } = require('./autopilot');
+const { resolveCustomerBankAccount, resolveVietQrBankCode } = require('./bank_accounts');
 const { logAudit } = require('./audit');
 
-function buildStatementVietQrBlock(S, { transferContent, amount, primary }) {
+function buildStatementVietQrBlock(bankOrSettings, { transferContent, amount, primary }) {
   const payAmt = Math.max(0, Math.round(Number(amount) || 0));
-  const bankAcc = String(S.bank_account || '').replace(/\s+/g, '');
+  const src = bankOrSettings || {};
+  const bankAcc = String(src.account_no ?? src.bank_account ?? '').replace(/\s+/g, '');
   if (payAmt <= 0 || !bankAcc) return '';
-  const bankCode = resolveVietQrBankCode(S.bank_name || 'Vietcombank');
-  const bankHolder = S.bank_holder || S.company_name || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
-  const qrUrl = `https://img.vietqr.io/image/${bankCode}-${bankAcc}-compact2.png?amount=${payAmt}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`;
+  const bankName = src.bank_name || 'Vietcombank';
+  const bankCode = src.bank_code || resolveVietQrBankCode(bankName);
+  const bankHolder = src.account_holder ?? src.bank_holder ?? src.company_name ?? 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+  const qrUrl = `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(bankAcc)}-compact2.png?amount=${payAmt}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`;
   return `
     <div style="width:150px;flex-shrink:0;text-align:center;border:1px solid #cbd5e1;border-radius:8px;padding:6px;background:#fff;">
-      <img src="${qrUrl}" alt="VietQR" style="width:134px;height:auto;display:block;margin:0 auto;">
-      <div style="font-size:8pt;font-weight:700;color:${primary || '#0284c7'};margin-top:3px;">QUÉT MÃ VIETQR</div>
+      <img src="${esc(qrUrl)}" alt="VietQR" style="width:134px;height:auto;display:block;margin:0 auto;">
+      <div style="font-size:8pt;font-weight:700;color:${esc(primary || '#0284c7')};margin-top:3px;">QUÉT MÃ VIETQR</div>
       <div style="font-size:7.5pt;color:#475569;">${esc(transferContent)}</div>
     </div>
   `;
@@ -287,8 +289,25 @@ function parseQuery(req) {
   return { customer_id, from, to, tpl, custom, includePaid, itemDetail };
 }
 
+function formatBankDetailsHtml(bank) {
+  if (!bank || !bank.account_no) return '';
+  return `Ngân hàng: <b>${esc(bank.bank_name)}</b> • Số TK: <b>${esc(bank.account_no)}</b> • Chủ TK: <b>${esc(bank.account_holder)}</b>${bank.branch ? ` • Chi nhánh: ${esc(bank.branch)}` : ''}`;
+}
+
+function formatBankDetailsText(bank) {
+  if (!bank || !bank.account_no) return '';
+  return `Ngân hàng: ${bank.bank_name} • Số TK: ${bank.account_no} • Chủ TK: ${bank.account_holder}${bank.branch ? ` • Chi nhánh: ${bank.branch}` : ''}`;
+}
+
 function debtReportHtml(data, q, S) {
   const { tpl } = q;
+  const bank = resolveCustomerBankAccount(data.customer);
+  const useCustomBankInfo = !bank.is_customer_specific && q.custom === true && String(tpl.bank_info || '').trim();
+  const bankDetailsHtml = useCustomBankInfo ? nl2br(tpl.bank_info) : formatBankDetailsHtml(bank);
+  const transferContent = 'TT ' + (data.customer.code || 'CONGNO');
+  const qrBlock = (data.totals.remaining > 0 && bank.account_no)
+    ? buildStatementVietQrBlock(bank, { transferContent, amount: data.totals.remaining, primary: S.primary_color || '#0284c7' })
+    : '';
   const summaryLines = data.item_detail ? `
     <div style="margin-bottom:6px;font-size:10.5pt;">
       <span>Tổng tiền hàng: <b>${money(data.totals.items_total)} đồng</b></span>
@@ -302,9 +321,14 @@ function debtReportHtml(data, q, S) {
     ${tpl.note ? `<div style="margin:6px 0">${nl2br(tpl.note)}</div>` : ''}
     ${tableHtml(data, tpl, S)}
     ${summaryLines}
-    <div><b>Tổng công nợ còn phải thanh toán: ${money(data.totals.remaining)} đồng</b><br><i>Bằng chữ: ${moneyToWords(data.totals.remaining)}</i></div>
-    ${tpl.bank_info ? `<div style="margin-top:8px"><b>Thông tin thanh toán:</b><br>${nl2br(tpl.bank_info)}</div>` : ''}
-    ${tpl.footer_note ? `<div style="margin-top:8px;font-size:10pt">${nl2br(tpl.footer_note)}</div>` : ''}
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:8px;page-break-inside:avoid;">
+      <div style="flex:1;min-width:0;">
+        <div><b>Tổng công nợ còn phải thanh toán: ${money(data.totals.remaining)} đồng</b><br><i>Bằng chữ: ${moneyToWords(data.totals.remaining)}</i></div>
+        ${bankDetailsHtml ? `<div style="margin-top:8px"><b>Thông tin thanh toán:</b><br>${bankDetailsHtml}</div>` : ''}
+        ${tpl.footer_note ? `<div style="margin-top:8px;font-size:10pt">${nl2br(tpl.footer_note)}</div>` : ''}
+      </div>
+      ${qrBlock}
+    </div>
     ${signatures(tpl)}`;
 }
 
@@ -319,7 +343,8 @@ router.get('/debt', async (req, res) => {
   if (fmt === 'json') {
     const outTpl = q.itemDetail ? { ...q.tpl, columns: resolveItemColumns(q.tpl) } : q.tpl;
     const outDefs = q.itemDetail ? ITEM_COLUMN_DEFS : COLUMN_DEFS;
-    return res.json({ ...data, tpl: outTpl, custom: q.custom, columnDefs: outDefs });
+    const resolved_bank_account = resolveCustomerBankAccount(data.customer);
+    return res.json({ ...data, tpl: outTpl, custom: q.custom, columnDefs: outDefs, resolved_bank_account });
   }
   if (fmt === 'xlsx' || fmt === 'xls') {
     try {
@@ -404,7 +429,10 @@ async function buildXlsx(data, q, S) {
   }
   merged(`Tổng công nợ còn phải thanh toán: ${money(data.totals.remaining)} đồng`, { bold: true });
   merged('Bằng chữ: ' + moneyToWords(data.totals.remaining), { italic: true });
-  if (tpl.bank_info) merged('Thông tin thanh toán:\n' + tpl.bank_info, {}, Math.max(18, (tpl.bank_info.split('\n').length + 1) * 15));
+  const bank = resolveCustomerBankAccount(data.customer);
+  const useCustomBankInfo = !bank.is_customer_specific && q.custom === true && String(tpl.bank_info || '').trim();
+  const bankText = useCustomBankInfo ? String(tpl.bank_info).trim() : formatBankDetailsText(bank);
+  if (bankText) merged('Thông tin thanh toán:\n' + bankText, {}, Math.max(18, (bankText.split('\n').length + 1) * 15));
   if (tpl.footer_note) merged(tpl.footer_note, { size: 10 }, Math.max(18, tpl.footer_note.split('\n').length * 15));
   if (tpl.show_signature) {
     ws.addRow([]);
@@ -426,6 +454,13 @@ router.get('/payment-request', (req, res) => {
   if (!data) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
   const S = getSettings();
   const { tpl } = q;
+  const bank = resolveCustomerBankAccount(data.customer);
+  const useCustomBankInfo = !bank.is_customer_specific && q.custom === true && String(tpl.bank_info || '').trim();
+  const bankDetailsHtml = useCustomBankInfo ? nl2br(tpl.bank_info) : formatBankDetailsHtml(bank);
+  const transferContent = 'TT ' + (data.customer.code || 'CONGNO');
+  const qrBlock = (data.totals.remaining > 0 && bank.account_no)
+    ? buildStatementVietQrBlock(bank, { transferContent, amount: data.totals.remaining, primary: S.primary_color || '#0284c7' })
+    : '';
   const today = new Date();
   const due = new Date(today.getTime() + (Number(tpl.pr_deadline_days) || 0) * 86400000);
   const prCols = ['stt', 'code', 'date', 'orderer', 'vat_invoice', 'remaining'];
@@ -436,11 +471,16 @@ router.get('/payment-request', (req, res) => {
     ${customerBlock(data.customer)}
     <p>${nl2br(tpl.pr_intro)}</p>
     ${tableHtml(data, { ...tpl, columns: prCols }, S)}
-    <div><b>Tổng số tiền đề nghị thanh toán: ${money(data.totals.remaining)} đồng</b><br><i>Bằng chữ: ${moneyToWords(data.totals.remaining)}</i></div>
-    ${tpl.pr_deadline_days ? `<p>Thời hạn thanh toán: trước ngày <b>${due.toLocaleDateString('vi-VN')}</b>.</p>` : ''}
-    ${tpl.bank_info ? `<div><b>Thông tin chuyển khoản:</b><br>${nl2br(tpl.bank_info)}</div>` : ''}
-    ${tpl.footer_note ? `<p style="font-size:10pt">${nl2br(tpl.footer_note)}</p>` : ''}
-    <p>Trân trọng cảm ơn!</p>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:8px;page-break-inside:avoid;">
+      <div style="flex:1;min-width:0;">
+        <div><b>Tổng số tiền đề nghị thanh toán: ${money(data.totals.remaining)} đồng</b><br><i>Bằng chữ: ${moneyToWords(data.totals.remaining)}</i></div>
+        ${tpl.pr_deadline_days ? `<p>Thời hạn thanh toán: trước ngày <b>${due.toLocaleDateString('vi-VN')}</b>.</p>` : ''}
+        ${bankDetailsHtml ? `<div><b>Thông tin chuyển khoản:</b><br>${bankDetailsHtml}</div>` : ''}
+        ${tpl.footer_note ? `<p style="font-size:10pt">${nl2br(tpl.footer_note)}</p>` : ''}
+        <p>Trân trọng cảm ơn!</p>
+      </div>
+      ${qrBlock}
+    </div>
     ${signatures({ ...tpl, show_signature: true })}`;
   res.type('html').send(wrapHtml('Giấy đề nghị thanh toán', inner, true));
 });
@@ -1455,8 +1495,9 @@ router.get('/vat-invoices/:id/print', (req, res) => {
   }).join('');
   const invRemaining = orders.reduce((s, o) => s + Math.max(0, Math.round(Number(o.remaining_amount) || 0)), 0);
   const invTransfer = `TT HD ${inv.invoice_no}`;
-  const invQrBlock = (inv.status !== 'CANCELLED' && invRemaining > 0)
-    ? buildStatementVietQrBlock(S, { transferContent: invTransfer, amount: invRemaining, primary: S.primary_color || '#0284c7' })
+  const bank = resolveCustomerBankAccount(customer || inv.customer_id);
+  const invQrBlock = (inv.status !== 'CANCELLED' && invRemaining > 0 && bank.account_no)
+    ? buildStatementVietQrBlock(bank, { transferContent: invTransfer, amount: invRemaining, primary: S.primary_color || '#0284c7' })
     : '';
   const inner = companyHeader(S) + `<h1>BẢNG KÊ KÈM HÓA ĐƠN GTGT</h1>
     <div style="text-align:center;font-size:10pt">Số hóa đơn: <b>${esc(inv.invoice_no)}</b> • Ngày: ${fmtDate(inv.invoice_date)} ${inv.status === 'CANCELLED' ? '• (ĐÃ HỦY)' : ''}</div>
@@ -1466,7 +1507,7 @@ router.get('/vat-invoices/:id/print', (req, res) => {
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:10px;">
       <div style="flex:1;min-width:0;">
         <div><b>Tổng thanh toán: ${money(inv.total)} đồng</b>${invRemaining > 0 && invRemaining !== Math.round(inv.total) ? ` • <b style="color:#b91c1c">Còn phải thanh toán: ${money(invRemaining)} đồng</b>` : ''}<br><i>Bằng chữ: ${moneyToWords(invRemaining > 0 ? invRemaining : inv.total)}</i></div>
-        ${invQrBlock ? `<div style="margin-top:6px;font-size:9.2pt;">• Tài khoản nhận: <b>${esc(S.bank_name || 'Vietcombank')} ${esc(S.bank_account || '')} - ${esc(S.bank_holder || '')}</b><br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(invTransfer)}</b></div>` : ''}
+        ${invQrBlock ? `<div style="margin-top:6px;font-size:9.2pt;">• Tài khoản nhận: <b>${esc(bank.bank_name || 'Vietcombank')} ${esc(bank.account_no || '')} - ${esc(bank.account_holder || '')}${bank.branch ? ' (' + esc(bank.branch) + ')' : ''}</b><br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(invTransfer)}</b></div>` : ''}
         ${inv.notes ? `<p style="margin-top:6px;">Ghi chú: ${nl2br(inv.notes)}</p>` : ''}
       </div>
       ${invQrBlock}
@@ -2008,6 +2049,7 @@ router.get('/statements/:id/export', async (req, res) => {
     const st = db.prepare('SELECT * FROM statements WHERE id = ?').get(req.params.id);
     if (!st) return res.status(404).send('Không tìm thấy bảng kê');
     const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(st.customer_id);
+    const bank = resolveCustomerBankAccount(customer || st.customer_id);
     const S = getSettings();
     const format = req.query.format || 'html';
 
@@ -2081,6 +2123,10 @@ router.get('/statements/:id/export', async (req, res) => {
         ws.addRow([...pad, 'TỔNG CỘNG THANH TOÁN:', '', '', '', totalAmount, '']).font = { bold: true };
         ws.addRow([...pad, 'Đã thanh toán / Đã cọc:', '', '', '', depositAmount, '']);
         ws.addRow([...pad, 'CÒN PHẢI THANH TOÁN:', '', '', '', remainingAmount, '']).font = { bold: true, color: { argb: 'FFDC2626' } };
+        if (bank && bank.account_no) {
+          ws.addRow([]);
+          ws.addRow([`Thông tin tài khoản nhận thanh toán: ${formatBankDetailsText(bank)}`]).font = { bold: true };
+        }
         ws.columns = showOrderer
           ? [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }]
           : [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 42 }, { width: 8 }, { width: 8 }, { width: 14 }, { width: 16 }, { width: 14 }];
@@ -2103,6 +2149,10 @@ router.get('/statements/:id/export', async (req, res) => {
         const pad = showOrderer ? ['', '', '', ''] : ['', '', ''];
         const totRow = ws.addRow([...pad, 'TỔNG CỘNG', totalAmount, vatAmount, depositAmount, remainingAmount, '']);
         totRow.font = { bold: true };
+        if (bank && bank.account_no) {
+          ws.addRow([]);
+          ws.addRow([`Thông tin tài khoản nhận thanh toán: ${formatBankDetailsText(bank)}`]).font = { bold: true };
+        }
         ws.columns = showOrderer
           ? [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 18 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }]
           : [{ width: 6 }, { width: 15 }, { width: 12 }, { width: 44 }, { width: 15 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 14 }];
@@ -2203,9 +2253,9 @@ router.get('/statements/:id/export', async (req, res) => {
 
     const periodText = (st.date_from || st.date_to) ? ` • Kỳ: ${st.date_from ? fmtDate(st.date_from) : '...'} → ${st.date_to ? fmtDate(st.date_to) : '...'}` : '';
     const stTransfer = `TT ${st.code}`;
-    const showStQr = st.status !== 'PAID' && st.status !== 'CANCELLED' && remainingAmount > 0;
+    const showStQr = st.status !== 'PAID' && st.status !== 'CANCELLED' && remainingAmount > 0 && !!bank.account_no;
     const stQrBlock = showStQr
-      ? buildStatementVietQrBlock(S, { transferContent: stTransfer, amount: remainingAmount, primary })
+      ? buildStatementVietQrBlock(bank, { transferContent: stTransfer, amount: remainingAmount, primary })
       : '';
     const inner = companyHeader(S)
       + `<h1>${esc(st.title.toUpperCase())}</h1>`
@@ -2215,7 +2265,7 @@ router.get('/statements/:id/export', async (req, res) => {
       + `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-top:10px;page-break-inside:avoid;">`
       + `  <div style="flex:1;min-width:0;">`
       + `    <div><b>Tổng giá trị bảng kê: ${money(totalAmount)} đồng</b>${remainingAmount !== totalAmount ? ` • <b style="color:#b91c1c">Còn phải thanh toán: ${money(remainingAmount)} đồng</b>` : ''}<br><i>Bằng chữ (số tiền còn thanh toán): ${moneyToWords(remainingAmount > 0 ? remainingAmount : totalAmount)}</i></div>`
-      + (showStQr ? `<div style="margin-top:6px;font-size:9.3pt;">• Thông tin tài khoản: <b>${esc(S.bank_name || 'Vietcombank')} ${esc(S.bank_account || '')} - ${esc(S.bank_holder || '')}</b><br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(stTransfer)}</b> (${money(remainingAmount)} đ)</div>` : '')
+      + (bank.account_no ? `<div style="margin-top:6px;font-size:9.3pt;">• Thông tin tài khoản: <b>${esc(bank.bank_name || 'Vietcombank')} ${esc(bank.account_no || '')} - ${esc(bank.account_holder || '')}${bank.branch ? ' (' + esc(bank.branch) + ')' : ''}</b>${showStQr ? `<br>• Nội dung chuyển khoản: <b style="color:#b91c1c">${esc(stTransfer)}</b> (${money(remainingAmount)} đ)` : ''}</div>` : '')
       + (st.notes ? `<p style="margin-top:6px;"><b>Ghi chú:</b> ${nl2br(st.notes)}</p>` : '')
       + `  </div>`
       + stQrBlock

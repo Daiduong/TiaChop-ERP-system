@@ -5,6 +5,8 @@
 window.Admin = {
   users: [],
   settings: {},
+  bankAccounts: [],
+  _bankCodeManual: false,
   prices: [],
   papers: [],
   currentPaperTypeFilter: 'ALL',
@@ -42,6 +44,7 @@ window.Admin = {
     this.loadPapers();
     this.loadPresets();
     this.loadSettings();
+    this.loadBankAccounts();
     this.loadPrices();
     this.runChecks(true);
     this.loadPriceHistory();
@@ -54,6 +57,7 @@ window.Admin = {
     if (sub === 'backup') this.loadDbInfo();
     if (sub === 'presets') this.loadPresets();
     if (sub === 'papers') this.loadPapers();
+    if (sub === 'bank-accounts' || sub === 'template') this.loadBankAccounts();
     if (sub === 'telegram') this.loadTelegramConfig();
     if (sub === 'ai') { this.loadAIConfig(); this.loadAutopilotConfig(); }
     if (sub === 'channels') {
@@ -266,6 +270,272 @@ window.Admin = {
   },
 
   // ================= SETTINGS / MẪU IN =================
+  resolveVietQrBankCode(bankName) {
+    const raw = String(bankName || '').trim();
+    if (!raw) return 'VCB';
+    const upper = raw.toUpperCase();
+    const known = new Set([
+      'VCB', 'TCB', 'MB', 'ACB', 'BIDV', 'ICB', 'VPB', 'TPB', 'STB', 'VBA',
+      'HDB', 'VIB', 'SHB', 'OCB', 'EIB', 'MSB', 'SEAB', 'NAB', 'LPB',
+      'CAKE', 'TIMO', 'VAB', 'PVCB', 'BAB', 'KLB', 'SHBVN', 'WVN'
+    ]);
+    if (known.has(upper)) return upper;
+    const normalized = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+    const map = [
+      [/shbvn|shinhan/i, 'SHBVN'],
+      [/wooribank|\bwvn\b|woori/i, 'WVN'],
+      [/pvcombank|\bpvcb\b|pvcom/i, 'PVCB'],
+      [/vietabank|\bvab\b|viet\s*a\b/i, 'VAB'],
+      [/bacabank|\bbab\b|bac\s*a\b/i, 'BAB'],
+      [/kienlongbank|\bklb\b|kien\s*long/i, 'KLB'],
+      [/\bcake\b/i, 'CAKE'],
+      [/\btimo\b/i, 'TIMO'],
+      [/vietcombank|\bvcb\b/i, 'VCB'],
+      [/techcombank|\btcb\b/i, 'TCB'],
+      [/mbbank|\bmb\b|quan\s*doi/i, 'MB'],
+      [/\bacb\b|a\s*chau/i, 'ACB'],
+      [/\bbidv\b|dau\s*tu\s*va\s*phat\s*trien/i, 'BIDV'],
+      [/vietinbank|\bicb\b|cong\s*thuong/i, 'ICB'],
+      [/vpbank|\bvpb\b|viet\s*nam\s*thinh\s*vuong/i, 'VPB'],
+      [/tpbank|\btpb\b|tien\s*phong/i, 'TPB'],
+      [/sacombank|\bstb\b|sai\s*gon\s*thuong\s*tin/i, 'STB'],
+      [/agribank|\bvba\b|nong\s*nghiep/i, 'VBA'],
+      [/hdbank|\bhdb\b/i, 'HDB'],
+      [/\bvib\b|quoc\s*te/i, 'VIB'],
+      [/\bshb\b|sai\s*gon\s*ha\s*noi/i, 'SHB'],
+      [/\bocb\b|phuong\s*dong/i, 'OCB'],
+      [/eximbank|\beib\b|xuat\s*nhap\s*khau/i, 'EIB'],
+      [/\bmsb\b|hang\s*hai/i, 'MSB'],
+      [/seabank|\bseab\b|dong\s*nam\s*a/i, 'SEAB'],
+      [/nam\s*a|\bnab\b/i, 'NAB'],
+      [/lienviet|lpbank|\blpb\b|loc\s*phat/i, 'LPB']
+    ];
+    for (const [re, code] of map) {
+      if (re.test(normalized)) return code;
+    }
+    return 'VCB';
+  },
+
+  getDefaultBankAccount() {
+    const activeDefault = (this.bankAccounts || []).find(a => a.is_active && a.is_default)
+      || (this.bankAccounts || []).find(a => a.is_active);
+    if (activeDefault) return activeDefault;
+    if (this.settings?.default_bank_account && this.settings.default_bank_account.account_no) {
+      return this.settings.default_bank_account;
+    }
+    const bankName = this.settings?.bank_name || 'Vietcombank';
+    return {
+      id: null,
+      bank_name: bankName,
+      bank_code: this.resolveVietQrBankCode(bankName),
+      account_no: String(this.settings?.bank_account || '').replace(/\s+/g, ''),
+      account_holder: this.settings?.bank_holder || this.settings?.company_name || '',
+      branch: '',
+      label: ''
+    };
+  },
+
+  async loadBankAccounts() {
+    const tbody = document.getElementById('admin-bank-accounts-tbody');
+    try {
+      const data = await this.api('/bank-accounts');
+      this.bankAccounts = Array.isArray(data?.accounts) ? data.accounts : [];
+      this.renderBankAccountsTable();
+      this.renderDefaultBankSummaryBox();
+      this.renderTemplatePreview();
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:18px; color:var(--accent-rose);">Lỗi tải tài khoản ngân hàng: ${this.esc(err.message)}</td></tr>`;
+      }
+      this.renderDefaultBankSummaryBox();
+    }
+  },
+
+  renderBankAccountsTable() {
+    const tbody = document.getElementById('admin-bank-accounts-tbody');
+    if (!tbody) return;
+    if (!this.bankAccounts || this.bankAccounts.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">Chưa có tài khoản ngân hàng nào. Bấm <strong>+ Thêm Tài Khoản Ngân Hàng</strong> để tạo.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = this.bankAccounts.map(a => {
+      const isDef = !!a.is_default;
+      const isAct = !!a.is_active;
+      const statusHtml = isDef
+        ? '<span class="badge badge-paid">⭐ Mặc định</span>'
+        : (isAct
+          ? '<span class="badge badge-confirmed">✅ Đang dùng</span>'
+          : '<span class="badge badge-unpaid">⏸️ Ngừng dùng</span>');
+      const count = Number(a.assigned_customers_count || 0);
+      return `
+        <tr style="${!isAct ? 'opacity:0.65;' : ''}">
+          <td>
+            <div style="font-weight:700;">${this.esc(a.bank_name)}</div>
+            <span class="badge badge-draft" style="font-size:10.5px; margin-top:2px;">VietQR: ${this.esc(a.bank_code)}</span>
+          </td>
+          <td>
+            <div style="font-weight:700; color:var(--primary-light); font-family:monospace; font-size:13px;">${this.esc(a.account_no)}</div>
+            <div style="font-size:12px;">${this.esc(a.account_holder)}</div>
+          </td>
+          <td>
+            <div style="font-weight:600; font-size:12.5px;">${this.esc(a.label || '—')}</div>
+            ${a.branch ? `<div style="font-size:11.5px; color:var(--text-muted);">CN: ${this.esc(a.branch)}</div>` : ''}
+            ${a.note ? `<div style="font-size:11px; color:var(--text-dim);">${this.esc(a.note)}</div>` : ''}
+          </td>
+          <td style="text-align:center;">
+            <span class="badge ${count > 0 ? 'badge-quote' : 'badge-draft'}">${count} KH</span>
+          </td>
+          <td style="text-align:center;">${statusHtml}</td>
+          <td class="cell-nowrap">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${isAct && !isDef ? `<button type="button" class="btn btn-primary btn-sm" onclick="Admin.setDefaultBankAccount('${this.esc(a.id)}')">⭐ Đặt mặc định</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.openBankAccountModal('${this.esc(a.id)}')">✏️ Sửa</button>
+              ${!isDef ? `<button type="button" class="btn btn-secondary btn-sm" onclick="Admin.toggleBankAccountActive('${this.esc(a.id)}')">${isAct ? '⏸️ Tạm ngưng' : '▶️ Kích hoạt'}</button>` : ''}
+              ${!isDef ? `<button type="button" class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="Admin.deleteBankAccount('${this.esc(a.id)}')">🗑️ Xóa</button>` : ''}
+            </div>
+          </td>
+        </tr>`;
+    }).join('');
+  },
+
+  renderDefaultBankSummaryBox() {
+    const box = document.getElementById('admin-template-default-bank-box');
+    if (!box) return;
+    const b = this.getDefaultBankAccount();
+    if (!b || !b.account_no) {
+      box.innerHTML = '<span style="color:var(--text-muted);">Chưa cấu hình tài khoản ngân hàng mặc định.</span>';
+      return;
+    }
+    box.innerHTML = `
+      <div><strong>⭐ Tài khoản mặc định công ty:</strong> <span style="color:var(--primary-light); font-weight:700;">${this.esc(b.bank_name)} (${this.esc(b.bank_code || this.resolveVietQrBankCode(b.bank_name))})</span></div>
+      <div><strong>Số tài khoản:</strong> <code style="font-size:13px;">${this.esc(b.account_no)}</code> • <strong>Chủ TK:</strong> ${this.esc(b.account_holder)}</div>
+      ${b.label || b.branch ? `<div style="font-size:11.5px; color:var(--text-muted);">${[b.label, b.branch ? `CN: ${b.branch}` : ''].filter(Boolean).map(x => this.esc(x)).join(' • ')}</div>` : ''}
+    `;
+  },
+
+  openBankAccountModal(id = null) {
+    const acc = id ? (this.bankAccounts || []).find(a => a.id === id) : null;
+    this._bankCodeManual = !!acc;
+    document.getElementById('modal-bank-account-title').textContent = acc
+      ? `✏️ Sửa Tài Khoản Ngân Hàng [${acc.bank_code || acc.bank_name}]`
+      : '+ Thêm Tài Khoản Ngân Hàng';
+    document.getElementById('cba-id').value = acc?.id || '';
+    document.getElementById('cba-bank-name').value = acc?.bank_name || '';
+    document.getElementById('cba-bank-code').value = acc?.bank_code || '';
+    document.getElementById('cba-account-no').value = acc?.account_no || '';
+    document.getElementById('cba-account-holder').value = acc?.account_holder || this.settings?.company_name || '';
+    document.getElementById('cba-branch').value = acc?.branch || '';
+    document.getElementById('cba-label').value = acc?.label || '';
+    document.getElementById('cba-note').value = acc?.note || '';
+
+    const defChk = document.getElementById('cba-is-default');
+    const actChk = document.getElementById('cba-is-active');
+    if (defChk) {
+      defChk.checked = acc ? !!acc.is_default : ((this.bankAccounts || []).length === 0);
+      defChk.disabled = !!(acc && acc.is_default);
+    }
+    if (actChk) {
+      actChk.checked = acc ? !!acc.is_active : true;
+      actChk.disabled = !!(acc && acc.is_default);
+    }
+
+    document.getElementById('modal-bank-account').classList.add('active');
+  },
+
+  onBankNameInput() {
+    if (this._bankCodeManual) return;
+    const bankName = document.getElementById('cba-bank-name')?.value || '';
+    const codeEl = document.getElementById('cba-bank-code');
+    if (codeEl) codeEl.value = bankName.trim() ? this.resolveVietQrBankCode(bankName) : '';
+  },
+
+  onBankCodeInput() {
+    const codeEl = document.getElementById('cba-bank-code');
+    if (!codeEl) return;
+    this._bankCodeManual = codeEl.value.trim().length > 0;
+  },
+
+  async refreshAfterBankAccountMutation() {
+    const tasks = [this.loadBankAccounts(), this.loadSettings()];
+    if (window.App?.loadSettings) tasks.push(window.App.loadSettings());
+    if (window.App?.loadCustomers) tasks.push(window.App.loadCustomers());
+    await Promise.all(tasks);
+    if (window.App?.state?.orders?.length && window.App?.loadOrders) {
+      await window.App.loadOrders();
+    }
+  },
+
+  async saveBankAccount() {
+    const id = (document.getElementById('cba-id')?.value || '').trim();
+    const payload = {
+      bank_name: (document.getElementById('cba-bank-name')?.value || '').trim(),
+      bank_code: (document.getElementById('cba-bank-code')?.value || '').trim().toUpperCase(),
+      account_no: (document.getElementById('cba-account-no')?.value || '').replace(/\s+/g, ''),
+      account_holder: (document.getElementById('cba-account-holder')?.value || '').trim(),
+      branch: (document.getElementById('cba-branch')?.value || '').trim(),
+      label: (document.getElementById('cba-label')?.value || '').trim(),
+      note: (document.getElementById('cba-note')?.value || '').trim(),
+      is_default: !!document.getElementById('cba-is-default')?.checked,
+      is_active: !!document.getElementById('cba-is-active')?.checked
+    };
+    if (!payload.bank_name || !payload.account_no || !payload.account_holder) {
+      return alert('Vui lòng nhập đầy đủ Tên ngân hàng, Số tài khoản và Chủ tài khoản!');
+    }
+    try {
+      if (id) await this.api(`/bank-accounts/${encodeURIComponent(id)}`, 'PUT', payload);
+      else await this.api('/bank-accounts', 'POST', payload);
+      if (window.App?.closeModals) App.closeModals();
+      await this.refreshAfterBankAccountMutation();
+      alert(id ? '✅ Đã cập nhật tài khoản ngân hàng!' : '✅ Đã thêm tài khoản ngân hàng mới!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async setDefaultBankAccount(id) {
+    const acc = (this.bankAccounts || []).find(a => a.id === id);
+    if (!confirm(`Đặt tài khoản ${acc ? `${acc.bank_name} - ${acc.account_no}` : ''} làm tài khoản mặc định của công ty?`)) return;
+    try {
+      await this.api(`/bank-accounts/${encodeURIComponent(id)}/set-default`, 'POST', {});
+      await this.refreshAfterBankAccountMutation();
+      alert('✅ Đã đổi tài khoản mặc định của công ty!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async toggleBankAccountActive(id) {
+    const acc = (this.bankAccounts || []).find(a => a.id === id);
+    if (!acc) return;
+    const nextActive = !acc.is_active;
+    if (!nextActive && Number(acc.assigned_customers_count || 0) > 0) {
+      if (!confirm(`Tài khoản này đang được ${acc.assigned_customers_count} khách hàng chọn.\nNếu tạm ngưng, các khách hàng đó sẽ tự động chuyển sang dùng tài khoản mặc định cho đến khi kích hoạt lại.\n\nTiếp tục tạm ngưng?`)) return;
+    }
+    try {
+      await this.api(`/bank-accounts/${encodeURIComponent(id)}`, 'PUT', { is_active: nextActive });
+      await this.refreshAfterBankAccountMutation();
+      alert(nextActive ? '✅ Đã kích hoạt lại tài khoản ngân hàng!' : '⏸️ Đã tạm ngưng tài khoản ngân hàng!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async deleteBankAccount(id) {
+    const acc = (this.bankAccounts || []).find(a => a.id === id);
+    if (!acc) return;
+    const warn = Number(acc.assigned_customers_count || 0) > 0
+      ? `\n\nLưu ý: ${acc.assigned_customers_count} khách hàng đang chọn tài khoản này sẽ tự động chuyển về dùng tài khoản mặc định của công ty.`
+      : '';
+    if (!confirm(`Xóa tài khoản ${acc.bank_name} (${acc.account_no})?${warn}`)) return;
+    try {
+      await this.api(`/bank-accounts/${encodeURIComponent(id)}`, 'DELETE');
+      await this.refreshAfterBankAccountMutation();
+      alert('✅ Đã xóa tài khoản ngân hàng!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
   async loadSettings() {
     this.settings = await this.api('/settings');
     const form = document.getElementById('admin-settings-form');
@@ -274,6 +544,7 @@ window.Admin = {
     const gdriveChk = document.getElementById('admin-gdrive-enabled-chk');
     if (gdriveChk) gdriveChk.checked = this.settings.gdrive_enabled === '1';
     this.updateSignaturePreviewUI(this.settings.sign_company_image || '');
+    this.renderDefaultBankSummaryBox();
     this.renderTemplatePreview();
   },
 
@@ -358,6 +629,7 @@ window.Admin = {
     const el = document.getElementById('admin-template-preview');
     if (!el) return;
     const S = this.readForm();
+    const bank = this.getDefaultBankAccount();
     const C = S.primary_color || '#0284c7';
     const e = v => this.esc(v);
     const lines = t => (t || '').split('\n').filter(Boolean).map(l => `<div>• ${e(l)}</div>`).join('');
@@ -383,7 +655,7 @@ window.Admin = {
       </table>
       <div><strong>Điều khoản:</strong></div>
       ${lines(S.quote_terms)}
-      <div>• Tài khoản: <strong>${e(S.bank_name)} ${e(S.bank_account)} - ${e(S.bank_holder)}</strong></div>
+      <div>• Tài khoản: <strong>${e(bank.bank_name)} ${e(bank.account_no)} - ${e(bank.account_holder)}</strong></div>
       <div style="display:flex; justify-content:space-between; margin-top:16px; text-align:center;">
         <div><strong>${e(S.sign_customer_label)}</strong><div style="color:#888; margin-top:34px;">(Ký &amp; ghi rõ họ tên)</div></div>
         <div>

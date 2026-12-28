@@ -340,6 +340,7 @@ function createQuickReorderFromOrder(sourceOrderId, actor = 'Auto-Reorder') {
 
   const vietqr = buildVietQrInfo({
     code: newCode,
+    customer_id: src.customer_id,
     total_selling: grandTotal,
     deposit_amount: 0,
     remaining_amount: grandTotal

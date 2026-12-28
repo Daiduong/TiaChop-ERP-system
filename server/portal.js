@@ -8,6 +8,7 @@ const { db } = require('./db');
 const { calculateOptimalPrice } = require('./pricing');
 const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
 const { analyzePrintFileBuffer, buildVietQrInfo, suggestSuppliersForItem, getAutopilotSettings } = require('./autopilot');
+const { resolveCustomerBankAccount } = require('./bank_accounts');
 const gdrive = require('./gdrive');
 
 const PORTAL_COOKIE = 'tc_portal_session';
@@ -133,6 +134,7 @@ function mapOrderTrackingStage(order, items = []) {
 function formatPortalProfile(customer) {
   const tierEnabled = isTierSystemEnabled();
   const tier = tierEnabled ? computeCustomerTier(customer) : null;
+  const bank = resolveCustomerBankAccount(customer);
   return {
     id: customer.id,
     code: customer.code,
@@ -143,7 +145,14 @@ function formatPortalProfile(customer) {
     customer_group: customer.customer_group,
     default_discount: Number(customer.default_discount) || 0,
     tier_system_enabled: tierEnabled,
-    tier
+    tier,
+    effective_bank_account: {
+      bank_name: bank.bank_name,
+      bank_code: bank.bank_code,
+      account_no: bank.account_no,
+      account_holder: bank.account_holder,
+      branch: bank.branch
+    }
   };
 }
 
@@ -277,6 +286,13 @@ router.get('/catalog', (req, res) => {
     `).all();
     const company = {};
     settingsRows.forEach(r => { company[r.key] = r.value; });
+
+    const portalCustomer = getPortalCustomer(req);
+    const bank = resolveCustomerBankAccount(portalCustomer || null);
+    company.bank_name = bank.bank_name;
+    company.bank_account = bank.account_no;
+    company.bank_holder = bank.account_holder;
+    company.bank_code = bank.bank_code;
 
     const tierEnabled = isTierSystemEnabled();
     res.json({
@@ -533,7 +549,14 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       );
     })();
 
-    const vietqr = buildVietQrInfo({ id: orderId, code, total_selling: grandTotal, deposit_amount: 0, remaining_amount: grandTotal });
+    const vietqr = buildVietQrInfo({
+      id: orderId,
+      code,
+      customer_id: customer.id,
+      total_selling: grandTotal,
+      deposit_amount: 0,
+      remaining_amount: grandTotal
+    });
     res.json({
       success: true,
       order_id: orderId,
@@ -553,7 +576,7 @@ router.post('/orders', requirePortalAuth, (req, res) => {
 router.get('/orders/:id/vietqr', requirePortalAuth, (req, res) => {
   try {
     const order = db.prepare(`
-      SELECT id, code, status, total_selling, deposit_amount, remaining_amount, payment_status
+      SELECT id, code, customer_id, status, total_selling, deposit_amount, remaining_amount, payment_status
       FROM orders
       WHERE id = ? AND customer_id = ?
     `).get(req.params.id, req.portalCustomer.id);

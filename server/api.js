@@ -4,6 +4,13 @@ const { db } = require('./db');
 const { calculatePrice, calculateOptimalPrice } = require('./pricing');
 const { logAudit } = require('./audit');
 const { requireRole } = require('./auth');
+const {
+  ensureCompanyBankAccountsSeeded,
+  getDefaultCompanyBankAccount,
+  resolveCustomerBankAccount,
+  resolveBankAccountsMapForCustomers,
+  listCompanyBankAccounts
+} = require('./bank_accounts');
 
 // Helper sinh ID ngẫu nhiên và mã chứng từ
 function generateId(prefix = 'id') {
@@ -61,6 +68,13 @@ router.get('/settings', (req, res) => {
     const rows = db.prepare('SELECT key, value FROM settings').all();
     const out = {};
     rows.forEach(r => { if (!hidden.has(r.key)) out[r.key] = r.value; });
+    const defaultBank = getDefaultCompanyBankAccount();
+    out.default_bank_account = defaultBank;
+    if (defaultBank && defaultBank.account_no) {
+      out.bank_name = defaultBank.bank_name;
+      out.bank_account = defaultBank.account_no;
+      out.bank_holder = defaultBank.account_holder;
+    }
     res.json(out);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -170,6 +184,29 @@ router.get('/price-lists/options', (req, res) => {
   }
 });
 
+// Danh sách tài khoản ngân hàng nhận thanh toán của công ty (đang hoạt động)
+router.get('/bank-accounts/options', requireRole('ADMIN', 'SALES', 'ACCOUNTANT', 'COORDINATOR'), (req, res) => {
+  try {
+    const accounts = listCompanyBankAccounts({ activeOnly: true, withCounts: false }).map(a => ({
+      id: a.id,
+      bank_name: a.bank_name,
+      bank_code: a.bank_code,
+      account_no: a.account_no,
+      account_holder: a.account_holder,
+      branch: a.branch,
+      label: a.label,
+      is_default: a.is_default
+    }));
+    const def = accounts.find(a => a.is_default) || accounts[0] || null;
+    res.json({
+      default_account_id: def ? def.id : null,
+      accounts
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==========================================
 // 2. API KHÁCH HÀNG (CUSTOMERS & CONTACTS)
 // ==========================================
@@ -196,11 +233,16 @@ router.get('/customers', (req, res) => {
     const { getTierConfig, getMonthlyRevenueMap, computeCustomerTier } = require('./tiers');
     const tiersCfg = getTierConfig();
     const revMap = getMonthlyRevenueMap();
+    const bankAccountsCtx = resolveBankAccountsMapForCustomers(customers.map(c => c.bank_account_id));
 
     const result = customers.map(c => {
       const { portal_pin_hash, ...safeCust } = c;
+      const bankAccountId = c.bank_account_id || null;
       return {
         ...safeCust,
+        bank_account_id: bankAccountId,
+        selected_bank_account: bankAccountsCtx.getSelected(bankAccountId),
+        resolved_bank_account: bankAccountsCtx.getResolved(bankAccountId),
         has_portal_pin: !!portal_pin_hash,
         portal_disabled: Number(c.portal_disabled) === 1,
         portal_last_login: c.portal_last_login || null,
@@ -218,7 +260,7 @@ router.get('/customers', (req, res) => {
 
 router.post('/customers', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes, contacts } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes, contacts } = req.body;
     const id = generateId('kh');
     const autoCode = code || `KH${Date.now().toString().slice(-4)}`;
     const showCod = (default_show_cod === 0 || default_show_cod === '0' || default_show_cod === false) ? 0 : 1;
@@ -226,15 +268,30 @@ router.post('/customers', (req, res) => {
     const validTiers = ['', 'STANDARD', 'SILVER', 'GOLD', 'DIAMOND'];
     const parsedTier = validTiers.includes(String(tier_override || '')) ? String(tier_override || '') : '';
     const parsedPriceListId = (price_list_id && price_list_id !== 'DEFAULT') ? String(price_list_id).trim() : null;
+    const parsedBankAccountId = (bank_account_id !== undefined && bank_account_id !== null && String(bank_account_id).trim() !== '')
+      ? String(bank_account_id).trim()
+      : null;
+
+    if (parsedBankAccountId) {
+      ensureCompanyBankAccountsSeeded();
+      const bankRow = db.prepare('SELECT id, is_active FROM company_bank_accounts WHERE id = ?').get(parsedBankAccountId);
+      if (!bankRow) {
+        return res.status(400).json({ error: 'Tài khoản ngân hàng đã chọn không tồn tại' });
+      }
+      if (Number(bankRow.is_active) !== 1) {
+        return res.status(400).json({ error: 'Tài khoản ngân hàng đã chọn hiện đang ngừng sử dụng' });
+      }
+    }
+
     const parsedCommPct = Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0));
     const { hashPin } = require('./portal');
     const pinHash = (portal_pin && String(portal_pin).trim().length >= 4) ? hashPin(String(portal_pin).trim()) : null;
 
     const insert = db.prepare(`
-      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes, created_by_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, String(referrer_name || '').trim(), String(referrer_phone || '').trim(), parsedCommPct, notes || '', req.user?.id || null);
+    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, parsedBankAccountId, String(referrer_name || '').trim(), String(referrer_phone || '').trim(), parsedCommPct, notes || '', req.user?.id || null);
 
     // Lưu người liên hệ nếu có
     if (Array.isArray(contacts)) {
@@ -258,7 +315,7 @@ router.post('/customers', (req, res) => {
 // Cập nhật thông tin khách hàng
 router.put('/customers/:id', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, referrer_name, referrer_phone, default_commission_pct, notes } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes } = req.body;
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
 
@@ -278,6 +335,24 @@ router.put('/customers/:id', (req, res) => {
     const nextPriceListId = price_list_id !== undefined
       ? ((price_list_id && price_list_id !== 'DEFAULT') ? String(price_list_id).trim() : null)
       : (existing.price_list_id || null);
+
+    let nextBankAccountId = existing.bank_account_id || null;
+    if (bank_account_id !== undefined) {
+      const cleanedBankId = (bank_account_id === null || String(bank_account_id).trim() === '')
+        ? null
+        : String(bank_account_id).trim();
+      if (cleanedBankId) {
+        ensureCompanyBankAccountsSeeded();
+        const bankRow = db.prepare('SELECT id, is_active FROM company_bank_accounts WHERE id = ?').get(cleanedBankId);
+        if (!bankRow) {
+          return res.status(400).json({ error: 'Tài khoản ngân hàng đã chọn không tồn tại' });
+        }
+        if (cleanedBankId !== (existing.bank_account_id || null) && Number(bankRow.is_active) !== 1) {
+          return res.status(400).json({ error: 'Không thể chọn tài khoản ngân hàng đang ngừng sử dụng' });
+        }
+      }
+      nextBankAccountId = cleanedBankId;
+    }
 
     let nextPinHash = existing.portal_pin_hash || null;
     if (portal_pin !== undefined && String(portal_pin).trim() !== '') {
@@ -305,6 +380,7 @@ router.put('/customers/:id', (req, res) => {
         tier_override = ?,
         portal_pin_hash = ?,
         price_list_id = ?,
+        bank_account_id = ?,
         referrer_name = COALESCE(?, referrer_name),
         referrer_phone = COALESCE(?, referrer_phone),
         default_commission_pct = COALESCE(?, default_commission_pct),
@@ -319,6 +395,7 @@ router.put('/customers/:id', (req, res) => {
       nextTier,
       nextPinHash,
       nextPriceListId,
+      nextBankAccountId,
       referrer_name !== undefined ? String(referrer_name || '').trim() : null,
       referrer_phone !== undefined ? String(referrer_phone || '').trim() : null,
       default_commission_pct !== undefined ? Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0)) : null,
@@ -1065,7 +1142,7 @@ router.get('/orders', (req, res) => {
     const { status, type, customer_id, q, alert_filter } = req.query;
     let query = `
       SELECT o.*, c.name as customer_name, c.code as customer_code, c.phone as customer_phone,
-        c.default_show_cod,
+        c.default_show_cod, c.bank_account_id,
         ct.name as contact_name, ct.phone as contact_phone
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
@@ -1128,8 +1205,11 @@ router.get('/orders', (req, res) => {
       }
     }
 
+    const bankAccountsCtx = resolveBankAccountsMapForCustomers(orders.map(o => o.bank_account_id));
+
     let result = orders.map(o => ({
       ...o,
+      resolved_bank_account: bankAccountsCtx.getResolved(o.bank_account_id),
       items: itemsByOrder[o.id] || []
     }));
 
@@ -1166,7 +1246,7 @@ router.get('/orders/:id', (req, res) => {
     const order = db.prepare(`
       SELECT o.*, c.name as customer_name, c.code as customer_code, c.phone as customer_phone,
         c.email as customer_email, c.address as customer_full_address,
-        c.tax_company, c.tax_code, c.tax_email, c.default_show_cod,
+        c.tax_company, c.tax_code, c.tax_email, c.default_show_cod, c.bank_account_id,
         ct.name as contact_name, ct.phone as contact_phone
       FROM orders o
       JOIN customers c ON o.customer_id = c.id
@@ -1175,6 +1255,11 @@ router.get('/orders/:id', (req, res) => {
     `).get(req.params.id);
 
     if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng' });
+
+    const resolvedBankAccount = resolveCustomerBankAccount({
+      id: order.customer_id,
+      bank_account_id: order.bank_account_id
+    });
 
     const items = db.prepare(`
       SELECT oi.*, s.name as supplier_name, s.phone as supplier_phone
@@ -1189,6 +1274,7 @@ router.get('/orders/:id', (req, res) => {
 
     res.json({
       ...order,
+      resolved_bank_account: resolvedBankAccount,
       items,
       transactions
     });

@@ -159,8 +159,13 @@ window.SalesAI = {
       if (!res.ok) throw new Error(data.error || 'Lỗi soạn kịch bản');
       this.state.lastScript = data;
       if (msgEl) msgEl.value = data.message || '';
-      if (qrEl && data.vietqr?.qrUrl) {
-        qrEl.innerHTML = `<div style="display:flex; align-items:center; gap:10px; font-size:12px;"><img src="${this.esc(data.vietqr.qrUrl)}" style="width:76px;height:76px;border-radius:6px;background:#fff;padding:3px;"><div><strong>VietQR cọc 50%:</strong> ${this.money(data.vietqr.amount)}<br>Nội dung CK: <code>${this.esc(data.vietqr.transferContent)}</code></div></div>`;
+      const qrUrl = data.vietqr?.qr_url || data.vietqr?.qrUrl || '';
+      const transferContent = data.vietqr?.transfer_content || data.vietqr?.transferContent || '';
+      if (qrEl && qrUrl) {
+        const bankLine = (data.vietqr?.bank_name || data.vietqr?.account_no)
+          ? `<br>TK: <strong>${this.esc(data.vietqr.bank_name || '')}</strong> • <code>${this.esc(data.vietqr.account_no || '')}</code>${data.vietqr.is_customer_specific ? ' <span class="badge badge-confirmed" style="font-size:10px;">Riêng KH</span>' : ''}`
+          : '';
+        qrEl.innerHTML = `<div style="display:flex; align-items:center; gap:10px; font-size:12px;"><img src="${this.esc(qrUrl)}" style="width:76px;height:76px;border-radius:6px;background:#fff;padding:3px;"><div><strong>VietQR cọc 50%:</strong> ${this.money(data.vietqr.amount)}${bankLine}<br>Nội dung CK: <code>${this.esc(transferContent)}</code></div></div>`;
       } else if (qrEl) qrEl.innerHTML = '';
     } catch (err) {
       if (msgEl) msgEl.value = '❌ ' + err.message;

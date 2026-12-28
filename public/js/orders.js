@@ -1267,6 +1267,36 @@ Object.assign(App, {
     document.getElementById('pay-remaining-amount').textContent = this.formatCurrency(remaining);
     document.getElementById('pay-amount').value = remaining > 0 ? remaining : '';
 
+    const renderPayBankBox = (settingsObj) => {
+      const box = document.getElementById('pay-bank-info-box');
+      if (!box) return;
+      const order = (this.state.orders || []).find(x => x.id === orderId) || null;
+      const bank = this.resolveOrderBankAccount(order, settingsObj || {});
+      if (!bank || !bank.account_no) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      const esc = (s) => this.escapeHtml(s);
+      const badge = bank.is_customer_specific
+        ? '<span class="badge badge-confirmed" style="font-size:10px;">Riêng KH</span>'
+        : '<span class="badge badge-draft" style="font-size:10px;">Mặc định</span>';
+      box.style.display = 'block';
+      box.innerHTML = `
+        <div>🏦 <strong>TK nhận thanh toán</strong> ${badge}:</div>
+        <div style="margin-top:2px;"><strong>${esc(bank.bank_name)}</strong> (${esc(bank.bank_code || this.resolveVietQrBankCode(bank.bank_name))}) • <code>${esc(bank.account_no)}</code></div>
+        <div style="font-size:11.5px; color:var(--text-muted);">Chủ TK: <strong>${esc(bank.account_holder)}</strong></div>
+      `;
+    };
+
+    const cachedSettings = this.state.settings || (window.Admin && Admin.settings) || {};
+    renderPayBankBox(cachedSettings);
+    if (!cachedSettings.company_name && typeof this.getPrintSettings === 'function') {
+      this.getPrintSettings().then(s => {
+        if (this.state.currentActiveOrderId === orderId) renderPayBankBox(s);
+      }).catch(() => {});
+    }
+
     document.getElementById('modal-payment').classList.add('active');
   },
 
@@ -1402,27 +1432,95 @@ Object.assign(App, {
   // IN ẤN: BÁO GIÁ / ĐƠN HÀNG / PHIẾU GIAO / LỆNH XƯỞNG
   // ==========================================
   resolveVietQrBankCode(bankName) {
-    const s = String(bankName || '').trim();
+    const raw = String(bankName || '').trim();
+    if (!raw) return 'VCB';
+    const upper = raw.toUpperCase();
+    const known = new Set([
+      'VCB', 'TCB', 'MB', 'ACB', 'BIDV', 'ICB', 'VPB', 'TPB', 'STB', 'VBA',
+      'HDB', 'VIB', 'SHB', 'OCB', 'EIB', 'MSB', 'SEAB', 'NAB', 'LPB',
+      'CAKE', 'TIMO', 'VAB', 'PVCB', 'BAB', 'KLB', 'SHBVN', 'WVN'
+    ]);
+    if (known.has(upper)) return upper;
+
+    const normalized = raw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D');
     const map = [
-      [/vietcombank|vcb/i, 'VCB'],
-      [/techcombank|tcb/i, 'TCB'],
-      [/mbbank|mb\b|quan doi/i, 'MB'],
-      [/acb|a chau/i, 'ACB'],
-      [/bidv/i, 'BIDV'],
-      [/vietinbank|icb|cong thuong/i, 'ICB'],
-      [/vpbank|vpb/i, 'VPB'],
-      [/tpbank|tpb|tien phong/i, 'TPB'],
-      [/sacombank|stb/i, 'STB'],
-      [/agribank|vba/i, 'VBA'],
-      [/hdbank|hdb/i, 'HDB'],
-      [/vib/i, 'VIB'],
-      [/shb/i, 'SHB'],
-      [/ocb|phuong dong/i, 'OCB']
+      [/shbvn|shinhan/i, 'SHBVN'],
+      [/wooribank|\bwvn\b|woori/i, 'WVN'],
+      [/pvcombank|\bpvcb\b|pvcom/i, 'PVCB'],
+      [/vietabank|\bvab\b|viet\s*a\b/i, 'VAB'],
+      [/bacabank|\bbab\b|bac\s*a\b/i, 'BAB'],
+      [/kienlongbank|\bklb\b|kien\s*long/i, 'KLB'],
+      [/\bcake\b/i, 'CAKE'],
+      [/\btimo\b/i, 'TIMO'],
+      [/vietcombank|\bvcb\b/i, 'VCB'],
+      [/techcombank|\btcb\b/i, 'TCB'],
+      [/mbbank|\bmb\b|quan\s*doi/i, 'MB'],
+      [/\bacb\b|a\s*chau/i, 'ACB'],
+      [/\bbidv\b|dau\s*tu\s*va\s*phat\s*trien/i, 'BIDV'],
+      [/vietinbank|\bicb\b|cong\s*thuong/i, 'ICB'],
+      [/vpbank|\bvpb\b|viet\s*nam\s*thinh\s*vuong/i, 'VPB'],
+      [/tpbank|\btpb\b|tien\s*phong/i, 'TPB'],
+      [/sacombank|\bstb\b|sai\s*gon\s*thuong\s*tin/i, 'STB'],
+      [/agribank|\bvba\b|nong\s*nghiep/i, 'VBA'],
+      [/hdbank|\bhdb\b/i, 'HDB'],
+      [/\bvib\b|quoc\s*te/i, 'VIB'],
+      [/\bshb\b|sai\s*gon\s*ha\s*noi/i, 'SHB'],
+      [/\bocb\b|phuong\s*dong/i, 'OCB'],
+      [/eximbank|\beib\b|xuat\s*nhap\s*khau/i, 'EIB'],
+      [/\bmsb\b|hang\s*hai/i, 'MSB'],
+      [/seabank|\bseab\b|dong\s*nam\s*a/i, 'SEAB'],
+      [/nam\s*a|\bnab\b/i, 'NAB'],
+      [/lienviet|lpbank|\blpb\b|loc\s*phat/i, 'LPB']
     ];
     for (const [re, code] of map) {
-      if (re.test(s)) return code;
+      if (re.test(normalized)) return code;
     }
     return 'VCB';
+  },
+
+  resolveOrderBankAccount(order, settings) {
+    const customers = (this.state && Array.isArray(this.state.customers)) ? this.state.customers : [];
+    const cust = (order && order.customer_id)
+      ? customers.find(c => c.id === order.customer_id)
+      : null;
+
+    const pickValid = (b) => (b && (b.account_no || b.bank_name) ? b : null);
+    const rawBank = pickValid(cust?.resolved_bank_account)
+      || pickValid(order?.resolved_bank_account)
+      || pickValid(settings?.default_bank_account)
+      || null;
+
+    if (rawBank) {
+      const bankName = String(rawBank.bank_name || settings?.bank_name || 'Vietcombank').trim();
+      const bankCode = rawBank.bank_code
+        ? String(rawBank.bank_code).trim().toUpperCase()
+        : this.resolveVietQrBankCode(bankName);
+      return {
+        ...rawBank,
+        bank_name: bankName,
+        bank_code: bankCode,
+        account_no: String(rawBank.account_no || '').replace(/\s+/g, ''),
+        account_holder: String(rawBank.account_holder || settings?.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP').trim(),
+        is_customer_specific: Boolean(rawBank.is_customer_specific)
+      };
+    }
+
+    const legacyName = String(settings?.bank_name || 'Vietcombank').trim() || 'Vietcombank';
+    return {
+      id: null,
+      bank_name: legacyName,
+      bank_code: this.resolveVietQrBankCode(legacyName),
+      account_no: String(settings?.bank_account || '0721000556346').replace(/\s+/g, ''),
+      account_holder: String(settings?.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP').trim(),
+      branch: '',
+      label: '',
+      source: 'LEGACY_SETTINGS',
+      is_customer_specific: false
+    };
   },
 
   // IN ẤN (PHIẾU BÁN / BÁO GIÁ / LỆNH XƯỞNG / PHIẾU GIAO)
@@ -1461,13 +1559,16 @@ Object.assign(App, {
         : (totalSelling - Math.round(Number(order.deposit_amount) || 0))
     ));
     const paidTotal = Math.max(0, totalSelling - remainingToPay);
-    const bankAcc = String(S.bank_account || '0721000556346').replace(/\s+/g, '');
-    const bankCode = this.resolveVietQrBankCode(S.bank_name || 'Vietcombank');
-    const bankHolder = S.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const bank = this.resolveOrderBankAccount(order, S);
+    const bankName = bank.bank_name || 'Vietcombank';
+    const bankAcc = String(bank.account_no || '').replace(/\s+/g, '');
+    const bankCode = bank.bank_code || this.resolveVietQrBankCode(bankName);
+    const bankHolder = bank.account_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+    const esc = (s) => this.escapeHtml(s);
     const transferContent = `TT ${order.code}`;
     const showVietQr = (isQuoteMode || order.payment_status !== 'PAID') && order.status !== 'CANCELLED' && remainingToPay > 0 && !!bankAcc;
     const vietQrUrl = showVietQr
-      ? `https://img.vietqr.io/image/${bankCode}-${bankAcc}-compact2.png?amount=${remainingToPay}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`
+      ? `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(bankAcc)}-compact2.png?amount=${remainingToPay}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`
       : '';
 
     printable.innerHTML = `
@@ -1574,7 +1675,7 @@ Object.assign(App, {
           <div style="font-weight:700; color:#0f172a; margin-bottom:3px;">Điều khoản thanh toán &amp; Giao nhận:</div>
           <div>• <strong>Thời gian giao hàng:</strong> ${deliveryTimeSummary}</div>
           ${lines(isQuoteMode ? (S.quote_terms || S.order_terms) : (S.order_terms || S.quote_terms))}
-          <div style="margin-top:3px;">• Thông tin tài khoản: <strong>${S.bank_name || 'Vietcombank'} ${bankAcc} - ${bankHolder}</strong>.</div>
+          <div style="margin-top:3px;">• Thông tin tài khoản: <strong>${esc(bankName)} ${esc(bankAcc)} - ${esc(bankHolder)}</strong>.</div>
           ${showVietQr ? `<div style="margin-top:2px;">• Nội dung chuyển khoản: <strong style="color:#be123c;">${transferContent}</strong> (${this.formatNumber(remainingToPay)} đ)</div>` : ''}
         </div>
         ${showVietQr ? `
@@ -1734,13 +1835,16 @@ Object.assign(App, {
 
       const remainingToPay = Math.max(0, Math.round(Number(order.remaining_amount) || 0));
       const paidTotal = Math.max(0, Math.round((Number(order.total_selling) || 0) - remainingToPay));
-      const bankAcc = String(S.bank_account || '0721000556346').replace(/\s+/g, '');
-      const bankCode = this.resolveVietQrBankCode(S.bank_name || 'Vietcombank');
-      const bankHolder = S.bank_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+      const bank = this.resolveOrderBankAccount(order, S);
+      const bankName = bank.bank_name || 'Vietcombank';
+      const bankAcc = String(bank.account_no || '').replace(/\s+/g, '');
+      const bankCode = bank.bank_code || this.resolveVietQrBankCode(bankName);
+      const bankHolder = bank.account_holder || 'CÔNG TY TNHH TM DV IN TIA CHỚP';
+      const esc = (s) => this.escapeHtml(s);
       const transferContent = `TT ${order.code}`;
       const showDeliveryQr = !isCodHidden && remainingToPay > 0 && order.payment_status !== 'PAID' && order.status !== 'CANCELLED' && !!bankAcc;
       const deliveryQrUrl = showDeliveryQr
-        ? `https://img.vietqr.io/image/${bankCode}-${bankAcc}-compact2.png?amount=${remainingToPay}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`
+        ? `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(bankAcc)}-compact2.png?amount=${remainingToPay}&addInfo=${encodeURIComponent(transferContent)}&accountName=${encodeURIComponent(bankHolder)}`
         : '';
 
       printable.innerHTML = `
@@ -1826,7 +1930,7 @@ Object.assign(App, {
                 <div style="font-size:11pt; font-weight:800; color:${remainingToPay > 0 ? '#b91c1c' : '#15803d'}; margin-top:3px;">
                   CÒN LẠI CẦN THANH TOÁN (COD): ${remainingToPay > 0 ? this.formatNumber(remainingToPay) + ' đ' : '0 đ (Đã thanh toán đủ)'}
                 </div>
-                ${showDeliveryQr ? `<div style="font-size:8.4pt; color:#475569; margin-top:2px;">TK: <strong>${S.bank_name || 'Vietcombank'} ${bankAcc}</strong> • Nội dung CK: <strong style="color:#b91c1c;">${transferContent}</strong></div>` : ''}
+                ${showDeliveryQr ? `<div style="font-size:8.4pt; color:#475569; margin-top:2px;">TK: <strong>${esc(bankName)} ${esc(bankAcc)}</strong> (${esc(bankHolder)}) • Nội dung CK: <strong style="color:#b91c1c;">${esc(transferContent)}</strong></div>` : ''}
               `}
             </div>
           </div>

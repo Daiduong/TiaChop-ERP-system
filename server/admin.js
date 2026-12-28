@@ -4,6 +4,19 @@ const fs = require('fs');
 const path = require('path');
 const router = express.Router();
 const { db } = require('./db');
+const { requireRole } = require('./auth');
+const { logAudit } = require('./audit');
+const {
+  resolveVietQrBankCode,
+  normalizeAccountNo,
+  ensureCompanyBankAccountsSeeded,
+  getDefaultCompanyBankAccount,
+  listCompanyBankAccounts,
+  createCompanyBankAccount,
+  updateCompanyBankAccount,
+  setDefaultCompanyBankAccount,
+  deleteCompanyBankAccount
+} = require('./bank_accounts');
 
 const SIGN_UPLOAD_DIR = path.join(__dirname, '..', 'public', 'uploads', 'signatures');
 if (!fs.existsSync(SIGN_UPLOAD_DIR)) fs.mkdirSync(SIGN_UPLOAD_DIR, { recursive: true });
@@ -75,6 +88,8 @@ const DEFAULT_SETTINGS = {
       .run('u_admin', 'admin', 'Dương Trần', 'contact@tiachop.vn', '0903000000', 'ADMIN', hashPassword('admin123'));
     console.log('👤 Đã tạo tài khoản admin mặc định: admin / admin123');
   }
+
+  ensureCompanyBankAccountsSeeded();
 })();
 
 const safeUser = u => { const { password_hash, ...rest } = u; return rest; };
@@ -131,21 +146,236 @@ router.delete('/users/:id', (req, res) => {
 });
 
 // ==========================================
+// TÀI KHOẢN NGÂN HÀNG NHẬN THANH TOÁN (COMPANY BANK ACCOUNTS)
+// ==========================================
+router.get('/bank-accounts', requireRole('ADMIN'), (req, res) => {
+  try {
+    const accounts = listCompanyBankAccounts({ withCounts: true });
+    const def = accounts.find(a => a.is_active && a.is_default) || null;
+    res.json({
+      accounts,
+      default_account_id: def ? def.id : null
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/bank-accounts', requireRole('ADMIN'), (req, res) => {
+  try {
+    const account = createCompanyBankAccount(req.body || {});
+    logAudit(req, {
+      action: 'BANK_ACCOUNT_CREATED',
+      entity_type: 'BANK_ACCOUNT',
+      entity_id: account.id,
+      entity_code: `${account.bank_code}_${account.account_no}`,
+      summary: `Thêm tài khoản ngân hàng ${account.bank_name} (${account.bank_code}) - ${account.account_no}${account.is_default ? ' [Mặc định]' : ''}`,
+      new_value: account
+    });
+    res.status(201).json({ success: true, account });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+router.put('/bank-accounts/:id', requireRole('ADMIN'), (req, res) => {
+  try {
+    const before = db.prepare('SELECT * FROM company_bank_accounts WHERE id = ?').get(req.params.id);
+    if (!before) return res.status(404).json({ error: 'Không tìm thấy tài khoản ngân hàng' });
+    const account = updateCompanyBankAccount(req.params.id, req.body || {});
+    logAudit(req, {
+      action: 'BANK_ACCOUNT_UPDATED',
+      entity_type: 'BANK_ACCOUNT',
+      entity_id: account.id,
+      entity_code: `${account.bank_code}_${account.account_no}`,
+      summary: `Cập nhật tài khoản ngân hàng ${account.bank_name} (${account.bank_code}) - ${account.account_no}`,
+      old_value: before,
+      new_value: account
+    });
+    res.json({ success: true, account });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+router.post('/bank-accounts/:id/set-default', requireRole('ADMIN'), (req, res) => {
+  try {
+    const account = setDefaultCompanyBankAccount(req.params.id);
+    if (!account) return res.status(404).json({ error: 'Không tìm thấy tài khoản ngân hàng' });
+    logAudit(req, {
+      action: 'BANK_ACCOUNT_SET_DEFAULT',
+      entity_type: 'BANK_ACCOUNT',
+      entity_id: account.id,
+      entity_code: `${account.bank_code}_${account.account_no}`,
+      summary: `Đặt tài khoản mặc định công ty: ${account.bank_name} (${account.bank_code}) - ${account.account_no}`,
+      new_value: account
+    });
+    res.json({ success: true, account });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+router.delete('/bank-accounts/:id', requireRole('ADMIN'), (req, res) => {
+  try {
+    const result = deleteCompanyBankAccount(req.params.id);
+    if (!result) return res.status(404).json({ error: 'Không tìm thấy tài khoản ngân hàng' });
+    logAudit(req, {
+      action: 'BANK_ACCOUNT_DELETED',
+      entity_type: 'BANK_ACCOUNT',
+      entity_id: req.params.id,
+      entity_code: `${result.deleted.bank_code}_${result.deleted.account_no}`,
+      summary: `Xóa tài khoản ngân hàng ${result.deleted.bank_name} - ${result.deleted.account_no} (gỡ khỏi ${result.unassigned_customers_count} khách hàng)`,
+      old_value: result.deleted
+    });
+    res.json({ success: true, unassigned_customers_count: result.unassigned_customers_count });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+// ==========================================
 // SETTINGS (THÔNG TIN MẪU IN)
 // ==========================================
 router.get('/settings', (req, res) => {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const out = { ...DEFAULT_SETTINGS };
   rows.forEach(r => { out[r.key] = r.value; });
+  const defaultBank = getDefaultCompanyBankAccount();
+  out.default_bank_account = defaultBank;
+  if (defaultBank && defaultBank.account_no) {
+    out.bank_name = defaultBank.bank_name;
+    out.bank_account = defaultBank.account_no;
+    out.bank_holder = defaultBank.account_holder;
+  }
   res.json(out);
 });
 
 router.put('/settings', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const hasBankFields = ('bank_name' in body) || ('bank_account' in body) || ('bank_holder' in body);
+
+  let bankSyncPlan = null;
+  if (hasBankFields) {
+    ensureCompanyBankAccountsSeeded();
+    const curRows = db.prepare("SELECT key, value FROM settings WHERE key IN ('bank_name', 'bank_account', 'bank_holder', 'company_name')").all();
+    const curMap = { ...DEFAULT_SETTINGS };
+    curRows.forEach(r => { curMap[r.key] = r.value; });
+
+    const currentDefault = db.prepare(`
+      SELECT * FROM company_bank_accounts
+      WHERE is_active = 1 AND is_default = 1
+      ORDER BY sort_order ASC, created_at ASC
+      LIMIT 1
+    `).get() || db.prepare(`
+      SELECT * FROM company_bank_accounts
+      WHERE is_active = 1
+      ORDER BY sort_order ASC, created_at ASC
+      LIMIT 1
+    `).get() || null;
+
+    const nextBankName = ('bank_name' in body)
+      ? String(body.bank_name ?? '').trim()
+      : String(currentDefault?.bank_name || curMap.bank_name || '').trim();
+    const nextAccountNo = ('bank_account' in body)
+      ? normalizeAccountNo(body.bank_account)
+      : normalizeAccountNo(currentDefault?.account_no || curMap.bank_account || '');
+    const nextHolder = ('bank_holder' in body)
+      ? String(body.bank_holder ?? '').trim()
+      : String(currentDefault?.account_holder || curMap.bank_holder || curMap.company_name || '').trim();
+
+    if (!nextBankName) {
+      return res.status(400).json({ error: 'Tên ngân hàng không được để trống' });
+    }
+    if (!/^[A-Za-z0-9]{4,32}$/.test(nextAccountNo)) {
+      return res.status(400).json({ error: 'Số tài khoản phải gồm 4–32 ký tự chữ hoặc số' });
+    }
+    if (!nextHolder) {
+      return res.status(400).json({ error: 'Tên chủ tài khoản không được để trống' });
+    }
+
+    const bankNameChanged = !currentDefault || nextBankName !== String(currentDefault.bank_name || '').trim();
+    const nextBankCode = bankNameChanged
+      ? resolveVietQrBankCode(nextBankName)
+      : String(currentDefault.bank_code || resolveVietQrBankCode(nextBankName)).trim().toUpperCase();
+
+    const collision = currentDefault
+      ? db.prepare(`
+          SELECT id FROM company_bank_accounts
+          WHERE is_active = 1 AND UPPER(bank_code) = ? AND REPLACE(account_no, ' ', '') = ? AND id != ?
+          LIMIT 1
+        `).get(nextBankCode, nextAccountNo, currentDefault.id)
+      : db.prepare(`
+          SELECT id FROM company_bank_accounts
+          WHERE is_active = 1 AND UPPER(bank_code) = ? AND REPLACE(account_no, ' ', '') = ?
+          LIMIT 1
+        `).get(nextBankCode, nextAccountNo);
+
+    if (collision) {
+      return res.status(400).json({ error: `Tài khoản ${nextBankCode} - ${nextAccountNo} đã tồn tại trong danh sách tài khoản đang hoạt động` });
+    }
+
+    bankSyncPlan = {
+      currentDefault,
+      nextBankName,
+      nextBankCode,
+      nextAccountNo,
+      nextHolder
+    };
+  }
+
   const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
   const tx = db.transaction(obj => {
-    Object.entries(obj).forEach(([k, v]) => { if (k in DEFAULT_SETTINGS) up.run(k, String(v ?? '')); });
+    Object.entries(obj).forEach(([k, v]) => {
+      if (!(k in DEFAULT_SETTINGS)) return;
+      if (bankSyncPlan && k === 'bank_name') up.run(k, bankSyncPlan.nextBankName);
+      else if (bankSyncPlan && k === 'bank_account') up.run(k, bankSyncPlan.nextAccountNo);
+      else if (bankSyncPlan && k === 'bank_holder') up.run(k, bankSyncPlan.nextHolder);
+      else up.run(k, String(v ?? ''));
+    });
+
+    if (bankSyncPlan) {
+      if (bankSyncPlan.currentDefault) {
+        if (Number(bankSyncPlan.currentDefault.is_default) !== 1) {
+          db.prepare('UPDATE company_bank_accounts SET is_default = 0 WHERE is_default = 1').run();
+        }
+        db.prepare(`
+          UPDATE company_bank_accounts
+          SET bank_name = ?, bank_code = ?, account_no = ?, account_holder = ?,
+              is_default = 1, is_active = 1, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          bankSyncPlan.nextBankName,
+          bankSyncPlan.nextBankCode,
+          bankSyncPlan.nextAccountNo,
+          bankSyncPlan.nextHolder,
+          bankSyncPlan.currentDefault.id
+        );
+      } else {
+        const hasDefaultId = db.prepare("SELECT 1 FROM company_bank_accounts WHERE id = 'cba_default'").get();
+        const newId = hasDefaultId ? `cba_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : 'cba_default';
+        db.prepare('UPDATE company_bank_accounts SET is_default = 0 WHERE is_default = 1').run();
+        db.prepare(`
+          INSERT INTO company_bank_accounts (
+            id, bank_name, bank_code, account_no, account_holder,
+            branch, label, note, is_default, is_active, sort_order
+          ) VALUES (?, ?, ?, ?, ?, '', ?, '', 1, 1, 0)
+        `).run(
+          newId,
+          bankSyncPlan.nextBankName,
+          bankSyncPlan.nextBankCode,
+          bankSyncPlan.nextAccountNo,
+          bankSyncPlan.nextHolder,
+          'Tài khoản mặc định'
+        );
+      }
+      // Ensure settings also has all three synchronized even if only one of bank_* was passed
+      up.run('bank_name', bankSyncPlan.nextBankName);
+      up.run('bank_account', bankSyncPlan.nextAccountNo);
+      up.run('bank_holder', bankSyncPlan.nextHolder);
+    }
   });
-  tx(req.body || {});
+  tx(body);
   res.json({ success: true });
 });
 

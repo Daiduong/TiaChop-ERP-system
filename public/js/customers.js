@@ -19,12 +19,89 @@ Object.assign(App, {
     } catch (e) { console.error('loadPriceListOptions:', e); }
   },
 
+  async loadBankAccountOptions() {
+    try {
+      const res = await fetch('/api/bank-accounts/options');
+      if (!res.ok) return;
+      const data = await res.json();
+      const accounts = Array.isArray(data) ? data : (Array.isArray(data?.accounts) ? data.accounts : []);
+      this.state.bankAccountOptions = accounts;
+      this.state.defaultBankAccountId = data?.default_account_id || accounts.find(a => a.is_default)?.id || null;
+      this.populateCustomerBankSelect();
+    } catch (e) { console.error('loadBankAccountOptions:', e); }
+  },
+
+  populateCustomerBankSelect(selectedId = undefined, selectedInactiveAccount = null) {
+    const sel = document.getElementById('cust-bank-account-id');
+    if (!sel) return;
+    const esc = (s) => this.escapeHtml(s);
+    const accounts = Array.isArray(this.state.bankAccountOptions) ? this.state.bankAccountOptions : [];
+    const defAcc = accounts.find(a => a.is_default)
+      || this.state.settings?.default_bank_account
+      || accounts[0]
+      || null;
+    const defLabel = defAcc && (defAcc.bank_name || defAcc.account_no)
+      ? `⭐ Dùng tài khoản mặc định của công ty (${defAcc.bank_name || ''} - ${defAcc.account_no || ''})`
+      : '⭐ Dùng tài khoản mặc định của công ty';
+
+    const targetVal = selectedId !== undefined ? (selectedId || '') : (sel.value || '');
+    let optsHtml = `<option value="">${esc(defLabel)}</option>` +
+      accounts.map(a => {
+        const prefix = a.is_default ? '⭐ ' : '🏦 ';
+        const lbl = a.label ? ` (${a.label})` : '';
+        return `<option value="${esc(a.id)}">${prefix}${esc(a.bank_name)} • ${esc(a.account_no)} — ${esc(a.account_holder)}${esc(lbl)}</option>`;
+      }).join('');
+
+    if (targetVal && !accounts.some(a => a.id === targetVal)) {
+      const inactive = selectedInactiveAccount && selectedInactiveAccount.id === targetVal ? selectedInactiveAccount : null;
+      const inactiveDesc = inactive
+        ? `⚠️ ${inactive.bank_name} • ${inactive.account_no} [Ngừng dùng — đang fallback về mặc định]`
+        : `⚠️ Tài khoản cũ (${targetVal}) [Ngừng dùng — đang fallback về mặc định]`;
+      optsHtml += `<option value="${esc(targetVal)}">${esc(inactiveDesc)}</option>`;
+    }
+
+    sel.innerHTML = optsHtml;
+    sel.value = targetVal;
+    this._editingInactiveBankAccount = (selectedInactiveAccount && !selectedInactiveAccount.is_active) ? selectedInactiveAccount : null;
+    this.onCustomerBankAccountChange();
+  },
+
+  onCustomerBankAccountChange() {
+    const sel = document.getElementById('cust-bank-account-id');
+    const hint = document.getElementById('cust-bank-account-hint');
+    if (!sel || !hint) return;
+    const esc = (s) => this.escapeHtml(s);
+    const val = sel.value || '';
+    const accounts = Array.isArray(this.state.bankAccountOptions) ? this.state.bankAccountOptions : [];
+    const defAcc = accounts.find(a => a.is_default) || this.state.settings?.default_bank_account || null;
+
+    if (!val) {
+      hint.style.color = 'var(--text-muted)';
+      hint.innerHTML = defAcc && defAcc.account_no
+        ? `Đang dùng tài khoản mặc định: <strong>${esc(defAcc.bank_name)} • ${esc(defAcc.account_no)}</strong> (${esc(defAcc.account_holder || '')}). Nếu công ty đổi tài khoản mặc định, khách sẽ tự động cập nhật theo.`
+        : 'Khách sẽ tự động sử dụng tài khoản ngân hàng mặc định của công ty.';
+      return;
+    }
+
+    const activeMatch = accounts.find(a => a.id === val);
+    if (activeMatch) {
+      hint.style.color = 'var(--primary-light)';
+      hint.innerHTML = `✅ Khách hàng sẽ hiển thị tài khoản riêng: <strong>${esc(activeMatch.bank_name)} • ${esc(activeMatch.account_no)}</strong> (${esc(activeMatch.account_holder)}).`;
+      return;
+    }
+
+    const inactive = this._editingInactiveBankAccount;
+    hint.style.color = 'var(--accent-amber)';
+    hint.innerHTML = `⚠️ Tài khoản được chọn trước đây${inactive ? ` (${esc(inactive.bank_name)} • ${esc(inactive.account_no)})` : ''} hiện đang <strong>ngừng sử dụng</strong>. Các chứng từ &amp; VietQR hiện tại đang tự động fallback về tài khoản mặc định${defAcc?.account_no ? ` (${esc(defAcc.bank_code || defAcc.bank_name)} • ${esc(defAcc.account_no)})` : ''}. Hãy chọn tài khoản mặc định hoặc tài khoản khác đang hoạt động.`;
+  },
+
   async loadCustomers() {
     try {
       const [res, tierStatusRes] = await Promise.all([
         fetch('/api/customers'),
         fetch('/api/tier-policy-status').catch(() => null),
-        this.loadPriceListOptions()
+        this.loadPriceListOptions(),
+        this.loadBankAccountOptions()
       ]);
       const customers = await res.json();
       let tierEnabled = true;
@@ -145,7 +222,7 @@ Object.assign(App, {
     }
 
     if (!shown.length) {
-      tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; padding:24px; color:var(--text-muted);">Không tìm thấy khách hàng nào phù hợp.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center; padding:24px; color:var(--text-muted);">Không tìm thấy khách hàng nào phù hợp.</td></tr>`;
       return;
     }
 
@@ -189,6 +266,32 @@ Object.assign(App, {
 
         const displayDiscount = tierEnabled ? (tier.effective_discount_pct ?? (c.default_discount || 0)) : (c.default_discount || 0);
 
+        const resolvedBank = c.resolved_bank_account || null;
+        const selectedBank = c.selected_bank_account || null;
+        const hasAssigned = !!(c.bank_account_id && String(c.bank_account_id).trim());
+        let bankCellHtml = '';
+        if (hasAssigned && selectedBank && !selectedBank.is_active) {
+          const defCode = resolvedBank ? (resolvedBank.bank_code || resolvedBank.bank_name || '') : '';
+          bankCellHtml = `
+            <div style="font-size:11.5px; line-height:1.35;" title="TK cũ (${esc(selectedBank.bank_name)} • ${esc(selectedBank.account_no)}) đã ngừng dùng">
+              <span class="badge badge-partial" style="font-size:10px;">⚠️ TK cũ ngừng dùng → Mặc định${defCode ? ` (${esc(defCode)})` : ''}</span>
+              ${resolvedBank?.account_no ? `<div style="font-size:10.5px; color:var(--text-dim); margin-top:2px;">${esc(resolvedBank.bank_code || resolvedBank.bank_name)} • ${esc(resolvedBank.account_no)}</div>` : ''}
+            </div>`;
+        } else if (hasAssigned && resolvedBank && resolvedBank.is_customer_specific) {
+          bankCellHtml = `
+            <div style="font-size:11.5px; line-height:1.35;" title="${esc(resolvedBank.bank_name)} • ${esc(resolvedBank.account_no)} • ${esc(resolvedBank.account_holder)}">
+              <div>🏦 <strong>${esc(resolvedBank.bank_code || resolvedBank.bank_name)}</strong> • ${esc(resolvedBank.account_no)}</div>
+              <span class="badge badge-confirmed" style="font-size:10px; margin-top:2px;">Riêng KH</span>
+            </div>`;
+        } else if (resolvedBank && resolvedBank.account_no) {
+          bankCellHtml = `
+            <div style="font-size:11.5px; color:var(--text-muted); line-height:1.35;" title="${esc(resolvedBank.bank_name)} • ${esc(resolvedBank.account_no)} • ${esc(resolvedBank.account_holder)}">
+              <span>⭐ Mặc định (${esc(resolvedBank.bank_code || resolvedBank.bank_name)} • ${esc(resolvedBank.account_no)})</span>
+            </div>`;
+        } else {
+          bankCellHtml = '<span style="font-size:11.5px; color:var(--text-dim);">⭐ Mặc định</span>';
+        }
+
         return `
           <tr>
             <td class="cell-nowrap"><strong>${esc(c.code || 'KH')}</strong></td>
@@ -209,8 +312,9 @@ Object.assign(App, {
               </div>
             </td>
             <td style="font-size:11.5px; max-width: 180px;" class="cell-wrap">
-              ${c.tax_code ? `<div><strong>MST:</strong> ${c.tax_code}</div><div>${c.tax_company || ''}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
+              ${c.tax_code ? `<div><strong>MST:</strong> ${esc(c.tax_code)}</div><div>${esc(c.tax_company || '')}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
             </td>
+            <td class="cell-nowrap">${bankCellHtml}</td>
             <td class="cell-nowrap">
               <span style="font-weight:700; color:${c.total_debt > 0 ? 'var(--accent-rose)' : 'var(--accent-green)'};">
                 ${this.formatCurrency(c.total_debt)}
@@ -415,7 +519,10 @@ Object.assign(App, {
     }
   },
 
-  openNewCustomerModal(prefill = {}) {
+  async openNewCustomerModal(prefill = {}) {
+    if (!Array.isArray(this.state.bankAccountOptions) || !this.state.bankAccountOptions.length) {
+      await this.loadBankAccountOptions();
+    }
     document.getElementById('modal-customer-title').textContent = '+ Thêm Khách Hàng Mới';
     document.getElementById('btn-save-customer').textContent = 'Lưu Khách Hàng';
     document.getElementById('cust-id').value = '';
@@ -430,6 +537,7 @@ Object.assign(App, {
     if (remEl) remEl.value = '0';
     const plEl = document.getElementById('cust-price-list-id');
     if (plEl) plEl.value = '';
+    this.populateCustomerBankSelect('', null);
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -445,11 +553,14 @@ Object.assign(App, {
     document.getElementById('modal-customer').classList.add('active');
   },
 
-  openEditCustomerModal(customerId) {
+  async openEditCustomerModal(customerId) {
     const c = this.state.customers.find(item => item.id === customerId);
     if (!c) {
       alert('Không tìm thấy thông tin khách hàng!');
       return;
+    }
+    if (!Array.isArray(this.state.bankAccountOptions) || !this.state.bankAccountOptions.length) {
+      await this.loadBankAccountOptions();
     }
     document.getElementById('modal-customer-title').textContent = `✏️ Chỉnh Sửa Khách Hàng [${c.code || c.name}]`;
     document.getElementById('btn-save-customer').textContent = '💾 Cập Nhật Khách Hàng';
@@ -465,6 +576,7 @@ Object.assign(App, {
     if (remEl) remEl.value = String([0, 7, 15, 30].includes(Number(c.debt_reminder_days)) ? Number(c.debt_reminder_days) : 0);
     const plEl = document.getElementById('cust-price-list-id');
     if (plEl) plEl.value = c.price_list_id || '';
+    this.populateCustomerBankSelect(c.bank_account_id || '', c.selected_bank_account || null);
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = c.tier_override || '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -503,6 +615,7 @@ Object.assign(App, {
     const defaultShowCod = parseInt(document.getElementById('cust-default-show-cod')?.value) ?? 1;
     const debtReminderDays = parseInt(document.getElementById('cust-debt-reminder-days')?.value) || 0;
     const priceListId = document.getElementById('cust-price-list-id')?.value || '';
+    const bankAccountId = document.getElementById('cust-bank-account-id')?.value || '';
     const tierOverride = document.getElementById('cust-tier-override')?.value || '';
     const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
     const referrerName = (document.getElementById('cust-referrer-name')?.value || '').trim();
@@ -521,6 +634,7 @@ Object.assign(App, {
         name, code, customer_group: group, phone, default_discount: discount,
         default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
         price_list_id: priceListId || null,
+        bank_account_id: bankAccountId || null,
         tier_override: tierOverride || null,
         referrer_name: referrerName,
         referrer_phone: referrerPhone,
@@ -539,6 +653,9 @@ Object.assign(App, {
       }
       this.closeModals();
       await this.loadCustomers();
+      if (this.state.orders?.length && this.loadOrders) {
+        await this.loadOrders();
+      }
       alert(isEdit ? '✅ Đã cập nhật thông tin khách hàng thành công!' : '✅ Đã thêm khách hàng mới thành công!');
     } catch (err) {
       alert('Lỗi lưu khách hàng: ' + err.message);

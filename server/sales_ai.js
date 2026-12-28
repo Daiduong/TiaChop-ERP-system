@@ -306,7 +306,20 @@ async function generateClosingScript({ leadId, scenario = 'FOLLOWUP', objection 
     order = db.prepare('SELECT * FROM orders WHERE id = ?').get(lead.source_id);
     if (order && Number(order.total_selling) > 0) {
       const depositAmt = Math.round(Number(order.total_selling) * 0.5);
-      vietqr = buildVietQrInfo({ orderCode: order.code, amount: depositAmt });
+      const rawQr = buildVietQrInfo({
+        code: order.code,
+        customer_id: order.customer_id,
+        total_selling: order.total_selling,
+        deposit_amount: 0,
+        remaining_amount: depositAmt
+      });
+      if (rawQr) {
+        vietqr = {
+          ...rawQr,
+          qrUrl: rawQr.qr_url,
+          transferContent: rawQr.transfer_content
+        };
+      }
     }
   }
 
@@ -324,7 +337,7 @@ Thông tin khách & cơ hội:
 - Giá trị tạm tính: ${lead.estimated_value > 0 ? fmtMoney(lead.estimated_value) : 'Chưa báo giá'}
 - Mục tiêu kịch bản: ${scenario} (FOLLOWUP = nhắc báo giá, UPSELL = gợi ý tăng số lượng/cán màng, OBJECTION = xử lý từ chối, DEPOSIT = mời cọc 50%)
 ${objection ? `- Băn khoăn / từ chối của khách: "${objection}"` : ''}
-${order && vietqr ? `- Có thể nhắc khách cọc 50% (${fmtMoney(Math.round(order.total_selling * 0.5))}) với nội dung chuyển khoản "${vietqr.transferContent}" để xưởng lên máy in ngay.` : ''}
+${order && vietqr ? `- Có thể nhắc khách cọc 50% (${fmtMoney(Math.round(order.total_selling * 0.5))}) với nội dung chuyển khoản "${vietqr.transfer_content}" để xưởng lên máy in ngay.` : ''}
 
 Kịch bản hiệu quả của công ty để tham khảo giọng văn:
 ${playbooks.map(p => `- ${p.title}: ${p.script_text}`).join('\n')}
@@ -336,7 +349,7 @@ QUY TẮC BẮT BUỘC:
     message = await callGeminiWithFallback(prompt);
   } catch (_) {
     const depositNote = (order && vietqr)
-      ? ` Nếu chốt in hôm nay, mình cọc 50% (${fmtMoney(Math.round(order.total_selling * 0.5))}, nội dung "${vietqr.transferContent}") để bên em ưu tiên xếp máy in ngay ạ!`
+      ? ` Nếu chốt in hôm nay, mình cọc 50% (${fmtMoney(Math.round(order.total_selling * 0.5))}, nội dung "${vietqr.transfer_content}") để bên em ưu tiên xếp máy in ngay ạ!`
       : '';
     if (scenario === 'OBJECTION') {
       message = `Dạ chào anh/chị ${lead.customer_name}, em hiểu mình đang cân nhắc về "${objection || 'chi phí và tiến độ'}". Bên em có thể hỗ trợ điều chỉnh định lượng giấy hoặc mốc số lượng để tối ưu chi phí nhất cho mình ạ. Anh/chị cho em xin khoảng ngân sách mong muốn để em tính lại phương án hợp lý nha!`;

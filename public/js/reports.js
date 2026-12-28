@@ -84,8 +84,11 @@ window.Reports = {
     const fmt = (c, r) => c === 'date' ? new Date(String(r.date).replace(' ', 'T') + 'Z').toLocaleDateString('vi-VN')
       : d.columnDefs[c].money ? this.money(r[c]) : (c === 'quantity' ? this.money(r[c]) : this.esc(r[c]));
     const countLabel = d.item_detail ? `${d.rows.length} món hàng (${d.order_count || 0} đơn)` : `${d.rows.length} đơn`;
+    const bank = this.resolveCustomerBank(d.customer?.id, d.resolved_bank_account);
+    const bankSummaryHtml = this.renderBankSummaryLine(bank, true);
     box.innerHTML = `
       <div style="font-size:12px;margin-bottom:6px;color:var(--text-muted)">Template: <strong>${d.custom ? 'Riêng của khách hàng' : 'Mặc định'}</strong> • ${countLabel}</div>
+      ${bankSummaryHtml}
       <div class="table-responsive"><table class="data-table">
         <thead><tr>${cols.map(c => `<th style="text-align:${d.columnDefs[c].align || 'left'}">${d.columnDefs[c].label}</th>`).join('')}</tr></thead>
         <tbody>${d.rows.map(r => `<tr>${cols.map(c => `<td style="text-align:${d.columnDefs[c].align || 'left'}">${fmt(c, r)}</td>`).join('')}</tr>`).join('') ||
@@ -95,6 +98,44 @@ window.Reports = {
         ${d.item_detail ? `<span>Tổng tiền hàng: ${this.money(d.totals.items_total)} đ</span><span>VAT: ${this.money(d.totals.vat)} đ</span><span>Đã thanh toán: <span style="color:var(--accent-green)">${this.money(d.totals.paid)} đ</span></span>` : ''}
         <span>Tổng còn nợ: <span style="color:var(--accent-rose)">${this.money(d.totals.remaining)} đ</span></span>
       </div>`;
+  },
+
+  resolveCustomerBank(customerId, explicitBank = null) {
+    if (explicitBank && (explicitBank.account_no || explicitBank.bank_name)) return explicitBank;
+    const cid = customerId ? String(customerId).trim() : '';
+    if (cid) {
+      const c1 = (this.customers || []).find(c => c.id === cid);
+      if (c1?.resolved_bank_account?.account_no) return c1.resolved_bank_account;
+      const c2 = (window.App?.state?.customers || []).find(c => c.id === cid);
+      if (c2?.resolved_bank_account?.account_no) return c2.resolved_bank_account;
+    }
+    const def = window.App?.state?.settings?.default_bank_account;
+    if (def && (def.account_no || def.bank_name)) return def;
+    const S = window.App?.state?.settings || {};
+    if (S.bank_account || S.bank_name) {
+      return {
+        bank_name: S.bank_name || 'Vietcombank',
+        bank_code: window.App?.resolveVietQrBankCode ? App.resolveVietQrBankCode(S.bank_name) : 'VCB',
+        account_no: String(S.bank_account || '').replace(/\s+/g, ''),
+        account_holder: S.bank_holder || '',
+        is_customer_specific: false
+      };
+    }
+    return null;
+  },
+
+  renderBankSummaryLine(bank, asBox = false) {
+    if (!bank || (!bank.account_no && !bank.bank_name)) return '';
+    const e = this.esc;
+    const tag = bank.is_customer_specific
+      ? '<span class="badge badge-confirmed" style="font-size:10px;">Riêng của KH</span>'
+      : '<span class="badge badge-draft" style="font-size:10px;">Mặc định công ty</span>';
+    const holderPart = bank.account_holder ? ` • ${e(bank.account_holder)}` : '';
+    const codePart = bank.bank_code ? ` (${e(bank.bank_code)})` : '';
+    if (asBox) {
+      return `<div style="font-size:12px; margin-bottom:8px; padding:6px 10px; border-radius:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25);">🏦 <strong>TK nhận thanh toán:</strong> ${e(bank.bank_name)}${codePart} • <code>${e(bank.account_no)}</code>${holderPart} ${tag}</div>`;
+    }
+    return `<div><strong>TK nhận thanh toán:</strong> ${e(bank.bank_name)}${codePart} • <code>${e(bank.account_no)}</code>${holderPart} ${tag}</div>`;
   },
 
   // ---------- Template ----------
@@ -388,6 +429,7 @@ window.Reports = {
       remaining_amount: rem
     };
 
+    const bankLine = this.renderBankSummaryLine(this.resolveCustomerBank(r.customer_id, r.resolved_bank_account));
     document.getElementById('vp-summary-box').innerHTML = `
       <div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(r.code)}</span>${r.title ? ` — ${e(r.title)}` : ''} (${r.orders_count || 0} đơn VAT)</div>
       <div><strong>Khách hàng:</strong> ${e(r.customer_name)}</div>
@@ -396,6 +438,7 @@ window.Reports = {
         ? `<div><strong>Tổng đơn VAT:</strong> ${this.money(vatSell)} đ • <strong>Tổng BK:</strong> <span style="color:var(--primary-light); font-weight:700;">${this.money(stTotal)} đ</span></div>`
         : `<div><strong>Tổng giá trị:</strong> ${this.money(vatSell)} đ</div>`}
       <div><strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span> • <strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+      ${bankLine}
     `;
 
     this._resetVatPaymentForm(rem);
@@ -426,12 +469,14 @@ window.Reports = {
       remaining_amount: rem
     };
 
+    const bankLine = this.renderBankSummaryLine(this.resolveCustomerBank(r.customer_id, r.resolved_bank_account));
     document.getElementById('vp-summary-box').innerHTML = `
       <div><strong>Số hóa đơn VAT:</strong> <span style="color:#4ade80; font-weight:700;">${e(r.vat_invoice_no || '')}</span>${r.vat_invoiced_at ? ` • Ngày xuất: ${e(r.vat_invoiced_at)}` : ''}</div>
       <div><strong>Đơn hàng:</strong> <span style="color:var(--primary-light);">${e(r.code)}</span></div>
       <div><strong>Khách hàng:</strong> ${e(r.customer_name)}</div>
       <div><strong>Tổng tiền:</strong> ${this.money(total)} đ • <strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span></div>
       <div><strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+      ${bankLine}
     `;
 
     this._resetVatPaymentForm(rem);
@@ -571,6 +616,8 @@ window.Reports = {
           ? '<span class="badge badge-partial">⏳ Thu 1 phần</span>'
           : '<span class="badge badge-unpaid">❌ Chưa thu tiền</span>');
 
+      const custId = inv?.customer_id || orders[0]?.customer_id || st?.customer_id || '';
+      const bankLine = this.renderBankSummaryLine(this.resolveCustomerBank(custId, data.resolved_bank_account));
       document.getElementById('vp-summary-box').innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <span><strong>Số hóa đơn VAT:</strong> <span style="color:#4ade80; font-weight:700;">${e(resolvedNo)}</span>${data.is_legacy ? ' <span style="font-size:11px; color:var(--text-muted);">(HĐ đơn lẻ cũ)</span>' : ''}${invDate ? ` • Ngày xuất: ${e(invDate)}` : ''}</span>
@@ -580,6 +627,7 @@ window.Reports = {
         ${st ? `<div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(st.code)}</span>${st.title ? ` — ${e(st.title)}` : ''}</div>` : ''}
         <div><strong>Đơn hàng (${orders.length}):</strong> ${e(orderCodes || '—')}</div>
         <div><strong>Tổng tiền:</strong> ${this.money(total)} đ • <strong>Đã thu:</strong> <span style="color:var(--accent-green);">${this.money(paid)} đ</span> • <strong>Còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(rem)} đ</strong></div>
+        ${bankLine}
       `;
 
       const amtEl = document.getElementById('vp-amount');
@@ -835,6 +883,7 @@ window.Reports = {
     document.getElementById('stp-notes').value = '';
     document.getElementById('stp-allow-without-vat').checked = false;
 
+    const bankLine = this.renderBankSummaryLine(this.resolveCustomerBank(s.customer_id, s.resolved_bank_account));
     document.getElementById('stp-summary-box').innerHTML = `
       <div><strong>Bảng kê:</strong> <span style="color:var(--primary-light);">${e(s.code)}</span> — ${e(s.title)}</div>
       <div><strong>Khách hàng:</strong> ${e(s.customer_name)} • <strong>${totalOrd} đơn hàng</strong></div>
@@ -842,6 +891,7 @@ window.Reports = {
         ? `<span style="color:#4ade80; font-weight:700;">✅ Đã xuất đủ (${invOrd}/${totalOrd} đơn${s.vat_invoice_nos ? ` • Số HĐ: ${e(s.vat_invoice_nos)}` : ''})</span>`
         : `<span style="color:#fbbf24; font-weight:700;">⚠️ Mới xuất ${invOrd}/${totalOrd} đơn</span>`}</div>
       <div><strong>Tổng công nợ còn phải thu:</strong> <strong style="color:var(--accent-rose); font-size:14px;">${this.money(liveRem)} đ</strong></div>
+      ${bankLine}
     `;
 
     const warnBox = document.getElementById('stp-vat-warning');

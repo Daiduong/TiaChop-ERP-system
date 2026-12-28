@@ -702,6 +702,16 @@
               </div>
             </div>`).join('');
 
+          const resolvedBank = sum.resolved_bank_account
+            || (this.state.customers || []).find(c => c.id === (sum.customer?.id || conv.customer_id))?.resolved_bank_account
+            || null;
+          const bankSummaryHtml = resolvedBank && (resolvedBank.account_no || resolvedBank.bank_name)
+            ? `<div style="margin-top:8px; padding:6px 8px; border-radius:6px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25); font-size:11.5px;">
+                🏦 <strong>TK nhận TT:</strong> ${esc(resolvedBank.bank_name || '')} • <code>${esc(resolvedBank.account_no || '')}</code>
+                <span class="badge ${resolvedBank.is_customer_specific ? 'badge-confirmed' : 'badge-draft'}" style="font-size:10px; margin-left:4px;">${resolvedBank.is_customer_specific ? 'Riêng KH' : 'Mặc định'}</span>
+              </div>`
+            : '';
+
           profile.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
               <div>
@@ -720,6 +730,7 @@
                 <strong style="font-size:13px; color:${sum.total_debt > 0 ? '#fb7185' : '#4ade80'};">${this.formatCurrency(sum.total_debt)}</strong>
               </div>
             </div>
+            ${bankSummaryHtml}
             ${ordersHtml ? `<div style="margin-top:8px;"><div style="font-size:11px; font-weight:700; color:var(--text-muted);">📦 3 đơn gần nhất:</div>${ordersHtml}</div>` : ''}
           `;
         } catch (_) {
@@ -1073,12 +1084,16 @@
         });
 
         if (preview && resp.vietqr?.qr_url) {
+          const bankTag = resp.vietqr.is_customer_specific ? ' (Riêng KH)' : '';
+          const bankInfoLine = (resp.vietqr.bank_name || resp.vietqr.account_no)
+            ? `TK: <strong>${esc(resp.vietqr.bank_name || '')}</strong> • <code>${esc(resp.vietqr.account_no || '')}</code>${esc(bankTag)}<br>`
+            : '';
           preview.style.display = 'block';
           preview.innerHTML = `
             <div style="font-size:11.5px; font-weight:700; color:#4ade80; margin-bottom:4px;">✅ Đã tạo phiếu ${esc(resp.order_code)} &amp; xuất VietQR</div>
             <img src="${esc(resp.vietqr.qr_url)}" alt="VietQR" style="max-width:170px; border-radius:8px; background:#fff; padding:4px; margin:4px auto; display:block;">
             <div style="font-size:11px; color:var(--text-muted);">
-              Số tiền QR (${resp.deposit_percent}%): <strong style="color:#38bdf8;">${this.formatCurrency(resp.qr_amount)}</strong><br>
+              ${bankInfoLine}Số tiền QR (${resp.deposit_percent}%): <strong style="color:#38bdf8;">${this.formatCurrency(resp.qr_amount)}</strong><br>
               Nội dung CK: <code>${esc(resp.vietqr.transfer_content)}</code>
             </div>`;
         }

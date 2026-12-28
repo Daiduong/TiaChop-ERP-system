@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const { requireRole } = require('./auth');
+const { resolveCustomerBankAccount } = require('./bank_accounts');
 const zaloPersonal = require('./zalo-personal');
 
 const router = express.Router();   // API nội bộ - được mount SAU requireAuth
@@ -546,9 +547,19 @@ router.put('/conversations/:id/link-customer', (req, res) => {
 router.get('/conversations/:id/customer-summary', (req, res) => {
   try {
     const conv = db.prepare('SELECT customer_id FROM chat_conversations WHERE id = ?').get(req.params.id);
-    if (!conv || !conv.customer_id) return res.json({ linked: false });
-    const cust = db.prepare('SELECT id, code, name, phone, address FROM customers WHERE id = ?').get(conv.customer_id);
-    if (!cust) return res.json({ linked: false });
+    if (!conv || !conv.customer_id) {
+      return res.json({
+        linked: false,
+        resolved_bank_account: resolveCustomerBankAccount(null)
+      });
+    }
+    const cust = db.prepare('SELECT id, code, name, phone, address, bank_account_id FROM customers WHERE id = ?').get(conv.customer_id);
+    if (!cust) {
+      return res.json({
+        linked: false,
+        resolved_bank_account: resolveCustomerBankAccount(null)
+      });
+    }
 
     const agg = db.prepare(`
       SELECT COUNT(id) AS orders_count,
@@ -572,7 +583,8 @@ router.get('/conversations/:id/customer-summary', (req, res) => {
       orders_count: Number(agg.orders_count) || 0,
       total_revenue: Math.round(Number(agg.total_revenue) || 0),
       total_debt: Math.round(Number(agg.total_debt) || 0),
-      recent_orders: recentOrders
+      recent_orders: recentOrders,
+      resolved_bank_account: resolveCustomerBankAccount(cust)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -815,6 +827,7 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
 
   const vietqr = buildVietQrInfo({
     code: orderCode,
+    customer_id: customerId,
     total_selling: grandTotal,
     deposit_amount: 0,
     remaining_amount: qrAmount

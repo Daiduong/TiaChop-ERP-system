@@ -349,7 +349,13 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
       (fileUrl ? `\n• File: ${fileUrl}` : '')
     );
 
-    const vietqr = buildVietQrInfo({ orderCode: code, amount: grandTotal });
+    const vietqr = buildVietQrInfo({
+      code,
+      customer_id: cust.id,
+      total_selling: grandTotal,
+      deposit_amount: 0,
+      remaining_amount: grandTotal
+    });
     res.status(201).json({
       success: true,
       order_id: orderId,

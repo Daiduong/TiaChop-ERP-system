@@ -1308,6 +1308,7 @@
                     <th>Tài Khoản Portal</th>
                     <th>Chiết Khấu</th>
                     <th>Thông Tin Thuế (VAT)</th>
+                    <th>TK Nhận TT</th>
                     <th>Công Nợ Hiện Tại</th>
                     <th style="min-width:145px;">Nhắc Nợ (Telegram)</th>
                     <th>Thao Tác</th>
@@ -2690,6 +2691,7 @@
             <div class="admin-nav-group">
               <div class="admin-nav-group-label">⚙️ Hệ Thống</div>
               <div class="admin-nav-group-btns">
+                <button class="filter-btn" data-admin-sub="bank-accounts">🏦 Tài Khoản Ngân Hàng</button>
                 <button class="filter-btn" data-admin-sub="template">🖨️ Mẫu In &amp; Drive</button>
                 <button class="filter-btn" data-admin-sub="backup">💾 Sao Lưu &amp; Log</button>
               </div>
@@ -3308,6 +3310,41 @@
             </div>
           </div>
 
+          <!-- QUẢN LÝ TÀI KHOẢN NGÂN HÀNG NHẬN THANH TOÁN (CHỈ ADMIN) -->
+          <div class="card-panel admin-sub" id="admin-sub-bank-accounts" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">🏦 Quản Lý Tài Khoản Ngân Hàng Nhận Thanh Toán</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  Thêm nhiều tài khoản ngân hàng nhận thanh toán cho công ty, chọn 1 tài khoản mặc định và gán riêng theo từng khách hàng khi cần.
+                </p>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openBankAccountModal()">+ Thêm Tài Khoản Ngân Hàng</button>
+            </div>
+
+            <div style="background: rgba(56, 189, 248, 0.08); border-left: 4px solid var(--primary); padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.55;">
+              💡 <strong>Cơ chế hiển thị &amp; tự động fallback:</strong> Khi khách hàng được chọn tài khoản riêng trong hồ sơ CRM, mọi phiếu báo giá, đơn hàng, phiếu giao, bảng kê, hóa đơn VAT, cổng đặt in và mã VietQR của khách đó sẽ dùng đúng tài khoản đã chọn. Nếu khách chưa chọn tài khoản riêng (hoặc tài khoản cũ bị tạm ngưng), hệ thống tự động dùng <strong>⭐ Tài khoản mặc định</strong> của công ty.
+            </div>
+
+            <div class="table-responsive">
+              <table class="data-table" id="admin-bank-accounts-table">
+                <thead>
+                  <tr>
+                    <th>Ngân Hàng &amp; Mã VietQR</th>
+                    <th>Số Tài Khoản &amp; Chủ TK</th>
+                    <th>Tên Gợi Nhớ / Chi Nhánh</th>
+                    <th style="text-align:center;">Số KH Đang Chọn</th>
+                    <th style="text-align:center;">Trạng Thái</th>
+                    <th>Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-bank-accounts-tbody">
+                  <tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">Đang tải danh sách tài khoản ngân hàng...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- PRINT TEMPLATE -->
           <div class="admin-sub" id="admin-sub-template" style="display:none;">
             <div style="display:grid; grid-template-columns: 1.1fr 1fr; gap:24px;">
@@ -3363,12 +3400,13 @@
                     <div id="admin-gdrive-test-result" style="font-size:12px; margin-top:6px;"></div>
                   </div>
 
-                  <h4 class="admin-h4">Tài khoản nhận thanh toán</h4>
-                  <div class="form-row">
-                    <div class="form-group"><label class="form-label">Ngân hàng</label><input class="form-control" name="bank_name"></div>
-                    <div class="form-group"><label class="form-label">Số tài khoản</label><input class="form-control" name="bank_account"></div>
+                  <h4 class="admin-h4">Tài khoản nhận thanh toán mặc định</h4>
+                  <div style="background:rgba(56,189,248,0.06); border:1px solid var(--border-subtle); border-radius:8px; padding:12px; margin-bottom:14px;">
+                    <div id="admin-template-default-bank-box" style="font-size:12.5px; line-height:1.55; margin-bottom:10px; color:var(--text-secondary);">
+                      Đang tải tài khoản ngân hàng mặc định...
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.switchSub('bank-accounts')">🏦 Quản lý tài khoản NH →</button>
                   </div>
-                  <div class="form-group"><label class="form-label">Chủ tài khoản</label><input class="form-control" name="bank_holder"></div>
 
                   <h4 class="admin-h4">Phiếu Báo giá / Đơn hàng</h4>
                   <div class="form-group"><label class="form-label">Điều khoản trên PHIẾU BÁO GIÁ (mỗi dòng 1 ý)</label><textarea class="form-control" rows="3" name="quote_terms"></textarea></div>

@@ -8,6 +8,11 @@ const fs = require('fs');
 const path = require('path');
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
+const {
+  resolveVietQrBankCode,
+  getDefaultCompanyBankAccount,
+  buildVietQrPayload
+} = require('./bank_accounts');
 
 const webhookRouter = express.Router();
 const apiRouter = express.Router();
@@ -56,59 +61,31 @@ function getAutopilotSettings() {
   return cfg;
 }
 
-const BANK_CODE_MAP = [
-  [/vietcombank|vcb/i, 'VCB'],
-  [/techcombank|tcb/i, 'TCB'],
-  [/mbbank|mb\b|quan doi/i, 'MB'],
-  [/acb|a chau/i, 'ACB'],
-  [/bidv/i, 'BIDV'],
-  [/vietinbank|icb|cong thuong/i, 'ICB'],
-  [/vpbank|vpb/i, 'VPB'],
-  [/tpbank|tpb|tien phong/i, 'TPB'],
-  [/sacombank|stb/i, 'STB'],
-  [/agribank|vba/i, 'VBA'],
-  [/hdbank|hdb/i, 'HDB'],
-  [/vib/i, 'VIB'],
-  [/shb/i, 'SHB'],
-  [/ocb|phuong dong/i, 'OCB'],
-  [/eximbank|eib/i, 'EIB'],
-  [/msb|hang hai/i, 'MSB'],
-  [/seabank/i, 'SEAB'],
-  [/nam a|nab/i, 'NAB'],
-  [/lienviet|lpbank/i, 'LPB']
-];
-
-function resolveVietQrBankCode(bankName) {
-  const s = String(bankName || '').trim();
-  for (const [re, code] of BANK_CODE_MAP) {
-    if (re.test(s)) return code;
+function buildVietQrInfo(order = {}) {
+  let customerId = order?.customer_id || null;
+  if (!customerId && order?.id) {
+    try {
+      const row = db.prepare('SELECT customer_id FROM orders WHERE id = ?').get(order.id);
+      if (row && row.customer_id) customerId = row.customer_id;
+    } catch (_) {}
   }
-  return 'VCB';
-}
 
-function buildVietQrInfo(order) {
-  const cfg = getAutopilotSettings();
-  const bankCode = resolveVietQrBankCode(cfg.bank_name);
-  const accountNo = String(cfg.bank_account || '').replace(/\s+/g, '');
-  const accountName = String(cfg.bank_holder || 'IN TIA CHOP').trim();
-  const totalSelling = Math.round(Number(order.total_selling) || 0);
-  const depositAmt = Math.round(Number(order.deposit_amount) || 0);
-  const remaining = order.remaining_amount !== undefined && order.remaining_amount !== null
-    ? Math.max(0, Math.round(Number(order.remaining_amount) || 0))
-    : Math.max(0, totalSelling - depositAmt);
-  const addInfo = `TT ${order.code}`;
-  const qrUrl = accountNo
-    ? `https://img.vietqr.io/image/${bankCode}-${accountNo}-compact2.png?amount=${remaining}&addInfo=${encodeURIComponent(addInfo)}&accountName=${encodeURIComponent(accountName)}`
-    : '';
-  return {
-    bank_code: bankCode,
-    bank_name: cfg.bank_name || bankCode,
-    account_no: accountNo,
-    account_name: accountName,
-    amount: remaining,
-    transfer_content: addInfo,
-    qr_url: qrUrl
-  };
+  const totalSelling = Math.round(Number(order?.total_selling) || 0);
+  const depositAmt = Math.round(Number(order?.deposit_amount) || 0);
+  const rawRemaining = (order?.remaining_amount !== undefined && order?.remaining_amount !== null)
+    ? order.remaining_amount
+    : ((order?.amount !== undefined && order?.amount !== null)
+      ? order.amount
+      : Math.max(0, totalSelling - depositAmt));
+  const remaining = Math.max(0, Math.round(Number(rawRemaining) || 0));
+  const orderCode = String(order?.code || order?.orderCode || '').trim();
+
+  return buildVietQrPayload({
+    customerId,
+    explicitBankAccountId: order?.bank_account_id || null,
+    orderCode,
+    amount: remaining
+  });
 }
 
 // ==========================================
@@ -806,12 +783,14 @@ function suggestSuppliersForItem(item) {
 apiRouter.get('/config', (req, res) => {
   try {
     const cfg = getAutopilotSettings();
+    const defaultBank = getDefaultCompanyBankAccount();
     const recentLogs = db.prepare('SELECT * FROM payment_webhook_logs ORDER BY created_at DESC LIMIT 20').all();
     res.json({
-      bank_code: resolveVietQrBankCode(cfg.bank_name),
-      bank_name: cfg.bank_name || '',
-      bank_account: cfg.bank_account || '',
-      bank_holder: cfg.bank_holder || '',
+      bank_code: defaultBank.bank_code || resolveVietQrBankCode(cfg.bank_name),
+      bank_name: defaultBank.bank_name || cfg.bank_name || '',
+      bank_account: defaultBank.account_no || cfg.bank_account || '',
+      bank_holder: defaultBank.account_holder || cfg.bank_holder || '',
+      default_bank_account: defaultBank,
       vietqr_webhook_secret: cfg.vietqr_webhook_secret,
       autopilot_auto_confirm_on_paid: cfg.autopilot_auto_confirm_on_paid === '1',
       autopilot_auto_route_enabled: cfg.autopilot_auto_route_enabled === '1',
