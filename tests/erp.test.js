@@ -284,11 +284,12 @@ test('Autopilot Preflight: phát hiện ảnh PNG độ phân giải thấp (<15
 });
 
 test('Autopilot VietQR: tạo link ảnh QR chuẩn Vietcombank kèm số tiền & mã đơn', () => {
+  const expectedCode = require('../server/bank_accounts').getDefaultCompanyBankAccount().bank_code;
   const qr = autopilot.buildVietQrInfo({ code: 'WP_99998888', total_selling: 250000, deposit_amount: 0, remaining_amount: 250000 });
-  assert.equal(qr.bank_code, 'VCB');
+  assert.equal(qr.bank_code, expectedCode);
   assert.equal(qr.amount, 250000);
   assert.equal(qr.transfer_content, 'TT WP_99998888');
-  assert.ok(qr.qr_url.includes('img.vietqr.io/image/VCB-'));
+  assert.ok(qr.qr_url.includes(`img.vietqr.io/image/${expectedCode}-`));
   assert.ok(qr.qr_url.includes('amount=250000'));
 });
 

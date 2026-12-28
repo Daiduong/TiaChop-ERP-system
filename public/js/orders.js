@@ -1488,10 +1488,14 @@ Object.assign(App, {
       ? customers.find(c => c.id === order.customer_id)
       : null;
 
-    const pickValid = (b) => (b && (b.account_no || b.bank_name) ? b : null);
-    const rawBank = pickValid(cust?.resolved_bank_account)
-      || pickValid(order?.resolved_bank_account)
-      || pickValid(settings?.default_bank_account)
+    const pickValid = (b) => (b && b.is_active !== false && (b.account_no || b.bank_name) ? b : null);
+    const freshCustBank = pickValid(cust?.resolved_bank_account);
+    const orderBank = pickValid(order?.resolved_bank_account);
+    const settingsDefaultBank = pickValid(settings?.default_bank_account);
+    const rawBank = freshCustBank
+      || (orderBank && (orderBank.is_customer_specific || !settingsDefaultBank) ? orderBank : null)
+      || settingsDefaultBank
+      || orderBank
       || null;
 
     if (rawBank) {

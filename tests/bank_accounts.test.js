@@ -1333,6 +1333,48 @@ test('Bank Accounts E2E: Schema, Legacy Sync, Admin CRUD/RBAC, Multi-Surface Res
     assert.equal(r4.account_no, '11223344');
     assert.equal(r4.source, 'LEGACY_SETTINGS');
 
+    // Stale DEFAULT snapshot trên order phải nhường ưu tiên cho settings.default_bank_account
+    const r5 = App.resolveOrderBankAccount({
+      customer_id: 'c_missing',
+      resolved_bank_account: {
+        id: 'b_stale_default',
+        bank_name: 'Techcombank',
+        bank_code: 'TCB',
+        account_no: '111122223333',
+        account_holder: 'STALE DEFAULT',
+        source: 'DEFAULT',
+        is_customer_specific: false
+      }
+    }, App.state.settings);
+    assert.equal(r5.id, 'b_def', 'settings.default_bank_account phải thắng stale order snapshot có source=DEFAULT, is_customer_specific=false');
+
+    // Bỏ qua entry có is_active: false ở pickValid (cả customer cache lẫn order snapshot)
+    App.state.customers.push({
+      id: 'c_inactive_bank',
+      resolved_bank_account: {
+        id: 'b_cust_inactive',
+        bank_name: 'TPBank',
+        bank_code: 'TPB',
+        account_no: '444455556666',
+        account_holder: 'INACTIVE CUST BANK',
+        is_active: false,
+        is_customer_specific: true
+      }
+    });
+    const r6 = App.resolveOrderBankAccount({
+      customer_id: 'c_inactive_bank',
+      resolved_bank_account: {
+        id: 'b_order_inactive',
+        bank_name: 'Sacombank',
+        bank_code: 'STB',
+        account_no: '777788889999',
+        account_holder: 'INACTIVE ORDER BANK',
+        is_active: false,
+        is_customer_specific: true
+      }
+    }, App.state.settings);
+    assert.equal(r6.id, 'b_def', 'pickValid phải bỏ qua các tài khoản có is_active: false và fallback sang settings.default_bank_account');
+
     // 2. XSS escaping trong openPaymentModal, printQuote & printDeliveryNote
     App.openPaymentModal('ord_cust', 'DH_CUST_1', 'Khách XSS', 500000);
     const payHtml = makeEl('pay-bank-info-box').innerHTML;
