@@ -401,7 +401,7 @@
                 <div id="r-method" style="font-size:11.5px; color:var(--amber); font-weight:700; margin-bottom:4px;">—</div>
                 <div style="font-size:12px; color:var(--muted);">Giá báo khách (chưa VAT):</div>
                 <div id="r-sub" style="font-size:26px; font-weight:800; color:var(--blue); margin:2px 0;">0 đ</div>
-                <div style="font-size:12.5px; color:var(--muted);">Gồm VAT 8%: <strong id="r-total" style="color:var(--text);">0 đ</strong> • Đơn giá: <strong id="r-unit">0 đ</strong></div>
+                <div style="font-size:12.5px; color:var(--muted);">Gồm VAT <span id="r-vat-rate">8</span>%: <strong id="r-total" style="color:var(--text);">0 đ</strong> • Đơn giá: <strong id="r-unit">0 đ</strong></div>
                 <div id="r-specs" style="font-size:11.5px; color:var(--muted); margin-top:6px;"></div>
                 <div style="margin-top:10px; padding-top:10px; border-top:1px dashed rgba(192,132,252,0.35); display:flex; justify-content:space-between; align-items:center;">
                   <span style="font-size:12.5px; color:var(--purple); font-weight:700;">🤝 Hoa hồng bạn nhận được:</span>
@@ -919,6 +919,8 @@
         }
         errBox.style.display = 'none';
         lastQuote = d;
+        const rVatRateEl = document.getElementById('r-vat-rate');
+        if (rVatRateEl) rVatRateEl.textContent = (d.vat_rate !== undefined && d.vat_rate !== null) ? String(d.vat_rate) : '8';
         document.getElementById('r-method').textContent = `⚙️ ${d.groupLabel || d.group}${d.price_optimization_note ? ' • ' + d.price_optimization_note : ''}`;
         document.getElementById('r-sub').textContent = money(d.subtotal);
         document.getElementById('r-total').textContent = money(d.final_total);
@@ -1015,8 +1017,9 @@
     function printWhiteLabelQuote() {
       if (!lastQuote) return alert('Chưa có báo giá hợp lệ để xuất!');
       const brand = me.company_name || me.name;
-      const w = window.open('', '_blank');
-      w.document.write(`
+        const vatRateDisplay = (lastQuote.vat_rate !== undefined && lastQuote.vat_rate !== null) ? lastQuote.vat_rate : 8;
+        const w = window.open('', '_blank');
+        w.document.write(`
         <html><head><meta charset="utf-8"><title>Báo Giá - ${esc(brand)}</title>
         <style>body{font-family:Arial,sans-serif;max-width:720px;margin:28px auto;color:#0f172a;padding:16px}
         .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0284c7;padding-bottom:12px;margin-bottom:18px}
@@ -1034,7 +1037,7 @@
         <tbody><tr><td><strong>${esc(lastQuote.productName)}</strong><br><small>${esc(lastQuote.specs)}</small></td>
         <td>${lastQuote.quantity.toLocaleString('vi-VN')} ${esc(lastQuote.unit)}</td>
         <td>${money(lastQuote.unit_price)}</td><td><strong>${money(lastQuote.subtotal)}</strong></td></tr></tbody></table>
-        <div style="text-align:right;font-size:14px;">Thuế VAT (8%): <strong>${money(lastQuote.vat_amount)}</strong><br>
+        <div style="text-align:right;font-size:14px;">Thuế VAT (${esc(vatRateDisplay)}%): <strong>${money(lastQuote.vat_amount)}</strong><br>
         <span style="font-size:17px;color:#0284c7;">TỔNG CỘNG: <strong>${money(lastQuote.final_total)}</strong></span></div>
         <script>window.print()<\/script></body></html>`);
       w.document.close();

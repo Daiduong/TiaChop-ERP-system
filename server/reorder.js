@@ -1,8 +1,10 @@
 // server/reorder.js - Auto-Reorder Engine: Tự động phát hiện & nhắc khách đặt in lại theo chu kỳ tiêu thụ
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const { db } = require('./db');
 const zaloPersonal = require('./zalo-personal');
+const { resolveDefaultVatRate } = require('./vat_policies');
 
 // ==========================================
 // 1. KHỞI TẠO BẢNG LỊCH SỬ NHẮC ĐẶT IN LẠI
@@ -284,30 +286,94 @@ router.post('/send', async (req, res) => {
 });
 
 // 1-Click Nhân Bản Đơn Cũ Thành Đơn In Lại Mới + Xuất VietQR
-function createQuickReorderFromOrder(sourceOrderId, actor = 'Auto-Reorder') {
+function createQuickReorderFromOrder(sourceOrderId, actor = 'Auto-Reorder', opts = {}) {
   const { buildVietQrInfo } = require('./autopilot');
   const src = db.prepare('SELECT * FROM orders WHERE id = ?').get(sourceOrderId);
   if (!src) throw new Error('Không tìm thấy đơn hàng gốc để nhân bản');
   const srcItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(src.id);
   if (!srcItems.length) throw new Error('Đơn hàng gốc không có hạng mục sản phẩm');
 
-  const newOrderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const newCode = `DH_${String(Date.now()).slice(-8)}`;
-  const grandTotal = Math.round(Number(src.total_selling) || 0);
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const explicitPolicyId = (safeOpts.vat_policy_id !== undefined && safeOpts.vat_policy_id !== null && String(safeOpts.vat_policy_id).trim() !== '')
+    ? String(safeOpts.vat_policy_id).trim()
+    : undefined;
+  const vatResolution = resolveDefaultVatRate({
+    customerOrId: src.customer_id,
+    policyId: explicitPolicyId,
+    effectiveAt: safeOpts.effective_at || Date.now(),
+    strictPolicy: Boolean(explicitPolicyId)
+  });
+
+  let vatRate;
+  if (safeOpts.vat_rate !== undefined) {
+    if (
+      safeOpts.vat_rate === null ||
+      (typeof safeOpts.vat_rate === 'string' && safeOpts.vat_rate.trim() === '') ||
+      typeof safeOpts.vat_rate === 'boolean' ||
+      typeof safeOpts.vat_rate === 'object'
+    ) {
+      const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+      err.statusCode = 400;
+      throw err;
+    }
+    const numRate = Number(safeOpts.vat_rate);
+    if (!Number.isFinite(numRate) || numRate < 0 || numRate > 100) {
+      const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+      err.statusCode = 400;
+      throw err;
+    }
+    vatRate = Math.round(numRate * 100) / 100;
+  } else if ((Number(src.vat_rate) || 0) > 0 && safeOpts.preserveSourceVat !== true) {
+    vatRate = vatResolution.vat_rate;
+  } else {
+    vatRate = Math.max(0, Number(src.vat_rate) || 0);
+  }
+
+  const vatPolicyId = explicitPolicyId
+    || (safeOpts.preserveSourceVat === true ? (src.vat_policy_id || vatResolution.policy_id || null) : (vatResolution.policy_id || null));
+  const vatEffectiveAt = vatResolution.effective_at;
+
+  const discountAmt = Math.max(0, Math.round(Number(src.discount_amount) || 0));
+  const shippingFee = Math.max(0, Math.round(Number(src.shipping_fee) || 0));
+  const shippingPayer = src.shipping_payer || 'CUSTOMER';
+  const shippingFeeToAdd = (shippingPayer === 'CUSTOMER' || shippingPayer === 'ADVANCE_COLLECT') ? shippingFee : 0;
+  const itemsSum = srcItems.reduce((s, it) => s + Math.round(Number(it.total_price) || 0), 0);
+  const preVatSubtotal = itemsSum > 0
+    ? Math.max(0, itemsSum - discountAmt)
+    : Math.max(0, Math.round(Number(src.total_selling) || 0) - Math.round(Number(src.vat_amount) || 0) - shippingFeeToAdd);
+  const vatAmount = Math.round((preVatSubtotal * vatRate) / 100);
+  const grandTotal = (safeOpts.vat_rate === undefined && ((Number(src.vat_rate) || 0) === 0 || safeOpts.preserveSourceVat === true) && itemsSum === 0)
+    ? Math.round(Number(src.total_selling) || 0)
+    : Math.round(preVatSubtotal + vatAmount + shippingFeeToAdd);
+
+  const newOrderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const codeBase = `DH_${String(Date.now()).slice(-8)}`;
+  let newCode = codeBase;
+  if (db.prepare('SELECT 1 FROM orders WHERE code = ?').get(newCode)) {
+    let found = null;
+    for (let i = 0; i < 50; i++) {
+      const candidate = `${codeBase}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(candidate)) {
+        found = candidate;
+        break;
+      }
+    }
+    newCode = found || `DH_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  }
 
   db.transaction(() => {
     db.prepare(`
       INSERT INTO orders (
         id, code, type, customer_id, contact_id, status,
-        vat_rate, vat_amount, discount_amount, shipping_fee, shipping_payer,
+        vat_rate, vat_amount, vat_policy_id, vat_effective_at, discount_amount, shipping_fee, shipping_payer,
         shipping_method, shipping_address, recipient_name, recipient_phone,
         show_cod_on_delivery, total_selling, total_cost, gross_profit,
         deposit_amount, remaining_amount, payment_status, delivery_time_text, notes
-      ) VALUES (?, ?, 'ORDER', ?, ?, 'ORDER_CONFIRMED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, ?)
+      ) VALUES (?, ?, 'ORDER', ?, ?, 'ORDER_CONFIRMED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, ?)
     `).run(
       newOrderId, newCode, src.customer_id, src.contact_id || null,
-      src.vat_rate || 0, src.vat_amount || 0, src.discount_amount || 0,
-      src.shipping_fee || 0, src.shipping_payer || 'CUSTOMER',
+      vatRate, vatAmount, vatPolicyId, vatEffectiveAt, discountAmt,
+      shippingFee, shippingPayer,
       src.shipping_method || 'Ahamove', src.shipping_address || '',
       src.recipient_name || '', src.recipient_phone || '',
       src.show_cod_on_delivery ?? 1,
@@ -350,6 +416,10 @@ function createQuickReorderFromOrder(sourceOrderId, actor = 'Auto-Reorder') {
     order_id: newOrderId,
     order_code: newCode,
     source_code: src.code,
+    vat_rate: vatRate,
+    vat_amount: vatAmount,
+    vat_policy_id: vatPolicyId,
+    vat_effective_at: vatEffectiveAt,
     total_selling: grandTotal,
     vietqr
   };
@@ -357,13 +427,17 @@ function createQuickReorderFromOrder(sourceOrderId, actor = 'Auto-Reorder') {
 
 router.post('/quick-reorder', (req, res) => {
   try {
-    const { order_id } = req.body || {};
+    const { order_id, vat_rate, vat_policy_id, preserve_source_vat } = req.body || {};
     if (!order_id) return res.status(400).json({ error: 'Thiếu order_id' });
     const actor = req.user?.full_name || req.user?.username || 'Sales';
-    const out = createQuickReorderFromOrder(order_id, actor);
+    const opts = {};
+    if (vat_rate !== undefined) opts.vat_rate = vat_rate;
+    if (vat_policy_id !== undefined) opts.vat_policy_id = vat_policy_id;
+    if (preserve_source_vat !== undefined) opts.preserveSourceVat = Boolean(preserve_source_vat);
+    const out = createQuickReorderFromOrder(order_id, actor, opts);
     res.json({ success: true, ...out });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 

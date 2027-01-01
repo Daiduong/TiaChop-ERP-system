@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { calculateOptimalPrice } = require('./pricing');
+const { resolveDefaultVatRate } = require('./vat_policies');
 const { decryptSecret } = require('./crypto_vault');
 const { logAudit } = require('./audit');
 const wp = require('./wordpress');
@@ -239,7 +240,10 @@ function countWords(html) {
 function buildErpPriceReferenceTable(keyword = '') {
   const s = normVn(keyword);
   const fmt = n => new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0)) + ' đ';
-  let title = 'Bảng giá in ấn tham khảo tại In Tia Chớp (chưa VAT 8%)';
+  const defaultVatRate = resolveDefaultVatRate().vat_rate;
+  let title = defaultVatRate > 0
+    ? `Bảng giá in ấn tham khảo tại In Tia Chớp (chưa VAT ${defaultVatRate}%)`
+    : 'Bảng giá in ấn tham khảo tại In Tia Chớp (VAT 0%)';
   const rows = [];
 
   try {
@@ -312,7 +316,7 @@ function buildErpPriceReferenceTable(keyword = '') {
     </tr>`).join('')}
   </tbody>
 </table>
-<p style="font-size:13px;color:#64748b;"><em>* Giá chưa bao gồm VAT 8% và có thể thay đổi theo định lượng giấy/gia công thực tế. Đặt số lượng càng lớn đơn giá càng ưu đãi.</em></p>`;
+<p style="font-size:13px;color:#64748b;"><em>* ${defaultVatRate > 0 ? `Giá chưa bao gồm VAT ${defaultVatRate}%` : 'Giá áp dụng mức VAT 0%'} và có thể thay đổi theo định lượng giấy/gia công thực tế. Đặt số lượng càng lớn đơn giá càng ưu đãi.</em></p>`;
   return { title, html, rows };
 }
 

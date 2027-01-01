@@ -210,6 +210,42 @@ function initDatabase() {
     );
     CREATE INDEX IF NOT EXISTS idx_company_bank_accounts_default
       ON company_bank_accounts(is_active, is_default);
+
+    -- Bảng Chính sách % VAT theo ngày giờ hiệu lực
+    CREATE TABLE IF NOT EXISTS vat_policies (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      fallback_rate REAL NOT NULL DEFAULT 8,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_vat_policies_default
+      ON vat_policies(is_active, is_default);
+
+    -- Bảng Lịch quy tắc % VAT theo mốc ngày giờ [effective_from, effective_to)
+    CREATE TABLE IF NOT EXISTS vat_policy_rules (
+      id TEXT PRIMARY KEY,
+      policy_id TEXT NOT NULL,
+      name TEXT DEFAULT '',
+      vat_rate REAL NOT NULL,
+      effective_from TEXT,
+      effective_to TEXT,
+      effective_from_ms INTEGER,
+      effective_to_ms INTEGER,
+      priority INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      note TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (policy_id) REFERENCES vat_policies(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_vat_policy_rules_lookup
+      ON vat_policy_rules(policy_id, is_active, effective_from_ms, effective_to_ms, priority);
   `);
 
   ensureOwnerColumns();
@@ -570,7 +606,10 @@ initDatabase();
     "ALTER TABLE orders ADD COLUMN priority_level TEXT DEFAULT 'NORMAL'",
     "ALTER TABLE orders ADD COLUMN delivery_time_text TEXT",
     "ALTER TABLE order_items ADD COLUMN delivery_time TEXT",
-    "ALTER TABLE customers ADD COLUMN bank_account_id TEXT"
+    "ALTER TABLE customers ADD COLUMN bank_account_id TEXT",
+    "ALTER TABLE customers ADD COLUMN vat_policy_id TEXT",
+    "ALTER TABLE orders ADD COLUMN vat_policy_id TEXT",
+    "ALTER TABLE orders ADD COLUMN vat_effective_at TEXT"
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch (e) { /* cột đã tồn tại */ }
@@ -600,6 +639,8 @@ initDatabase();
     'CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone)',
     'CREATE INDEX IF NOT EXISTS idx_customers_code ON customers(code)',
     'CREATE INDEX IF NOT EXISTS idx_customers_bank_account ON customers(bank_account_id)',
+    'CREATE INDEX IF NOT EXISTS idx_customers_vat_policy ON customers(vat_policy_id)',
+    'CREATE INDEX IF NOT EXISTS idx_orders_vat_policy ON orders(vat_policy_id)',
     'CREATE INDEX IF NOT EXISTS idx_statements_customer ON statements(customer_id)',
     'CREATE INDEX IF NOT EXISTS idx_statement_orders_order ON statement_orders(order_id)',
     'CREATE INDEX IF NOT EXISTS idx_supplier_statements_sup ON supplier_statements(supplier_id)',
@@ -615,3 +656,72 @@ module.exports = {
   db,
   initDatabase
 };
+
+// Tự động seed chính sách VAT mặc định ngay cả khi chỉ require('./db') (không tạo circular require)
+(function ensureInitialVatPoliciesInDb() {
+  try {
+    const cnt = db.prepare('SELECT COUNT(*) AS c FROM vat_policies').get();
+    if (cnt && Number(cnt.c) > 0) return;
+
+    const start2024Ms = Date.UTC(2024, 0, 1, 0, 0, 0, 0) - 7 * 3600 * 1000;
+    db.transaction(() => {
+      const inner = db.prepare('SELECT COUNT(*) AS c FROM vat_policies').get();
+      if (inner && Number(inner.c) > 0) return;
+
+      const insPolicy = db.prepare(`
+        INSERT OR IGNORE INTO vat_policies (
+          id, code, name, description, fallback_rate, is_default, is_active, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insPolicy.run(
+        'vp_default',
+        'VAT_DEFAULT',
+        'Chính sách VAT mặc định (8%)',
+        'Chính sách mặc định hệ thống — có thể thêm lịch thay đổi thuế suất theo ngày giờ',
+        8,
+        1,
+        1,
+        0
+      );
+      insPolicy.run(
+        'vp_standard_10',
+        'VAT_10',
+        'Thuế suất chuẩn 10%',
+        'Áp dụng thuế suất chuẩn 10%',
+        10,
+        0,
+        1,
+        10
+      );
+      insPolicy.run(
+        'vp_exempt_0',
+        'VAT_0',
+        'Không chịu thuế / Miễn VAT (0%)',
+        'Áp dụng cho khách hàng / đơn hàng không tính VAT',
+        0,
+        0,
+        1,
+        20
+      );
+
+      db.prepare(`
+        INSERT OR IGNORE INTO vat_policy_rules (
+          id, policy_id, name, vat_rate, effective_from, effective_to,
+          effective_from_ms, effective_to_ms, priority, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        'vpr_default_8',
+        'vp_default',
+        'Thuế suất ưu đãi 8%',
+        8,
+        '2024-01-01T00:00:00.000+07:00',
+        null,
+        start2024Ms,
+        null,
+        0,
+        1,
+        'Quy tắc mặc định ban đầu'
+      );
+    })();
+  } catch (_) {}
+})();

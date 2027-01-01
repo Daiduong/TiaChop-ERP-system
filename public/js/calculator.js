@@ -862,8 +862,19 @@ Object.assign(App, {
       document.getElementById('res-suggested-total').textContent = this.formatCurrency(data.suggestedSellingPrice);
       const vatEl = document.getElementById('res-vat-total');
       if (vatEl) {
-        const withVat = Math.round((Number(data.suggestedSellingPrice) || 0) * 1.08);
-        vatEl.textContent = `Gồm VAT 8%: ${this.formatCurrency(withVat)}`;
+        const calcCustId = document.getElementById('calc-customer-select')?.value || '';
+        const vatRes = (typeof this.resolveVatLocal === 'function')
+          ? this.resolveVatLocal({ customerId: calcCustId })
+          : { vat_rate: 8 };
+        const vatRate = (data.vat_rate !== undefined && data.vat_rate !== null && Number.isFinite(Number(data.vat_rate)))
+          ? Number(data.vat_rate)
+          : (Number.isFinite(Number(vatRes?.vat_rate)) ? Number(vatRes.vat_rate) : 8);
+        const sub = Number(data.suggestedSellingPrice) || 0;
+        const vatAmt = Math.round((sub * vatRate) / 100);
+        const withVat = sub + vatAmt;
+        vatEl.textContent = vatRate > 0
+          ? `Gồm VAT ${vatRate}%: ${this.formatCurrency(withVat)}`
+          : `VAT 0% (Không tính VAT): ${this.formatCurrency(sub)}`;
       }
       let unitTxt = `Đơn giá bán: ${this.formatCurrency(data.unitPrice)} / ${data.baseUnit}`;
       if (data.volumeDiscountPct) unitTxt += ` · đã giảm ${data.volumeDiscountPct}% theo lô`;

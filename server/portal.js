@@ -9,6 +9,7 @@ const { calculateOptimalPrice } = require('./pricing');
 const { getTierConfig, isTierSystemEnabled, getPortalDeliveryConfig, computeCustomerTier } = require('./tiers');
 const { analyzePrintFileBuffer, buildVietQrInfo, suggestSuppliersForItem, getAutopilotSettings } = require('./autopilot');
 const { resolveCustomerBankAccount } = require('./bank_accounts');
+const { resolveDefaultVatRate } = require('./vat_policies');
 const gdrive = require('./gdrive');
 
 const PORTAL_COOKIE = 'tc_portal_session';
@@ -94,12 +95,13 @@ function cleanSpecs(specs) {
 }
 
 function generateOrderCode() {
-  for (let i = 0; i < 20; i++) {
-    const stamp = Date.now().toString().slice(-8);
-    const code = i === 0 ? `WP_${stamp}` : `WP_${stamp}${Math.floor(Math.random() * 90 + 10)}`;
-    if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(code)) return code;
+  const base = `WP_${Date.now().toString().slice(-8)}`;
+  if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(base)) return base;
+  for (let i = 0; i < 50; i++) {
+    const candidate = `${base}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(candidate)) return candidate;
   }
-  return `WP_${Date.now()}`;
+  return `WP_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 // Ánh xạ trạng thái ERP sang quy trình 5 bước trực quan cho khách hàng:
@@ -135,6 +137,7 @@ function formatPortalProfile(customer) {
   const tierEnabled = isTierSystemEnabled();
   const tier = tierEnabled ? computeCustomerTier(customer) : null;
   const bank = resolveCustomerBankAccount(customer);
+  const resolvedVat = resolveDefaultVatRate({ customerOrId: customer, effectiveAt: Date.now() });
   return {
     id: customer.id,
     code: customer.code,
@@ -146,6 +149,7 @@ function formatPortalProfile(customer) {
     default_discount: Number(customer.default_discount) || 0,
     tier_system_enabled: tierEnabled,
     tier,
+    resolved_vat: resolvedVat,
     effective_bank_account: {
       bank_name: bank.bank_name,
       bank_code: bank.bank_code,
@@ -344,7 +348,8 @@ router.post('/quote', (req, res) => {
     const listPrice = Math.round(Number(calc.suggestedSellingPrice) || 0);
     const discountAmount = Math.round(listPrice * discountPct / 100);
     const afterDiscount = Math.max(0, listPrice - discountAmount);
-    const vatRate = 8;
+    const vatRes = resolveDefaultVatRate({ customerOrId: customer || null, effectiveAt: Date.now() });
+    const vatRate = vatRes.vat_rate;
     const vatAmount = Math.round(afterDiscount * vatRate / 100);
     const finalTotal = afterDiscount + vatAmount;
     const qty = Math.max(1, Number(calc.quantity) || 1);
@@ -366,6 +371,12 @@ router.post('/quote', (req, res) => {
       subtotal: afterDiscount,
       vat_rate: vatRate,
       vat_amount: vatAmount,
+      vat_policy: {
+        id: vatRes.policy_id,
+        code: vatRes.policy_code,
+        name: vatRes.policy_name,
+        effective_at: vatRes.effective_at
+      },
       final_total: finalTotal,
       unit_price: unitPrice,
       tier_system_enabled: tierEnabled,
@@ -479,7 +490,8 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const listPrice = Math.round(Number(calc.suggestedSellingPrice) || 0);
     const discountAmount = Math.round(listPrice * discountPct / 100);
     const afterDiscount = Math.max(0, listPrice - discountAmount);
-    const vatRate = 8;
+    const vatRes = resolveDefaultVatRate({ customerOrId: customer, effectiveAt: Date.now() });
+    const vatRate = vatRes.vat_rate;
     const vatAmount = Math.round(afterDiscount * vatRate / 100);
     const grandTotal = afterDiscount + vatAmount;
 
@@ -489,9 +501,9 @@ router.post('/orders', requirePortalAuth, (req, res) => {
     const unitCost = Math.round(Number(calc.unitCost) || (totalCost / qty));
     const grossProfit = afterDiscount - totalCost;
 
-    const orderId = `dh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const orderId = `dh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const code = generateOrderCode();
-    const itemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const itemId = `item_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
     const fileUrl = String(b.file_url || '').trim();
     const shippingAddress = String(b.shipping_address || customer.address || '').trim();
@@ -527,13 +539,13 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       db.prepare(`
         INSERT INTO orders (
           id, code, type, customer_id, status, delivery_deadline, delivery_time_text, shipping_address,
-          recipient_name, recipient_phone, vat_rate, vat_amount, discount_amount,
+          recipient_name, recipient_phone, vat_rate, vat_amount, vat_policy_id, vat_effective_at, discount_amount,
           total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
           payment_status, notes, created_by, show_cod_on_delivery, source, priority_level
-        ) VALUES (?, ?, 'ORDER', ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, 'Web-to-Print', ?, 'WEB_TO_PRINT', ?)
+        ) VALUES (?, ?, 'ORDER', ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'UNPAID', ?, 'Web-to-Print', ?, 'WEB_TO_PRINT', ?)
       `).run(
         orderId, code, customer.id, deadlineDate, deliveryTimeText, shippingAddress,
-        recipientName, recipientPhone, vatRate, vatAmount, discountAmount,
+        recipientName, recipientPhone, vatRate, vatAmount, vatRes.policy_id, vatRes.effective_at, discountAmount,
         grandTotal, totalCost, grossProfit, grandTotal,
         fullNotes, customer.default_show_cod === 0 ? 0 : 1, priorityLevel
       );
@@ -561,6 +573,8 @@ router.post('/orders', requirePortalAuth, (req, res) => {
       success: true,
       order_id: orderId,
       code,
+      vat_rate: vatRate,
+      vat_amount: vatAmount,
       total_selling: grandTotal,
       delivery_deadline: deadlineDate,
       delivery_time_text: deliveryTimeText,

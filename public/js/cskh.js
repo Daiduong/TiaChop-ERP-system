@@ -75,6 +75,7 @@
         if (S.currentConvId) {
           S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
           this.updateCSKHAIPauseButton(S.currentConv);
+          if (!S.latestAiExtracted) this.refreshCskhVatLabel(S.currentConv);
         }
         this.renderCSKHConversations();
         this.updateCSKHBadge();
@@ -627,6 +628,34 @@
       }
     },
 
+    getCSKHResolvedVat(conv = this.stateCSKH.currentConv, aiData = null) {
+      if (aiData && aiData.vat_rate !== undefined && aiData.vat_rate !== null && Number.isFinite(Number(aiData.vat_rate))) {
+        return {
+          vat_rate: Number(aiData.vat_rate),
+          policy_id: aiData.vat_policy_id || null
+        };
+      }
+      if (typeof this.resolveVatLocal === 'function') {
+        return this.resolveVatLocal({ customerId: conv?.customer_id || '' });
+      }
+      return { vat_rate: 8, policy_id: null };
+    },
+
+    refreshCskhVatLabel(conv = this.stateCSKH.currentConv, aiData = null) {
+      const resolved = this.getCSKHResolvedVat(conv, aiData);
+      const rate = Number.isFinite(Number(resolved?.vat_rate)) ? Number(resolved.vat_rate) : 8;
+      this.stateCSKH.activeVatRate = rate;
+      this.stateCSKH.activeVatPolicyId = resolved?.policy_id || null;
+      const lbl = document.getElementById('cskh-qr-vat-label');
+      if (lbl) lbl.textContent = `VAT ${rate}%`;
+      const chk = document.getElementById('cskh-qr-vat-chk');
+      if (chk) {
+        chk.checked = rate > 0;
+        if (chk.dataset) chk.dataset.vatRate = String(rate);
+      }
+      return rate;
+    },
+
     async selectCSKHConversation(convId) {
       const S = this.stateCSKH;
       S.currentConvId = convId;
@@ -648,6 +677,7 @@
         this.updateCSKHAIPauseButton(conv);
         this.renderCSKHCustomerProfile(conv);
       }
+      this.refreshCskhVatLabel(conv);
       this.renderCSKHQuoteRequestsPanel();
       this.renderActiveCSKHQuotePanel(false);
 
@@ -776,6 +806,7 @@
         await this.loadCSKHConversations(true);
         S.currentConv = S.conversations.find(c => c.id === S.currentConvId) || S.currentConv;
         if (S.currentConv) this.renderCSKHCustomerProfile(S.currentConv);
+        this.refreshCskhVatLabel(S.currentConv);
         this.showCSKHToast(customerId ? '✅ Đã liên kết khách hàng ERP!' : 'ℹ️ Đã gỡ liên kết khách hàng.', 'ok');
       } catch (err) {
         this.showCSKHToast('❌ ' + err.message, 'err');
@@ -910,6 +941,7 @@
       const btn = document.getElementById('btn-quick-create-order');
       const data = resp?.data;
       S.latestAiExtracted = data || null;
+      const vatRate = this.refreshCskhVatLabel(S.currentConv, data);
 
       if (badge) {
         badge.textContent = resp?.source === 'GEMINI'
@@ -926,11 +958,17 @@
         const methodTag = data.calc_group === 'OFFSET'
           ? '🏭 In Offset'
           : (data.calc_group === 'DIGITAL' ? '⚡ In Nhanh KTS' : '🖨️ ERP');
+        const estVatTotal = data.estimated_total_with_vat !== undefined && data.estimated_total_with_vat !== null
+          ? data.estimated_total_with_vat
+          : (data.estimated_total + Math.round((data.estimated_total * vatRate) / 100));
+        const vatLineHtml = vatRate > 0
+          ? `<span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (${vatRate}%): ${this.formatCurrency(estVatTotal)}</span>`
+          : `<span style="font-size:11.5px; font-weight:600; color:#4ade80;">VAT 0% (Không tính VAT): ${this.formatCurrency(estVatTotal)}</span>`;
         const priceHtml = data.estimated_total > 0
           ? `<div style="margin-top:6px; padding:7px 9px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); border-radius:6px; color:#22c55e; font-weight:700;">
               <div style="font-size:11px; color:#86efac; margin-bottom:2px;">${methodTag}${data.price_list_name ? ` • ${esc(data.price_list_name)}` : ''}</div>
               💰 Tổng Giá ERP: ${this.formatCurrency(data.estimated_total)} <span style="font-size:11px; font-weight:500;">(chưa VAT)</span><br>
-              <span style="font-size:11.5px; font-weight:600; color:#4ade80;">Tổng gồm VAT (8%): ${this.formatCurrency(data.estimated_total_with_vat || Math.round(data.estimated_total * 1.08))}</span>
+              ${vatLineHtml}
               ${(!itemsList || itemsList.length <= 1) && data.estimated_unit_price > 0 ? `<br><span style="font-size:11px; font-weight:500;">Đơn giá: ${this.formatCurrency(data.estimated_unit_price)} / ${esc(data.unit || 'cái')}</span>` : ''}
             </div>`
           : '';
@@ -1050,10 +1088,12 @@
       }
       const chName = S.currentConv?.platform === 'ZALO' ? 'Zalo' : 'Messenger';
       const depPct = Number(document.getElementById('cskh-qr-deposit-pct')?.value) || 50;
-      const vatRate = document.getElementById('cskh-qr-vat-chk')?.checked ? 8 : 0;
+      const resolvedVat = this.getCSKHResolvedVat(S.currentConv, d);
+      const resolvedRate = Number.isFinite(Number(resolvedVat?.vat_rate)) ? Number(resolvedVat.vat_rate) : 8;
+      const vatRate = document.getElementById('cskh-qr-vat-chk')?.checked ? resolvedRate : 0;
       const draftText = document.getElementById('cskh-ai-draft-text')?.value?.trim() || '';
       const estTotal = Number(d.estimated_total) || Math.round((Number(d.estimated_unit_price) || 0) * (Number(d.quantity) || 1));
-      const grand = Math.round(estTotal * (1 + vatRate / 100));
+      const grand = estTotal + Math.round((estTotal * vatRate) / 100);
       const qrAmt = Math.round(grand * depPct / 100);
 
       if (!confirm(`Tạo phiếu Báo Giá ERP (${this.formatCurrency(grand)}) + xuất mã VietQR (${depPct}% = ${this.formatCurrency(qrAmt)}) và gửi ngay cho khách qua ${chName}?`)) return;
@@ -1075,6 +1115,7 @@
             unit_cost: d.estimated_unit_cost || 0,
             total_selling: estTotal,
             vat_rate: vatRate,
+            vat_policy_id: d.vat_policy_id || resolvedVat?.policy_id || undefined,
             deposit_percent: depPct,
             customer_phone: d.customer_phone || S.currentConv?.sender_phone || '',
             customer_address: d.customer_address || '',

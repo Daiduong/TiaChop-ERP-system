@@ -11,6 +11,13 @@ const App = {
     theme: 'dark',
     customers: [],
     suppliers: [],
+    referrers: [],
+    commissionDefaults: { default_referrer_commission_pct: 5, default_partner_commission_pct: 8 },
+    vatPolicies: [],
+    defaultVatPolicyId: null,
+    defaultVatResolution: null,
+    orderVatPolicyId: null,
+    orderVatEffectiveAt: null,
     orders: [],
     settings: {}, // Cấu hình công ty (hotline, tên cty...)
     supplierJobs: [], // Cache danh sách lệnh in của xưởng
@@ -210,7 +217,7 @@ const App = {
       // Bỏ qua nếu đang gõ trong input/textarea
       const tag = e.target.tagName.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        if (e.key === 'Escape') this.closeModals();
+        if (e.key === 'Escape' && !e.defaultPrevented) this.closeModals();
         return;
       }
 
@@ -227,7 +234,7 @@ const App = {
         e.preventDefault();
         const search = document.getElementById('global-search-input');
         if (search) search.focus();
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !e.defaultPrevented) {
         this.closeModals();
       }
     });
@@ -378,12 +385,297 @@ const App = {
     try {
       await Promise.all([
         this.loadSettings(),
+        this.loadVatPolicyOptions(),
         this.loadCustomers(),
         this.loadSuppliers(),
+        this.loadReferrers(),
         this.loadDashboard()
       ]);
     } catch (err) {
       console.error('Error loading initial data:', err);
+    }
+  },
+
+  async loadVatPolicyOptions() {
+    try {
+      const res = await fetch('/api/vat-policies/options');
+      if (!res.ok) return null;
+      const data = await res.json();
+      this.state.vatPolicies = Array.isArray(data?.policies) ? data.policies : [];
+      this.state.defaultVatPolicyId = data?.default_policy_id
+        || this.state.vatPolicies.find(p => p.is_default && p.is_active !== false)?.id
+        || null;
+      this.state.defaultVatResolution = data?.resolved_default || null;
+      if (typeof this.populateCustomerVatPolicySelect === 'function') this.populateCustomerVatPolicySelect();
+      if (typeof this.refreshCskhVatLabel === 'function') this.refreshCskhVatLabel();
+      return data;
+    } catch (e) {
+      console.error('Error loading VAT policy options:', e);
+      return null;
+    }
+  },
+
+  roundVatRateClient(val) {
+    if (val === undefined || val === null || val === '' || typeof val === 'boolean' || typeof val === 'object') return NaN;
+    const n = Number(val);
+    if (!Number.isFinite(n)) return NaN;
+    return Math.round(n * 100) / 100;
+  },
+
+  parseVatEffectiveMs(effectiveAt) {
+    if (effectiveAt === undefined || effectiveAt === null || (typeof effectiveAt === 'string' && effectiveAt.trim() === '')) {
+      return Date.now();
+    }
+    if (effectiveAt instanceof Date) {
+      const ms = effectiveAt.getTime();
+      return Number.isFinite(ms) ? Math.trunc(ms) : NaN;
+    }
+    if (typeof effectiveAt === 'number') {
+      return Number.isFinite(effectiveAt) ? Math.trunc(effectiveAt) : NaN;
+    }
+    if (typeof effectiveAt !== 'string') return NaN;
+    const raw = effectiveAt.trim();
+    const VN_OFFSET_MS = 7 * 3600 * 1000;
+    const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || (y % 400 === 0);
+    const dim = (y, m) => [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1] || 0;
+
+    const dOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    if (dOnly) {
+      const y = Number(dOnly[1]), m = Number(dOnly[2]), d = Number(dOnly[3]);
+      if (m < 1 || m > 12 || d < 1 || d > dim(y, m)) return NaN;
+      return Date.UTC(y, m - 1, d, 0, 0, 0, 0) - VN_OFFSET_MS;
+    }
+
+    const dt = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})?$/.exec(raw);
+    if (!dt) return NaN;
+    const y = Number(dt[1]), m = Number(dt[2]), d = Number(dt[3]);
+    const hh = Number(dt[4]), mm = Number(dt[5]), ss = dt[6] !== undefined ? Number(dt[6]) : 0;
+    const msPart = dt[7] !== undefined ? Number(dt[7].slice(0, 3).padEnd(3, '0')) : 0;
+    const tz = dt[8];
+    if (m < 1 || m > 12 || d < 1 || d > dim(y, m) || hh > 23 || mm > 59 || ss > 59) return NaN;
+
+    let offsetMin = 7 * 60;
+    if (tz) {
+      if (tz === 'Z' || tz === 'z') offsetMin = 0;
+      else {
+        const tp = /^([+-])(\d{2}):?(\d{2})$/.exec(tz);
+        if (!tp) return NaN;
+        const sign = tp[1] === '-' ? -1 : 1;
+        const oh = Number(tp[2]), om = Number(tp[3]);
+        if (oh > 23 || om > 59) return NaN;
+        offsetMin = sign * (oh * 60 + om);
+      }
+    }
+    return Date.UTC(y, m - 1, d, hh, mm, ss, msPart) - offsetMin * 60000;
+  },
+
+  formatVietnamDatetimeLocal(input) {
+    if (input === undefined || input === null || String(input).trim() === '') return '';
+    const ms = this.parseVatEffectiveMs(input);
+    if (!Number.isFinite(ms)) return '';
+    const d = new Date(ms + 7 * 3600 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  },
+
+  formatVietnamIsoClient(input = Date.now()) {
+    const ms = this.parseVatEffectiveMs(input);
+    if (!Number.isFinite(ms)) return null;
+    const d = new Date(ms + 7 * 3600 * 1000);
+    const pad = (n, len = 2) => String(n).padStart(len, '0');
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}.${pad(d.getUTCMilliseconds(), 3)}+07:00`;
+  },
+
+  toVietnamIsoFromInput(val) {
+    if (typeof val === 'number' || val instanceof Date) return this.formatVietnamIsoClient(val);
+    const raw = String(val || '').trim();
+    if (!raw) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw}T00:00:00.000+07:00`;
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/.test(raw)) return `${raw.replace(' ', 'T')}:00.000+07:00`;
+    if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}$/.test(raw)) return `${raw.replace(' ', 'T')}.000+07:00`;
+    return this.formatVietnamIsoClient(raw);
+  },
+
+  resolveVatLocal({ policyId, customerId, effectiveAt } = {}) {
+    const parsedMs = this.parseVatEffectiveMs(effectiveAt);
+    const effectiveMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+    const policies = Array.isArray(this.state.vatPolicies) ? this.state.vatPolicies : [];
+    const activePolicies = policies.filter(p => p && p.is_active !== false);
+
+    let selectedPolicy = null;
+    let policySource = 'DEFAULT';
+    let isCustomerSpecific = false;
+
+    const pid = policyId !== undefined && policyId !== null ? String(policyId).trim() : '';
+    if (pid) {
+      const explicit = activePolicies.find(p => p.id === pid);
+      if (explicit) {
+        selectedPolicy = explicit;
+        policySource = 'EXPLICIT';
+      }
+    }
+
+    if (!selectedPolicy && customerId) {
+      const cid = String(customerId).trim();
+      const cust = (this.state.customers || []).find(c => c.id === cid);
+      if (cust && cust.vat_policy_id) {
+        const custPolicy = activePolicies.find(p => p.id === String(cust.vat_policy_id).trim());
+        if (custPolicy) {
+          selectedPolicy = custPolicy;
+          policySource = 'CUSTOMER';
+          isCustomerSpecific = true;
+        }
+      }
+      if (!selectedPolicy && cust?.resolved_vat && Number.isFinite(Number(cust.resolved_vat.vat_rate)) && !effectiveAt && !activePolicies.length) {
+        return {
+          ...cust.resolved_vat,
+          vat_rate: this.roundVatRateClient(cust.resolved_vat.vat_rate)
+        };
+      }
+    }
+
+    if (!selectedPolicy && activePolicies.length) {
+      selectedPolicy = (this.state.defaultVatPolicyId && activePolicies.find(p => p.id === this.state.defaultVatPolicyId))
+        || activePolicies.find(p => p.is_default)
+        || activePolicies[0];
+      policySource = 'DEFAULT';
+    }
+
+    if (!selectedPolicy) {
+      const fallbackObj = this.state.defaultVatResolution || this.state.settings?.default_vat_policy || null;
+      const fallbackRate = Number.isFinite(Number(fallbackObj?.vat_rate))
+        ? this.roundVatRateClient(fallbackObj.vat_rate)
+        : (Number.isFinite(Number(this.state.settings?.default_vat_rate)) ? this.roundVatRateClient(this.state.settings.default_vat_rate) : 8);
+      return {
+        vat_rate: fallbackRate,
+        policy_id: fallbackObj?.policy_id || null,
+        policy_code: fallbackObj?.policy_code || null,
+        policy_name: fallbackObj?.policy_name || 'Mặc định hệ thống',
+        policy_source: fallbackObj?.policy_source || 'SYSTEM_FALLBACK',
+        is_customer_specific: false,
+        match_type: fallbackObj?.match_type || 'SYSTEM_FALLBACK',
+        matched_rule: fallbackObj?.matched_rule || null,
+        effective_at: this.formatVietnamIsoClient(effectiveMs),
+        effective_at_ms: effectiveMs
+      };
+    }
+
+    const rules = Array.isArray(selectedPolicy.rules) ? selectedPolicy.rules : [];
+    const getBoundMs = (r, key) => {
+      const msKey = `${key}_ms`;
+      if (r[msKey] !== undefined && r[msKey] !== null && r[msKey] !== '') {
+        const n = Number(r[msKey]);
+        return Number.isFinite(n) ? n : null;
+      }
+      if (r[key]) {
+        const parsed = this.parseVatEffectiveMs(r[key]);
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+      return null;
+    };
+
+    const matching = [];
+    for (const r of rules) {
+      if (!r || r.is_active === false || r.is_active === 0) continue;
+      const fromMs = getBoundMs(r, 'effective_from');
+      const toMs = getBoundMs(r, 'effective_to');
+      if (fromMs !== null && effectiveMs < fromMs) continue;
+      if (toMs !== null && effectiveMs >= toMs) continue;
+      matching.push({ raw: r, fromMs, toMs });
+    }
+
+    matching.sort((a, b) => {
+      const prioDiff = (Number(b.raw.priority) || 0) - (Number(a.raw.priority) || 0);
+      if (prioDiff !== 0) return prioDiff;
+      const aFrom = a.fromMs === null ? -Infinity : a.fromMs;
+      const bFrom = b.fromMs === null ? -Infinity : b.fromMs;
+      if (bFrom !== aFrom) return bFrom - aFrom;
+      const aBounded = a.toMs !== null ? 0 : 1;
+      const bBounded = b.toMs !== null ? 0 : 1;
+      if (aBounded !== bBounded) return aBounded - bBounded;
+      const aSpan = (a.fromMs !== null && a.toMs !== null) ? (a.toMs - a.fromMs) : Infinity;
+      const bSpan = (b.fromMs !== null && b.toMs !== null) ? (b.toMs - b.fromMs) : Infinity;
+      if (aSpan !== bSpan) return aSpan - bSpan;
+      const updCmp = String(b.raw.updated_at || '').localeCompare(String(a.raw.updated_at || ''));
+      if (updCmp !== 0) return updCmp;
+      const crtCmp = String(b.raw.created_at || '').localeCompare(String(a.raw.created_at || ''));
+      if (crtCmp !== 0) return crtCmp;
+      return String(a.raw.id || '').localeCompare(String(b.raw.id || ''));
+    });
+
+    if (matching.length > 0) {
+      const winner = matching[0].raw;
+      return {
+        vat_rate: this.roundVatRateClient(winner.vat_rate),
+        policy_id: selectedPolicy.id,
+        policy_code: selectedPolicy.code || null,
+        policy_name: selectedPolicy.name || '',
+        policy_source: policySource,
+        is_customer_specific: isCustomerSpecific,
+        match_type: 'RULE',
+        matched_rule: winner,
+        effective_at: this.formatVietnamIsoClient(effectiveMs),
+        effective_at_ms: effectiveMs
+      };
+    }
+
+    const fb = this.roundVatRateClient(selectedPolicy.fallback_rate);
+    return {
+      vat_rate: Number.isFinite(fb) ? fb : 8,
+      policy_id: selectedPolicy.id,
+      policy_code: selectedPolicy.code || null,
+      policy_name: selectedPolicy.name || '',
+      policy_source: policySource,
+      is_customer_specific: isCustomerSpecific,
+      match_type: 'POLICY_FALLBACK',
+      matched_rule: null,
+      effective_at: this.formatVietnamIsoClient(effectiveMs),
+      effective_at_ms: effectiveMs
+    };
+  },
+
+  setOrderVatRateSelect(rate) {
+    const sel = document.getElementById('form-order-vat-rate');
+    if (!sel) return;
+    const rounded = this.roundVatRateClient(rate);
+    const numRate = Number.isFinite(rounded) ? rounded : 8;
+    const opts = Array.from(sel.options || []);
+    const customOpt = opts.find(o => o.dataset && o.dataset.vatCustom === '1');
+    const match = opts.find(o => (!o.dataset || o.dataset.vatCustom !== '1') && Number(o.value) === numRate);
+    if (match) {
+      if (customOpt && customOpt.parentNode) customOpt.parentNode.removeChild(customOpt);
+      sel.value = match.value;
+      return;
+    }
+    const targetVal = String(numRate);
+    if (customOpt) {
+      customOpt.value = targetVal;
+      customOpt.textContent = `${targetVal}% (Theo chính sách / đơn)`;
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const opt = document.createElement('option');
+      opt.value = targetVal;
+      opt.textContent = `${targetVal}% (Theo chính sách / đơn)`;
+      if (opt.dataset) opt.dataset.vatCustom = '1';
+      sel.appendChild(opt);
+    }
+    sel.value = targetVal;
+  },
+
+  async loadReferrers() {
+    try {
+      const res = await fetch('/api/referrers');
+      if (!res.ok) return;
+      const data = await res.json();
+      this.state.referrers = Array.isArray(data.referrers) ? data.referrers : [];
+      this.state.commissionDefaults = {
+        default_referrer_commission_pct: Number(data.default_referrer_commission_pct ?? 5),
+        default_partner_commission_pct: Number(data.default_partner_commission_pct ?? 8)
+      };
+      if (window.ReferrerPicker && typeof window.ReferrerPicker.sync === 'function') {
+        window.ReferrerPicker.sync();
+      }
+    } catch (e) {
+      console.error('Error loading referrers:', e);
     }
   },
 
@@ -669,6 +961,9 @@ const App = {
   },
 
   closeModals() {
+    if (window.ReferrerPicker && typeof window.ReferrerPicker.closeAll === 'function') {
+      window.ReferrerPicker.closeAll();
+    }
     document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
   },
 

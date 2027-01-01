@@ -624,11 +624,18 @@ window.Portal = {
       }
 
       const vatRow = document.getElementById('wp-vat-row');
-      if (q.vat_amount > 0) {
-        vatRow.style.display = 'flex';
-        document.getElementById('wp-vat-amt').textContent = this.vnd(q.vat_amount);
-      } else {
-        vatRow.style.display = 'none';
+      const vatLabel = document.getElementById('wp-vat-label');
+      const vatRate = (q.vat_rate !== undefined && q.vat_rate !== null && Number.isFinite(Number(q.vat_rate)))
+        ? Number(q.vat_rate)
+        : 8;
+      if (vatLabel) vatLabel.textContent = `Thuế VAT (${vatRate}%):`;
+      if (vatRow) {
+        if (q.vat_amount > 0 || (q.input?.include_vat !== false && vatRate === 0 && q.vat_rate !== undefined)) {
+          vatRow.style.display = 'flex';
+          document.getElementById('wp-vat-amt').textContent = this.vnd(q.vat_amount || 0);
+        } else {
+          vatRow.style.display = 'none';
+        }
       }
 
       const methodBadge = document.getElementById('wp-method-badge');

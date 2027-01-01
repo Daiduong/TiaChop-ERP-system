@@ -5,6 +5,7 @@ const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const { requireRole } = require('./auth');
 const { resolveCustomerBankAccount } = require('./bank_accounts');
+const { resolveDefaultVatRate } = require('./vat_policies');
 const zaloPersonal = require('./zalo-personal');
 
 const router = express.Router();   // API nội bộ - được mount SAU requireAuth
@@ -550,14 +551,16 @@ router.get('/conversations/:id/customer-summary', (req, res) => {
     if (!conv || !conv.customer_id) {
       return res.json({
         linked: false,
-        resolved_bank_account: resolveCustomerBankAccount(null)
+        resolved_bank_account: resolveCustomerBankAccount(null),
+        resolved_vat: resolveDefaultVatRate()
       });
     }
-    const cust = db.prepare('SELECT id, code, name, phone, address, bank_account_id FROM customers WHERE id = ?').get(conv.customer_id);
+    const cust = db.prepare('SELECT id, code, name, phone, address, bank_account_id, vat_policy_id FROM customers WHERE id = ?').get(conv.customer_id);
     if (!cust) {
       return res.json({
         linked: false,
-        resolved_bank_account: resolveCustomerBankAccount(null)
+        resolved_bank_account: resolveCustomerBankAccount(null),
+        resolved_vat: resolveDefaultVatRate()
       });
     }
 
@@ -584,7 +587,8 @@ router.get('/conversations/:id/customer-summary', (req, res) => {
       total_revenue: Math.round(Number(agg.total_revenue) || 0),
       total_debt: Math.round(Number(agg.total_debt) || 0),
       recent_orders: recentOrders,
-      resolved_bank_account: resolveCustomerBankAccount(cust)
+      resolved_bank_account: resolveCustomerBankAccount(cust),
+      resolved_vat: resolveDefaultVatRate({ customerOrId: cust })
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -751,7 +755,41 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
     throw new Error('Chưa có đơn giá / tổng tiền hợp lệ để tạo báo giá & mã VietQR.');
   }
 
-  const vatRate = Number(payload.vat_rate) === 8 ? 8 : 0;
+  const isRateOmitted = payload.vat_rate === undefined || payload.vat_rate === null || (typeof payload.vat_rate === 'string' && payload.vat_rate.trim() === '');
+  const rawPolicyId = (payload.vat_policy_id !== undefined && payload.vat_policy_id !== null && String(payload.vat_policy_id).trim() !== '')
+    ? String(payload.vat_policy_id).trim()
+    : undefined;
+  const rawEffectiveAt = (payload.effective_at !== undefined && payload.effective_at !== null && String(payload.effective_at).trim() !== '')
+    ? payload.effective_at
+    : undefined;
+
+  const vatResolution = resolveDefaultVatRate({
+    customerOrId: conv.customer_id || null,
+    policyId: rawPolicyId,
+    effectiveAt: rawEffectiveAt,
+    strictPolicy: true
+  });
+
+  let vatRate;
+  if (isRateOmitted) {
+    vatRate = vatResolution.vat_rate;
+  } else {
+    if (typeof payload.vat_rate === 'boolean' || typeof payload.vat_rate === 'object') {
+      const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+      err.statusCode = 400;
+      throw err;
+    }
+    const numRate = Number(payload.vat_rate);
+    if (!Number.isFinite(numRate) || numRate < 0 || numRate > 100) {
+      const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+      err.statusCode = 400;
+      throw err;
+    }
+    vatRate = Math.round(numRate * 100) / 100;
+  }
+  const vatPolicyId = rawPolicyId || vatResolution.policy_id || null;
+  const vatEffectiveAt = vatResolution.effective_at;
+
   const vatAmount = Math.round((totalSellingRaw * vatRate) / 100);
   const grandTotal = totalSellingRaw + vatAmount;
   const totalCost = normalizedItems.reduce((s, it) => s + it.total_cost, 0);
@@ -761,8 +799,20 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
 
   const docType = payload.doc_type === 'ORDER' ? 'ORDER' : 'QUOTE';
   const prefix = docType === 'ORDER' ? 'DH' : 'BG';
-  const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const orderCode = `${prefix}_${String(Date.now()).slice(-8)}`;
+  const orderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const orderStamp = `${prefix}_${String(Date.now()).slice(-8)}`;
+  let orderCode = orderStamp;
+  if (db.prepare('SELECT 1 FROM orders WHERE code = ?').get(orderCode)) {
+    let found = null;
+    for (let i = 0; i < 50; i++) {
+      const candidate = `${orderStamp}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(candidate)) {
+        found = candidate;
+        break;
+      }
+    }
+    orderCode = found || `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  }
   const initialStatus = docType === 'ORDER' ? 'ORDER_CONFIRMED' : 'QUOTE_SENT';
 
   let customerId = conv.customer_id || null;
@@ -775,8 +825,11 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
         if (byPhone) customerId = byPhone.id;
       }
       if (!customerId) {
-        customerId = `cust_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-        const custCode = `KH_${String(Date.now()).slice(-6)}`;
+        customerId = `cust_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        let custCode = `KH_${String(Date.now()).slice(-6)}`;
+        if (db.prepare('SELECT 1 FROM customers WHERE code = ?').get(custCode)) {
+          custCode = `KH_${String(Date.now()).slice(-6)}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        }
         db.prepare(`
           INSERT INTO customers (id, code, name, phone, address, customer_group, notes)
           VALUES (?, ?, ?, ?, ?, 'RETAIL', ?)
@@ -796,13 +849,13 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
     db.prepare(`
       INSERT INTO orders (
         id, code, type, customer_id, status,
-        vat_rate, vat_amount, discount_amount, shipping_fee, shipping_payer,
+        vat_rate, vat_amount, vat_policy_id, vat_effective_at, discount_amount, shipping_fee, shipping_payer,
         total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
         payment_status, recipient_name, recipient_phone, shipping_address, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'CUSTOMER', ?, ?, ?, 0, ?, 'UNPAID', ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'CUSTOMER', ?, ?, ?, 0, ?, 'UNPAID', ?, ?, ?, ?)
     `).run(
       orderId, orderCode, docType, customerId, initialStatus,
-      vatRate, vatAmount,
+      vatRate, vatAmount, vatPolicyId, vatEffectiveAt,
       grandTotal, totalCost, grossProfit, grandTotal,
       String(conv.sender_name || '').trim(),
       String(payload.customer_phone || conv.sender_phone || '').trim(),
@@ -865,6 +918,8 @@ function createQuoteAndVietQrForConversation(conv, payload = {}, actor = 'AI Sal
     total_selling: totalSellingRaw,
     vat_rate: vatRate,
     vat_amount: vatAmount,
+    vat_policy_id: vatPolicyId,
+    vat_effective_at: vatEffectiveAt,
     grand_total: grandTotal,
     deposit_percent: depositPercent,
     qr_amount: qrAmount,
@@ -957,7 +1012,7 @@ router.post('/conversations/:id/ai-quote-vietqr', async (req, res) => {
 
     res.json({ success: true, ...result, status: sendStatus, warning });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 

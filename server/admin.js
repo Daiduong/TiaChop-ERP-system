@@ -17,6 +17,19 @@ const {
   setDefaultCompanyBankAccount,
   deleteCompanyBankAccount
 } = require('./bank_accounts');
+const {
+  ensureVatPoliciesSeeded,
+  resolveDefaultVatRate,
+  listVatPolicies,
+  getVatPolicyById,
+  createVatPolicy,
+  updateVatPolicy,
+  setDefaultVatPolicy,
+  deleteVatPolicy,
+  createVatPolicyRule,
+  updateVatPolicyRule,
+  deleteVatPolicyRule
+} = require('./vat_policies');
 
 const SIGN_UPLOAD_DIR = path.join(__dirname, '..', 'public', 'uploads', 'signatures');
 if (!fs.existsSync(SIGN_UPLOAD_DIR)) fs.mkdirSync(SIGN_UPLOAD_DIR, { recursive: true });
@@ -90,6 +103,7 @@ const DEFAULT_SETTINGS = {
   }
 
   ensureCompanyBankAccountsSeeded();
+  ensureVatPoliciesSeeded();
 })();
 
 const safeUser = u => { const { password_hash, ...rest } = u; return rest; };
@@ -235,6 +249,152 @@ router.delete('/bank-accounts/:id', requireRole('ADMIN'), (req, res) => {
 });
 
 // ==========================================
+// CHÍNH SÁCH % VAT THEO NGÀY GIỜ (VAT POLICIES)
+// ==========================================
+router.get('/vat-policies', requireRole('ADMIN'), (req, res) => {
+  try {
+    const effectiveAt = req.query?.effective_at;
+    const policies = listVatPolicies({ includeRules: true, withCounts: true, effectiveAt });
+    const def = policies.find(p => p.is_active && p.is_default) || null;
+    res.json({
+      policies,
+      default_policy_id: def ? def.id : null
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/vat-policies', requireRole('ADMIN'), (req, res) => {
+  try {
+    const policy = createVatPolicy(req.body || {});
+    logAudit(req, {
+      action: 'VAT_POLICY_CREATED',
+      entity_type: 'VAT_POLICY',
+      entity_id: policy.id,
+      entity_code: policy.code,
+      summary: `Tạo chính sách VAT ${policy.name} (${policy.code}), mặc định fallback ${policy.fallback_rate}%${policy.is_default ? ' [Mặc định]' : ''}`,
+      new_value: policy
+    });
+    res.status(201).json({ success: true, policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.put('/vat-policies/:id', requireRole('ADMIN'), (req, res) => {
+  try {
+    const before = getVatPolicyById(req.params.id, { includeRules: false });
+    if (!before) return res.status(404).json({ error: 'Không tìm thấy chính sách VAT' });
+    const policy = updateVatPolicy(req.params.id, req.body || {});
+    logAudit(req, {
+      action: 'VAT_POLICY_UPDATED',
+      entity_type: 'VAT_POLICY',
+      entity_id: policy.id,
+      entity_code: policy.code,
+      summary: `Cập nhật chính sách VAT ${policy.name} (${policy.code}), fallback ${policy.fallback_rate}%`,
+      old_value: before,
+      new_value: policy
+    });
+    res.json({ success: true, policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/vat-policies/:id/set-default', requireRole('ADMIN'), (req, res) => {
+  try {
+    const policy = setDefaultVatPolicy(req.params.id);
+    if (!policy) return res.status(404).json({ error: 'Không tìm thấy chính sách VAT' });
+    logAudit(req, {
+      action: 'VAT_POLICY_SET_DEFAULT',
+      entity_type: 'VAT_POLICY',
+      entity_id: policy.id,
+      entity_code: policy.code,
+      summary: `Đặt chính sách VAT mặc định hệ thống: ${policy.name} (${policy.code})`,
+      new_value: policy
+    });
+    res.json({ success: true, policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.delete('/vat-policies/:id', requireRole('ADMIN'), (req, res) => {
+  try {
+    const result = deleteVatPolicy(req.params.id);
+    if (!result) return res.status(404).json({ error: 'Không tìm thấy chính sách VAT' });
+    logAudit(req, {
+      action: 'VAT_POLICY_DELETED',
+      entity_type: 'VAT_POLICY',
+      entity_id: req.params.id,
+      entity_code: result.deleted.code,
+      summary: `Xóa chính sách VAT ${result.deleted.name} (${result.deleted.code}) (gỡ khỏi ${result.unassigned_customers_count} khách hàng)`,
+      old_value: result.deleted
+    });
+    res.json({ success: true, unassigned_customers_count: result.unassigned_customers_count });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/vat-policies/:policyId/rules', requireRole('ADMIN'), (req, res) => {
+  try {
+    const result = createVatPolicyRule(req.params.policyId, req.body || {});
+    if (!result) return res.status(404).json({ error: 'Không tìm thấy chính sách VAT' });
+    logAudit(req, {
+      action: 'VAT_POLICY_RULE_CREATED',
+      entity_type: 'VAT_POLICY_RULE',
+      entity_id: result.rule.id,
+      entity_code: result.policy.code,
+      summary: `Thêm quy tắc VAT ${result.rule.vat_rate}% cho chính sách ${result.policy.code} (${result.rule.effective_from || '∞'} → ${result.rule.effective_to || '∞'})`,
+      new_value: result.rule
+    });
+    res.status(201).json({ success: true, rule: result.rule, policy: result.policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.put('/vat-policies/:policyId/rules/:ruleId', requireRole('ADMIN'), (req, res) => {
+  try {
+    const before = db.prepare('SELECT * FROM vat_policy_rules WHERE id = ? AND policy_id = ?').get(req.params.ruleId, req.params.policyId);
+    const result = updateVatPolicyRule(req.params.policyId, req.params.ruleId, req.body || {});
+    if (!result) return res.status(404).json({ error: 'Không tìm thấy quy tắc VAT thuộc chính sách này' });
+    logAudit(req, {
+      action: 'VAT_POLICY_RULE_UPDATED',
+      entity_type: 'VAT_POLICY_RULE',
+      entity_id: result.rule.id,
+      entity_code: result.policy.code,
+      summary: `Cập nhật quy tắc VAT ${result.rule.vat_rate}% cho chính sách ${result.policy.code}`,
+      old_value: before || null,
+      new_value: result.rule
+    });
+    res.json({ success: true, rule: result.rule, policy: result.policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.delete('/vat-policies/:policyId/rules/:ruleId', requireRole('ADMIN'), (req, res) => {
+  try {
+    const result = deleteVatPolicyRule(req.params.policyId, req.params.ruleId);
+    if (!result) return res.status(404).json({ error: 'Không tìm thấy quy tắc VAT thuộc chính sách này' });
+    logAudit(req, {
+      action: 'VAT_POLICY_RULE_DELETED',
+      entity_type: 'VAT_POLICY_RULE',
+      entity_id: req.params.ruleId,
+      entity_code: result.policy.code,
+      summary: `Xóa quy tắc VAT ${result.deleted.vat_rate}% khỏi chính sách ${result.policy.code}`,
+      old_value: result.deleted
+    });
+    res.json({ success: true, policy: result.policy });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// ==========================================
 // SETTINGS (THÔNG TIN MẪU IN)
 // ==========================================
 router.get('/settings', (req, res) => {
@@ -248,6 +408,9 @@ router.get('/settings', (req, res) => {
     out.bank_account = defaultBank.account_no;
     out.bank_holder = defaultBank.account_holder;
   }
+  const defaultVat = resolveDefaultVatRate();
+  out.default_vat_policy = defaultVat;
+  out.default_vat_rate = defaultVat.vat_rate;
   res.json(out);
 });
 

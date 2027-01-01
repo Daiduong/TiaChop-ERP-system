@@ -6,6 +6,7 @@ const { db } = require('./db');
 const { requireRole } = require('./auth');
 const { calculateOptimalPrice } = require('./pricing');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
+const { resolveDefaultVatRate } = require('./vat_policies');
 
 const ALLOWED_MODELS = [
   'gemini-4-hydrogen',
@@ -333,11 +334,16 @@ function computeAutoPrice(extracted, customerId = null) {
 
     const totalSelling = Math.round(Number(calc?.suggestedSellingPrice || 0));
     if (calc && totalSelling > 0) {
-      const vatAmount = Math.round(totalSelling * 0.08);
+      const vatRes = resolveDefaultVatRate({ customerOrId: customerId || null });
+      const vatRate = vatRes.vat_rate;
+      const vatAmount = Math.round((totalSelling * vatRate) / 100);
       return {
         total_selling: totalSelling,
+        vat_rate: vatRate,
         vat_amount: vatAmount,
         final_total_with_vat: totalSelling + vatAmount,
+        vat_policy_id: vatRes.policy_id,
+        vat_policy_name: vatRes.policy_name,
         unit_price: Math.round(calc.unitPrice || (totalSelling / qty)),
         total_cost: Math.round(calc.totalCost || 0),
         unit_cost: Math.round(calc.unitCost || 0),
@@ -491,6 +497,11 @@ QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file 
 
     const { getPortalDeliveryConfig } = require('./tiers');
     const pdCfg = getPortalDeliveryConfig();
+    const vatRes = resolveDefaultVatRate({ customerOrId: options.customerId || null });
+    parsed.vat_rate = vatRes.vat_rate;
+    parsed.vat_policy_id = vatRes.policy_id;
+    parsed.vat_policy_name = vatRes.policy_name;
+
     let sumSelling = 0;
     let sumVat = 0;
     let anyRush = !!parsed.is_rush;
@@ -508,6 +519,7 @@ QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file 
       const pr = parsed.detected ? computeAutoPrice(itemObj, options.customerId || null) : null;
       if (pr) {
         itemObj.estimated_total = pr.total_selling;
+        itemObj.estimated_vat_rate = pr.vat_rate;
         itemObj.estimated_vat = pr.vat_amount;
         itemObj.estimated_total_with_vat = pr.final_total_with_vat;
         itemObj.estimated_unit_price = pr.unit_price;
@@ -548,6 +560,7 @@ QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file 
       }
 
       if (parsed.reply_draft && !/\d[.,]\d{3}/.test(parsed.reply_draft)) {
+        const vatRate = vatRes.vat_rate;
         if (enrichedItems.length > 1) {
           const itemLines = enrichedItems.map((it, idx) => {
             const pTxt = it.estimated_total > 0
@@ -555,14 +568,20 @@ QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file 
               : '(đang kiểm tra giá)';
             return `${idx + 1}. ${it.product_name} (${Number(it.quantity || 0).toLocaleString('vi-VN')} ${it.unit}${it.calc_specs || it.specs ? ` — ${it.calc_specs || it.specs}` : ''}): ${pTxt}`;
           }).join('\n');
-          parsed.reply_draft += `\n\n💰 Báo giá chi tiết theo hệ thống In Tia Chớp (${enrichedItems.length} hạng mục):\n${itemLines}\n• Tổng tiền hàng (chưa VAT): ${formatVnd(sumSelling)}\n• Thuế VAT (8%): ${formatVnd(sumVat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(sumSelling + sumVat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
+          const vatBlock = vatRate > 0
+            ? `• Thuế VAT (${vatRate}%): ${formatVnd(sumVat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(sumSelling + sumVat)}`
+            : `• Thuế VAT: 0% (Không tính VAT)\n• Tổng thanh toán: ${formatVnd(sumSelling)}`;
+          parsed.reply_draft += `\n\n💰 Báo giá chi tiết theo hệ thống In Tia Chớp (${enrichedItems.length} hạng mục):\n${itemLines}\n• Tổng tiền hàng (chưa VAT): ${formatVnd(sumSelling)}\n${vatBlock}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
         } else {
           const one = enrichedItems[0];
           const methodLabel = one.calc_group === 'OFFSET' ? 'In Offset công nghiệp' : (one.calc_group === 'DIGITAL' ? 'In Nhanh KTS' : 'In Quảng Cáo');
           const tierNote = (one.billed_qty && one.billed_qty > one.quantity)
             ? ` (tối ưu theo nấc ${one.billed_qty.toLocaleString('vi-VN')} ${one.unit})`
             : '';
-          parsed.reply_draft += `\n\n💰 Báo giá theo hệ thống In Tia Chớp (${methodLabel}${tierNote}):\n• ${one.product_name} — ${one.calc_specs || one.specs || ''}\n• Số lượng: ${Number(one.quantity).toLocaleString('vi-VN')} ${one.unit}\n• Đơn giá: ${formatVnd(one.estimated_unit_price)} / ${one.unit}\n• Thành tiền (chưa VAT): ${formatVnd(one.estimated_total)}\n• Thuế VAT (8%): ${formatVnd(one.estimated_vat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(one.estimated_total_with_vat)}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
+          const vatBlock = vatRate > 0
+            ? `• Thuế VAT (${vatRate}%): ${formatVnd(one.estimated_vat)}\n• Tổng thanh toán (gồm VAT): ${formatVnd(one.estimated_total_with_vat)}`
+            : `• Thuế VAT: 0% (Không tính VAT)\n• Tổng thanh toán: ${formatVnd(one.estimated_total)}`;
+          parsed.reply_draft += `\n\n💰 Báo giá theo hệ thống In Tia Chớp (${methodLabel}${tierNote}):\n• ${one.product_name} — ${one.calc_specs || one.specs || ''}\n• Số lượng: ${Number(one.quantity).toLocaleString('vi-VN')} ${one.unit}\n• Đơn giá: ${formatVnd(one.estimated_unit_price)} / ${one.unit}\n• Thành tiền (chưa VAT): ${formatVnd(one.estimated_total)}\n${vatBlock}\n⏱ Thời gian giao dự kiến: ${leadText} kể từ ngày chốt đơn & duyệt file.`;
         }
       }
     }

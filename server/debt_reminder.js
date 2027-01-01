@@ -4,6 +4,7 @@ const router = express.Router();
 const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
 const { requireRole } = require('./auth');
+const { resolveDefaultVatRate } = require('./vat_policies');
 
 const ALLOWED_REMINDER_DAYS = [0, 7, 15, 30];
 
@@ -543,10 +544,13 @@ async function runDailyPaymentInvoiceReport({ force = false, dateIso = null } = 
   ];
 
   if (data.paid_today.length > 0) {
+    const defaultVatRate = resolveDefaultVatRate().vat_rate;
     lines.push(`\n✅ <b>1. ĐƠN HÀNG ĐÃ NHẬN TIỀN HÔM NAY (${data.paid_today.length} đơn):</b>`);
     data.paid_today.slice(0, 20).forEach((o, idx) => {
+      const displayVatRate = Number(o.vat_rate) > 0 ? Number(o.vat_rate) : defaultVatRate;
+      const vatPctLabel = displayVatRate > 0 ? ` (${displayVatRate}%)` : '';
       const invBadge = o.needs_invoice
-        ? `🚨 <b>CHƯA XUẤT HĐ VAT (${o.vat_rate || 8}%)</b>`
+        ? `🚨 <b>CHƯA XUẤT HĐ VAT${vatPctLabel}</b>`
         : (o.is_invoiced ? `✅ Đã xuất HĐ: <code>${escHtml(o.vat_invoice_no || 'Đã xuất')}</code>` : '⚪ Không VAT');
       const payBadge = o.payment_status === 'PAID' ? 'Đã TT đủ' : `Còn nợ ${formatVnd(o.remaining_amount)}`;
       lines.push(

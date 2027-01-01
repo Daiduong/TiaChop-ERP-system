@@ -8,6 +8,7 @@ const { calculateOptimalPrice } = require('./pricing');
 const { buildVietQrInfo } = require('./autopilot');
 const { logAudit } = require('./audit');
 const { decryptSecret } = require('./crypto_vault');
+const { resolveDefaultVatRate } = require('./vat_policies');
 
 async function notifyTelegramPartner(text) {
   try {
@@ -223,7 +224,9 @@ router.post('/quote', requirePartnerAuth, (req, res) => {
   try {
     const calc = calculateOptimalPrice(db, req.body || {});
     const subtotal = Math.round(Number(calc.suggestedSellingPrice) || 0);
-    const vatAmount = Math.round(subtotal * 0.08);
+    const vatRes = resolveDefaultVatRate({ effectiveAt: Date.now() });
+    const vatRate = vatRes.vat_rate;
+    const vatAmount = Math.round(subtotal * vatRate / 100);
     const finalTotal = subtotal + vatAmount;
     const commPct = Number(req.partner.commission_pct) || 0;
     const commAmount = Math.round(subtotal * commPct / 100);
@@ -236,8 +239,13 @@ router.post('/quote', requirePartnerAuth, (req, res) => {
       unit: calc.baseUnit,
       specs: calc.specs,
       subtotal,
-      vat_rate: 8,
+      vat_rate: vatRate,
       vat_amount: vatAmount,
+      vat_policy: {
+        id: vatRes.policy_id,
+        code: vatRes.policy_code,
+        name: vatRes.policy_name
+      },
       final_total: finalTotal,
       unit_price: Math.round(subtotal / Math.max(1, calc.quantity)),
       commission_pct: commPct,
@@ -248,6 +256,36 @@ router.post('/quote', requirePartnerAuth, (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
+
+function generateUniquePartnerOrderCode(prefix = 'DH') {
+  const base = `${prefix}_${Date.now().toString().slice(-8)}`;
+  if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(base)) return base;
+  for (let i = 0; i < 50; i++) {
+    const candidate = `${base}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(candidate)) return candidate;
+  }
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function generateUniqueCustomerCode() {
+  const base = `KH${Date.now().toString().slice(-4)}`;
+  if (!db.prepare('SELECT 1 FROM customers WHERE code = ?').get(base)) return base;
+  for (let i = 0; i < 50; i++) {
+    const candidate = `${base}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    if (!db.prepare('SELECT 1 FROM customers WHERE code = ?').get(candidate)) return candidate;
+  }
+  return `KH${Date.now()}_${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function findCustomerByNormalizedPhone(phone) {
+  const norm = String(phone || '').replace(/[\s\-.]+/g, '').trim();
+  if (!norm) return null;
+  return db.prepare(`
+    SELECT * FROM customers
+    WHERE REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '.', '') = ?
+    LIMIT 1
+  `).get(norm) || null;
+}
 
 // ==========================================
 // 3. ĐẶT IN HỘ KHÁCH HÀNG + GHI NHẬN % HOA HỒNG TỰ ĐỘNG VÀO ERP
@@ -264,8 +302,6 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
 
     const calc = calculateOptimalPrice(db, b.pricing_input || b);
     const subtotal = Math.round(Number(calc.suggestedSellingPrice) || 0);
-    const vatAmount = Math.round(subtotal * 0.08);
-    const grandTotal = subtotal + vatAmount;
     const qty = Math.max(1, Number(calc.quantity) || 1);
     const totalCost = Math.round(Number(calc.totalCost) || 0);
     const unitCost = Math.round(Number(calc.unitCost) || (totalCost / qty));
@@ -275,11 +311,11 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
     const commPct = Number(partner.commission_pct) || 0;
     const commAmount = Math.round(subtotal * commPct / 100);
 
-    // Tìm hoặc tạo khách hàng trong ERP
-    let cust = clientPhone ? db.prepare('SELECT * FROM customers WHERE phone = ?').get(clientPhone) : null;
+    // Tìm hoặc tạo khách hàng trong ERP TRƯỚC khi tính VAT (để áp dụng chính sách VAT riêng của khách nếu có)
+    let cust = findCustomerByNormalizedPhone(clientPhone);
     if (!cust) {
-      const custId = `kh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const custCode = `KH${Date.now().toString().slice(-4)}`;
+      const custId = `kh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const custCode = generateUniqueCustomerCode();
       db.prepare(`
         INSERT INTO customers (id, code, name, phone, address, customer_group, referrer_name, referrer_phone, default_commission_pct)
         VALUES (?, ?, ?, ?, ?, 'RETAIL', ?, ?, ?)
@@ -287,13 +323,14 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
       cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(custId);
     }
 
-    const orderId = `dh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    let code = `DH_${Date.now().toString().slice(-8)}`;
-    for (let i = 0; i < 5; i++) {
-      if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(code)) break;
-      code = `DH_${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}`;
-    }
-    const itemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const vatRes = resolveDefaultVatRate({ customerOrId: cust, effectiveAt: Date.now() });
+    const vatRate = vatRes.vat_rate;
+    const vatAmount = Math.round(subtotal * vatRate / 100);
+    const grandTotal = subtotal + vatAmount;
+
+    const orderId = `dh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const code = generateUniquePartnerOrderCode('DH');
+    const itemId = `item_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const supMap = { OFFSET: 'ncc_thanhdanh', DIGITAL: 'ncc_ngocminh', LARGE_FORMAT: 'ncc_sackim', DOCUMENT_SPIRAL: 'ncc_ttl' };
     const sizeText = calc.group === 'DOCUMENT_SPIRAL'
       ? String(b.size || 'A4')
@@ -305,13 +342,13 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
     db.transaction(() => {
       db.prepare(`
         INSERT INTO orders (
-          id, code, type, customer_id, status, shipping_address, vat_rate, vat_amount,
+          id, code, type, customer_id, status, shipping_address, vat_rate, vat_amount, vat_policy_id, vat_effective_at,
           discount_amount, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
           payment_status, notes, created_by, partner_id, referrer_name, referrer_phone,
           commission_pct, commission_amount, commission_status
-        ) VALUES (?, ?, 'ORDER', ?, 'PENDING_REVIEW', ?, 8, ?, 0, ?, ?, ?, 0, ?, 'UNPAID', ?, ?, ?, ?, ?, ?, ?, 'UNPAID')
+        ) VALUES (?, ?, 'ORDER', ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?, 'UNPAID', ?, ?, ?, ?, ?, ?, ?, 'UNPAID')
       `).run(
-        orderId, code, cust.id, shippingAddress, vatAmount,
+        orderId, code, cust.id, shippingAddress, vatRate, vatAmount, vatRes.policy_id, vatRes.effective_at,
         grandTotal, totalCost, grossProfit, grandTotal,
         `[Cổng Đối Tác: ${partner.name}]${notes ? ' ' + notes : ''}`,
         `Đối tác: ${partner.name}`, partner.id, partner.name, partner.phone, commPct, commAmount
@@ -360,6 +397,8 @@ router.post('/orders', requirePartnerAuth, (req, res) => {
       success: true,
       order_id: orderId,
       order_code: code,
+      vat_rate: vatRate,
+      vat_amount: vatAmount,
       grand_total: grandTotal,
       commission_amount: commAmount,
       vietqr
@@ -394,10 +433,10 @@ router.post('/custom-requests', requirePartnerAuth, (req, res) => {
     const commPct = Number(partner.commission_pct) || 0;
 
     // Tìm hoặc tạo khách hàng trong ERP
-    let cust = clientPhone ? db.prepare('SELECT * FROM customers WHERE phone = ?').get(clientPhone) : null;
+    let cust = findCustomerByNormalizedPhone(clientPhone);
     if (!cust) {
-      const custId = `kh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const custCode = `KH${Date.now().toString().slice(-4)}`;
+      const custId = `kh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const custCode = generateUniqueCustomerCode();
       db.prepare(`
         INSERT INTO customers (id, code, name, phone, address, customer_group, referrer_name, referrer_phone, default_commission_pct)
         VALUES (?, ?, ?, ?, ?, 'RETAIL', ?, ?, ?)
@@ -405,9 +444,9 @@ router.post('/custom-requests', requirePartnerAuth, (req, res) => {
       cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(custId);
     }
 
-    const orderId = `bg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const code = `BG_${Date.now().toString().slice(-8)}`;
-    const itemId = `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const orderId = `bg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const code = generateUniquePartnerOrderCode('BG');
+    const itemId = `item_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const specParts = [
       description,
       budget ? `Ngân sách dự kiến: ${budget}` : '',
@@ -421,16 +460,18 @@ router.post('/custom-requests', requirePartnerAuth, (req, res) => {
       notes ? `Ghi chú thêm: ${notes}` : ''
     ].filter(Boolean).join('\n');
 
+    const vatRes = resolveDefaultVatRate({ customerOrId: cust, effectiveAt: Date.now() });
+
     db.transaction(() => {
       db.prepare(`
         INSERT INTO orders (
-          id, code, type, customer_id, status, delivery_date, shipping_address, vat_rate, vat_amount,
+          id, code, type, customer_id, status, delivery_deadline, shipping_address, vat_rate, vat_amount, vat_policy_id, vat_effective_at,
           discount_amount, total_selling, total_cost, gross_profit, deposit_amount, remaining_amount,
           payment_status, notes, created_by, partner_id, referrer_name, referrer_phone,
           commission_pct, commission_amount, commission_status
-        ) VALUES (?, ?, 'QUOTE', ?, 'PENDING_REVIEW', ?, ?, 8, 0, 0, 0, 0, 0, 0, 0, 'UNPAID', ?, ?, ?, ?, ?, ?, 0, 'UNPAID')
+        ) VALUES (?, ?, 'QUOTE', ?, 'PENDING_REVIEW', ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 'UNPAID', ?, ?, ?, ?, ?, ?, 0, 'UNPAID')
       `).run(
-        orderId, code, cust.id, deadline || null, shippingAddress,
+        orderId, code, cust.id, deadline || null, shippingAddress, vatRes.vat_rate, vatRes.policy_id, vatRes.effective_at,
         fullNotes, `Đối tác: ${partner.name}`, partner.id, partner.name, partner.phone, commPct
       );
 

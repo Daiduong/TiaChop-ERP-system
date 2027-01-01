@@ -95,13 +95,78 @@ Object.assign(App, {
     hint.innerHTML = `⚠️ Tài khoản được chọn trước đây${inactive ? ` (${esc(inactive.bank_name)} • ${esc(inactive.account_no)})` : ''} hiện đang <strong>ngừng sử dụng</strong>. Các chứng từ &amp; VietQR hiện tại đang tự động fallback về tài khoản mặc định${defAcc?.account_no ? ` (${esc(defAcc.bank_code || defAcc.bank_name)} • ${esc(defAcc.account_no)})` : ''}. Hãy chọn tài khoản mặc định hoặc tài khoản khác đang hoạt động.`;
   },
 
+  populateCustomerVatPolicySelect(selectedId = undefined, selectedInactivePolicy = null) {
+    const sel = document.getElementById('cust-vat-policy-id');
+    if (!sel) return;
+    const esc = (s) => this.escapeHtml(s);
+    const policies = Array.isArray(this.state.vatPolicies) ? this.state.vatPolicies.filter(p => p && p.is_active !== false) : [];
+    const defRes = (typeof this.resolveVatLocal === 'function') ? this.resolveVatLocal({}) : (this.state.defaultVatResolution || null);
+    const defLabel = defRes && defRes.policy_name
+      ? `⭐ Dùng chính sách VAT mặc định (${defRes.policy_name} • hiện tại ${defRes.vat_rate}%)`
+      : '⭐ Dùng chính sách VAT mặc định của hệ thống';
+
+    const targetVal = selectedId !== undefined ? (selectedId || '') : (sel.value || '');
+    let optsHtml = `<option value="">${esc(defLabel)}</option>` +
+      policies.map(p => {
+        const curRate = p.current_resolved?.vat_rate ?? p.fallback_rate;
+        const prefix = p.is_default ? '⭐ ' : '🧾 ';
+        return `<option value="${esc(p.id)}">${prefix}${esc(p.name)} (${esc(p.code)}) • Hiện tại ${curRate}%</option>`;
+      }).join('');
+
+    if (targetVal && !policies.some(p => p.id === targetVal)) {
+      const inactive = selectedInactivePolicy && selectedInactivePolicy.id === targetVal ? selectedInactivePolicy : null;
+      const inactiveDesc = inactive
+        ? `⚠️ ${inactive.name} (${inactive.code}) [Ngừng dùng — đang fallback về mặc định]`
+        : `⚠️ Chính sách cũ (${targetVal}) [Ngừng dùng — đang fallback về mặc định]`;
+      optsHtml += `<option value="${esc(targetVal)}">${esc(inactiveDesc)}</option>`;
+    }
+
+    sel.innerHTML = optsHtml;
+    sel.value = targetVal;
+    this._editingInactiveVatPolicy = (selectedInactivePolicy && selectedInactivePolicy.is_active === false) ? selectedInactivePolicy : null;
+    this.onCustomerVatPolicyChange();
+  },
+
+  onCustomerVatPolicyChange() {
+    const sel = document.getElementById('cust-vat-policy-id');
+    const hint = document.getElementById('cust-vat-policy-hint');
+    if (!sel || !hint) return;
+    const esc = (s) => this.escapeHtml(s);
+    const val = sel.value || '';
+    const policies = Array.isArray(this.state.vatPolicies) ? this.state.vatPolicies.filter(p => p && p.is_active !== false) : [];
+    const defRes = (typeof this.resolveVatLocal === 'function') ? this.resolveVatLocal({}) : null;
+
+    if (!val) {
+      hint.style.color = 'var(--text-muted)';
+      hint.innerHTML = defRes
+        ? `Đang áp dụng chính sách mặc định hệ thống: <strong>${esc(defRes.policy_name || 'Mặc định')}</strong> (hiện tại <strong>${defRes.vat_rate}%</strong>). Khi hệ thống thay đổi chính sách/lịch ngày giờ, khách tự cập nhật theo.`
+        : 'Khách sẽ tự động áp dụng chính sách % VAT mặc định của hệ thống.';
+      return;
+    }
+
+    const match = policies.find(p => p.id === val);
+    if (match) {
+      const res = (typeof this.resolveVatLocal === 'function') ? this.resolveVatLocal({ policyId: match.id }) : null;
+      const rate = res?.vat_rate ?? match.current_resolved?.vat_rate ?? match.fallback_rate;
+      const rulesCount = Array.isArray(match.rules) ? match.rules.length : 0;
+      hint.style.color = 'var(--primary-light)';
+      hint.innerHTML = `✅ Thuế suất hiện tại: <strong>${rate}%</strong> (${esc(match.name)} • Fallback ${match.fallback_rate}%${rulesCount ? ` • ${rulesCount} quy tắc lịch` : ''}).`;
+      return;
+    }
+
+    const inactive = this._editingInactiveVatPolicy;
+    hint.style.color = 'var(--accent-amber)';
+    hint.innerHTML = `⚠️ Chính sách trước đây${inactive ? ` (${esc(inactive.name)})` : ''} đã <strong>ngừng áp dụng</strong> — hiện đang fallback về mặc định (${defRes ? `${defRes.vat_rate}%` : 'hệ thống'}).`;
+  },
+
   async loadCustomers() {
     try {
       const [res, tierStatusRes] = await Promise.all([
         fetch('/api/customers'),
         fetch('/api/tier-policy-status').catch(() => null),
         this.loadPriceListOptions(),
-        this.loadBankAccountOptions()
+        this.loadBankAccountOptions(),
+        (typeof this.loadVatPolicyOptions === 'function' ? this.loadVatPolicyOptions() : Promise.resolve())
       ]);
       const customers = await res.json();
       let tierEnabled = true;
@@ -313,6 +378,13 @@ Object.assign(App, {
             </td>
             <td style="font-size:11.5px; max-width: 180px;" class="cell-wrap">
               ${c.tax_code ? `<div><strong>MST:</strong> ${esc(c.tax_code)}</div><div>${esc(c.tax_company || '')}</div>` : '<span style="color:var(--text-dim);">Không lấy HĐ</span>'}
+              ${(() => {
+                const rv = c.resolved_vat || (typeof this.resolveVatLocal === 'function' ? this.resolveVatLocal({ customerId: c.id }) : null);
+                if (!rv) return '';
+                const isSpec = !!rv.is_customer_specific;
+                const pLabel = rv.policy_name || rv.policy_code || 'Mặc định';
+                return `<div style="margin-top:3px;"><span class="badge ${isSpec ? 'badge-confirmed' : 'badge-draft'}" style="font-size:10px;" title="${esc(pLabel)}">🧾 VAT ${rv.vat_rate}%${isSpec ? ' • Riêng KH' : ''}</span></div>`;
+              })()}
             </td>
             <td class="cell-nowrap">${bankCellHtml}</td>
             <td class="cell-nowrap">
@@ -519,9 +591,37 @@ Object.assign(App, {
     }
   },
 
+  initCustomerReferrerPicker() {
+    if (!window.ReferrerPicker) return;
+    window.ReferrerPicker.attach('cust-referrer-name', {
+      placeholder: 'Chọn hoặc nhập tên (VD: Anh Minh)',
+      onSelect: (item) => {
+        const rName = document.getElementById('cust-referrer-name');
+        const rPhone = document.getElementById('cust-referrer-phone');
+        const rPct = document.getElementById('cust-commission-pct');
+        if (rName) rName.value = item?.name || '';
+        if (rPhone) rPhone.value = item?.phone || item?.bank_info || '';
+        if (rPct) rPct.value = window.ReferrerPicker.resolveCommissionPct(item);
+        window.ReferrerPicker.sync('cust-referrer-name');
+      },
+      onClear: () => {
+        const rName = document.getElementById('cust-referrer-name');
+        const rPhone = document.getElementById('cust-referrer-phone');
+        const rPct = document.getElementById('cust-commission-pct');
+        if (rName) rName.value = '';
+        if (rPhone) rPhone.value = '';
+        if (rPct) rPct.value = 0;
+        window.ReferrerPicker.sync('cust-referrer-name');
+      }
+    });
+  },
+
   async openNewCustomerModal(prefill = {}) {
     if (!Array.isArray(this.state.bankAccountOptions) || !this.state.bankAccountOptions.length) {
       await this.loadBankAccountOptions();
+    }
+    if ((!Array.isArray(this.state.vatPolicies) || !this.state.vatPolicies.length) && typeof this.loadVatPolicyOptions === 'function') {
+      await this.loadVatPolicyOptions();
     }
     document.getElementById('modal-customer-title').textContent = '+ Thêm Khách Hàng Mới';
     document.getElementById('btn-save-customer').textContent = 'Lưu Khách Hàng';
@@ -538,6 +638,7 @@ Object.assign(App, {
     const plEl = document.getElementById('cust-price-list-id');
     if (plEl) plEl.value = '';
     this.populateCustomerBankSelect('', null);
+    this.populateCustomerVatPolicySelect('', null);
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -550,6 +651,9 @@ Object.assign(App, {
     const rName = document.getElementById('cust-referrer-name'); if (rName) rName.value = '';
     const rPhone = document.getElementById('cust-referrer-phone'); if (rPhone) rPhone.value = '';
     const rPct = document.getElementById('cust-commission-pct'); if (rPct) rPct.value = 0;
+    this.initCustomerReferrerPicker();
+    if (window.ReferrerPicker) window.ReferrerPicker.sync('cust-referrer-name');
+    if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
     document.getElementById('modal-customer').classList.add('active');
   },
 
@@ -561,6 +665,9 @@ Object.assign(App, {
     }
     if (!Array.isArray(this.state.bankAccountOptions) || !this.state.bankAccountOptions.length) {
       await this.loadBankAccountOptions();
+    }
+    if ((!Array.isArray(this.state.vatPolicies) || !this.state.vatPolicies.length) && typeof this.loadVatPolicyOptions === 'function') {
+      await this.loadVatPolicyOptions();
     }
     document.getElementById('modal-customer-title').textContent = `✏️ Chỉnh Sửa Khách Hàng [${c.code || c.name}]`;
     document.getElementById('btn-save-customer').textContent = '💾 Cập Nhật Khách Hàng';
@@ -577,6 +684,7 @@ Object.assign(App, {
     const plEl = document.getElementById('cust-price-list-id');
     if (plEl) plEl.value = c.price_list_id || '';
     this.populateCustomerBankSelect(c.bank_account_id || '', c.selected_bank_account || null);
+    this.populateCustomerVatPolicySelect(c.vat_policy_id || '', c.selected_vat_policy || null);
     const tierEl = document.getElementById('cust-tier-override');
     if (tierEl) tierEl.value = c.tier_override || '';
     const pinEl = document.getElementById('cust-portal-pin');
@@ -593,6 +701,9 @@ Object.assign(App, {
     const rName = document.getElementById('cust-referrer-name'); if (rName) rName.value = c.referrer_name || '';
     const rPhone = document.getElementById('cust-referrer-phone'); if (rPhone) rPhone.value = c.referrer_phone || '';
     const rPct = document.getElementById('cust-commission-pct'); if (rPct) rPct.value = c.default_commission_pct || 0;
+    this.initCustomerReferrerPicker();
+    if (window.ReferrerPicker) window.ReferrerPicker.sync('cust-referrer-name');
+    if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
     document.getElementById('modal-customer').classList.add('active');
   },
 
@@ -616,6 +727,7 @@ Object.assign(App, {
     const debtReminderDays = parseInt(document.getElementById('cust-debt-reminder-days')?.value) || 0;
     const priceListId = document.getElementById('cust-price-list-id')?.value || '';
     const bankAccountId = document.getElementById('cust-bank-account-id')?.value || '';
+    const vatPolicyId = document.getElementById('cust-vat-policy-id')?.value || '';
     const tierOverride = document.getElementById('cust-tier-override')?.value || '';
     const portalPin = (document.getElementById('cust-portal-pin')?.value || '').trim();
     const referrerName = (document.getElementById('cust-referrer-name')?.value || '').trim();
@@ -635,6 +747,7 @@ Object.assign(App, {
         default_show_cod: defaultShowCod, debt_reminder_days: debtReminderDays,
         price_list_id: priceListId || null,
         bank_account_id: bankAccountId || null,
+        vat_policy_id: vatPolicyId || null,
         tier_override: tierOverride || null,
         referrer_name: referrerName,
         referrer_phone: referrerPhone,
@@ -653,6 +766,7 @@ Object.assign(App, {
       }
       this.closeModals();
       await this.loadCustomers();
+      if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
       if (this.state.orders?.length && this.loadOrders) {
         await this.loadOrders();
       }

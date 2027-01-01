@@ -161,12 +161,14 @@
                 <input type="number" id="form-order-discount" class="form-control" value="0" min="0" oninput="App.calculateOrderTotals()">
               </div>
               <div class="form-group">
-                <label class="form-label">Thuế VAT (%)</label>
-                <select id="form-order-vat-rate" class="form-control" onchange="App.calculateOrderTotals()">
+                <label class="form-label" for="form-order-vat-rate">Thuế VAT (%)</label>
+                <select id="form-order-vat-rate" class="form-control" onchange="App.onOrderVatRateManualChange()">
                   <option value="0">0% (Không VAT)</option>
+                  <option value="5">5% (Thuế suất 5%)</option>
                   <option value="8" selected>8% (Thuế suất ưu đãi)</option>
                   <option value="10">10% (Thuế suất chuẩn)</option>
                 </select>
+                <div id="form-order-vat-hint" style="font-size:11px; color:var(--text-muted); margin-top:4px; line-height:1.35;"></div>
               </div>
               <div class="form-group">
                 <label class="form-label" style="color:var(--primary-light);">Phí Giao Hàng &amp; Bên Chịu Phí</label>
@@ -223,19 +225,19 @@
             <div style="display:grid; grid-template-columns: 1.4fr 1.2fr 0.7fr 1fr; gap: 10px;">
               <div>
                 <label class="form-label" style="font-size:11px;">Tên Người Giới Thiệu</label>
-                <input type="text" id="form-order-referrer-name" class="form-control form-control-sm" placeholder="VD: Anh Minh / Chị Lan...">
+                <input type="text" id="form-order-referrer-name" class="form-control form-control-sm" placeholder="Chọn hoặc nhập tên (VD: Anh Minh / Chị Lan...)" oninput="App.onOrderReferrerInput('name')">
               </div>
               <div>
                 <label class="form-label" style="font-size:11px;">SĐT / STK Nhận HH</label>
-                <input type="text" id="form-order-referrer-phone" class="form-control form-control-sm" placeholder="SĐT hoặc số TK">
+                <input type="text" id="form-order-referrer-phone" class="form-control form-control-sm" placeholder="SĐT hoặc số TK" oninput="App.onOrderReferrerInput('phone')">
               </div>
               <div>
                 <label class="form-label" style="font-size:11px;">% HH</label>
-                <input type="number" id="form-order-commission-pct" class="form-control form-control-sm" value="0" min="0" max="50" step="0.5" oninput="App.calculateOrderTotals()">
+                <input type="number" id="form-order-commission-pct" class="form-control form-control-sm" value="0" min="0" max="50" step="0.5" oninput="App.onOrderCommissionPctInput()">
               </div>
               <div>
                 <label class="form-label" style="font-size:11px;">Tiền HH Dự Kiến (đ)</label>
-                <input type="number" id="form-order-commission-amount" class="form-control form-control-sm" value="0" min="0" step="1000" placeholder="Tự tính theo %">
+                <input type="number" id="form-order-commission-amount" class="form-control form-control-sm" value="0" min="0" step="1000" placeholder="Tự tính theo %" oninput="App.onOrderCommissionAmountInput()">
               </div>
             </div>
           </div>
@@ -480,6 +482,14 @@
             <option value="">⭐ Dùng tài khoản mặc định của công ty</option>
           </select>
           <div id="cust-bank-account-hint" style="font-size:11.5px; color:var(--text-muted); margin-top:4px;"></div>
+        </div>
+
+        <div class="form-group" style="margin-top: 10px;">
+          <label class="form-label" for="cust-vat-policy-id">🧾 Chính Sách % VAT Mặc Định</label>
+          <select id="cust-vat-policy-id" class="form-control" onchange="App.onCustomerVatPolicyChange()">
+            <option value="">⭐ Dùng chính sách VAT mặc định của hệ thống</option>
+          </select>
+          <div id="cust-vat-policy-hint" style="font-size:11.5px; color:var(--text-muted); margin-top:4px;"></div>
         </div>
 
         <div class="form-row" style="margin-top: 10px;">
@@ -1823,6 +1833,124 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" onclick="document.getElementById('modal-sd-row-inspect').classList.remove('active')">Đóng</button>
         <button class="btn btn-primary" onclick="SupplierDebt.saveInspectChanges()">✅ Xác Nhận Khớp 100%</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CHÍNH SÁCH % VAT ==================== -->
+  <div class="modal-overlay" id="modal-vat-policy">
+    <div class="modal-dialog" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 id="modal-vat-policy-title">+ Thêm Chính Sách VAT</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="vp-id">
+        <div class="form-row">
+          <div class="form-group" style="flex:0.9;">
+            <label class="form-label" for="vp-code">Mã Chính Sách *</label>
+            <input type="text" id="vp-code" class="form-control" placeholder="VD: VAT_2027, VAT_5..." style="text-transform:uppercase;">
+          </div>
+          <div class="form-group" style="flex:1.4;">
+            <label class="form-label" for="vp-name">Tên Chính Sách VAT *</label>
+            <input type="text" id="vp-name" class="form-control" placeholder="VD: Chính sách VAT ưu đãi 2026–2027">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="vp-desc">Mô Tả / Ghi Chú Áp Dụng</label>
+          <input type="text" id="vp-desc" class="form-control" placeholder="Mô tả phạm vi áp dụng chính sách...">
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="vp-fallback-rate">Thuế Suất Dự Phòng (Fallback %) *</label>
+            <input type="number" id="vp-fallback-rate" class="form-control" value="8" min="0" max="100" step="0.5">
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Dùng khi không có quy tắc ngày giờ nào khớp tại thời điểm tính.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="vp-sort-order">Thứ Tự Sắp Xếp</label>
+            <input type="number" id="vp-sort-order" class="form-control" value="0" step="1">
+          </div>
+        </div>
+
+        <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:8px; padding:10px 12px; background:rgba(15,23,42,0.35); border-radius:8px; border:1px solid var(--border-subtle);">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; margin:0;">
+            <input type="checkbox" id="vp-is-default" style="width:17px; height:17px;">
+            <span>⭐ Đặt làm chính sách VAT mặc định hệ thống</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; margin:0;">
+            <input type="checkbox" id="vp-is-active" checked style="width:17px; height:17px;">
+            <span>✅ Đang hoạt động</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="Admin.saveVatPolicy()">💾 Lưu Chính Sách VAT</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: QUY TẮC % VAT THEO NGÀY GIỜ ==================== -->
+  <div class="modal-overlay" id="modal-vat-rule">
+    <div class="modal-dialog" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 id="modal-vat-rule-title">+ Thêm Quy Tắc VAT Theo Ngày Giờ</h3>
+        <button class="modal-close-btn" onclick="App.closeModals()">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="vpr-policy-id">
+        <input type="hidden" id="vpr-id">
+        <div style="margin-bottom:12px; font-size:12.5px; color:var(--text-muted);">
+          Chính sách: <strong id="vpr-policy-label" style="color:var(--primary-light);">—</strong>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group" style="flex:1.4;">
+            <label class="form-label" for="vpr-name">Tên Quy Tắc / Đợt Áp Dụng</label>
+            <input type="text" id="vpr-name" class="form-control" placeholder="VD: Giảm VAT 8% nửa đầu 2027">
+          </div>
+          <div class="form-group" style="flex:0.8;">
+            <label class="form-label" for="vpr-vat-rate">Thuế Suất VAT (%) *</label>
+            <input type="number" id="vpr-vat-rate" class="form-control" value="8" min="0" max="100" step="0.5">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="vpr-effective-from">Hiệu Lực Từ (Giờ VN +07:00, ≥)</label>
+            <input type="datetime-local" id="vpr-effective-from" class="form-control">
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Để trống = không giới hạn ngày bắt đầu.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="vpr-effective-to">Hiệu Lực Đến Trước (Giờ VN +07:00, &lt;)</label>
+            <input type="datetime-local" id="vpr-effective-to" class="form-control">
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Khoảng nửa mở [Từ, Đến): hết hiệu lực đúng mốc này.</div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="vpr-priority">Độ Ưu Tiên (Số cao thắng)</label>
+            <input type="number" id="vpr-priority" class="form-control" value="0" step="1">
+          </div>
+          <div class="form-group" style="display:flex; align-items:center; padding-top:22px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600; margin:0;">
+              <input type="checkbox" id="vpr-is-active" checked style="width:17px; height:17px;">
+              <span>✅ Quy tắc đang hoạt động</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="vpr-note">Ghi Chú</label>
+          <input type="text" id="vpr-note" class="form-control" placeholder="VD: Theo Nghị định 180/2024/NĐ-CP...">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="App.closeModals()">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="Admin.saveVatPolicyRule()">💾 Lưu Quy Tắc</button>
       </div>
     </div>
   </div>

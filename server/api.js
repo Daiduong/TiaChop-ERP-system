@@ -1,9 +1,10 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const { db } = require('./db');
 const { calculatePrice, calculateOptimalPrice } = require('./pricing');
 const { logAudit } = require('./audit');
-const { requireRole } = require('./auth');
+const { requireAuth, requireRole } = require('./auth');
 const {
   ensureCompanyBankAccountsSeeded,
   getDefaultCompanyBankAccount,
@@ -11,21 +12,51 @@ const {
   resolveBankAccountsMapForCustomers,
   listCompanyBankAccounts
 } = require('./bank_accounts');
+const {
+  ensureVatPoliciesSeeded,
+  resolveDefaultVatRate,
+  resolveVatPoliciesMapForCustomers,
+  listVatPolicies,
+  parseEffectiveTimestamp
+} = require('./vat_policies');
+
+function parseStrictVatRate(rawVal) {
+  if (
+    rawVal === undefined ||
+    rawVal === null ||
+    (typeof rawVal === 'string' && rawVal.trim() === '') ||
+    typeof rawVal === 'boolean' ||
+    typeof rawVal === 'object'
+  ) {
+    const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+    err.statusCode = 400;
+    throw err;
+  }
+  const num = Number(rawVal);
+  if (!Number.isFinite(num) || num < 0 || num > 100) {
+    const err = new Error('Thuế suất VAT (%) phải là số hợp lệ từ 0 đến 100');
+    err.statusCode = 400;
+    throw err;
+  }
+  return Math.round(num * 100) / 100;
+}
 
 // Helper sinh ID ngẫu nhiên và mã chứng từ
 function generateId(prefix = 'id') {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
 function generateOrderCode(type = 'ORDER') {
   const prefix = type === 'QUOTE' ? 'BG' : 'DH';
-  // 8 số cuối timestamp lặp lại sau ~27 giờ → luôn kiểm tra trùng và thử lại
-  for (let i = 0; i < 20; i++) {
-    const stamp = Date.now().toString().slice(-8);
-    const code = i === 0 ? `${prefix}_${stamp}` : `${prefix}_${stamp}${Math.floor(Math.random() * 90 + 10)}`;
-    if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(code)) return code;
+  const stamp = Date.now().toString().slice(-8);
+  const base = `${prefix}_${stamp}`;
+  if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(base)) return base;
+  for (let i = 0; i < 50; i++) {
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const candidate = `${base}${suffix}`;
+    if (!db.prepare('SELECT 1 FROM orders WHERE code = ?').get(candidate)) return candidate;
   }
-  return `${prefix}_${Date.now()}`;
+  return `${prefix}_${Date.now()}_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 // Chỉ Admin/Điều phối được thao tác lệnh xưởng & tạo xưởng (Sales/Kế toán chỉ xem)
@@ -39,6 +70,68 @@ router.use(['/suppliers/jobs', '/suppliers'], (req, res, next) => {
 // PHÂN QUYỀN DỮ LIỆU: SALES chỉ thấy dữ liệu do chính mình tạo
 // ==========================================
 const isSalesUser = req => req.user?.role === 'SALES';
+
+function ensureAuthenticated(req, res, next) {
+  if (req.user) return next();
+  return requireAuth(req, res, next);
+}
+
+function hasPartnersTable() {
+  try {
+    return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'partners'").get();
+  } catch (_) {
+    return false;
+  }
+}
+
+function hasOrdersPartnerIdColumn() {
+  try {
+    return db.prepare('PRAGMA table_info(orders)').all().some(c => c.name === 'partner_id');
+  } catch (_) {
+    return false;
+  }
+}
+
+function getCommissionSettingPct(key, fallback) {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    const v = Number(row?.value);
+    if (!Number.isNaN(v) && row?.value !== undefined && row?.value !== '') {
+      return Math.min(50, Math.max(0, v));
+    }
+  } catch (_) {}
+  return fallback;
+}
+
+function normalizeRefName(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeRefPhone(str) {
+  return String(str || '')
+    .replace(/[\s.\-()]+/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function findActivePartnerByPhone(phone) {
+  if (!hasPartnersTable()) return null;
+  const normPhone = normalizeRefPhone(phone);
+  if (!normPhone) return null;
+  return db.prepare(`
+    SELECT id, name, phone, commission_pct, status
+    FROM partners
+    WHERE status = 'ACTIVE'
+      AND LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '.', ''), '-', ''), '(', ''), ')', '')) = ?
+    LIMIT 1
+  `).get(normPhone) || null;
+}
 
 // Chặn Sales truy cập đơn hàng / khách hàng của người khác (theo :id)
 router.use('/orders/:id', (req, res, next) => {
@@ -75,6 +168,9 @@ router.get('/settings', (req, res) => {
       out.bank_account = defaultBank.account_no;
       out.bank_holder = defaultBank.account_holder;
     }
+    const defaultVat = resolveDefaultVatRate();
+    out.default_vat_policy = defaultVat;
+    out.default_vat_rate = defaultVat.vat_rate;
     res.json(out);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -207,6 +303,161 @@ router.get('/bank-accounts/options', requireRole('ADMIN', 'SALES', 'ACCOUNTANT',
   }
 });
 
+// Danh sách chính sách % VAT đang hoạt động (tất cả vai trò ERP)
+router.get('/vat-policies/options', ensureAuthenticated, (req, res) => {
+  try {
+    const policies = listVatPolicies({ activeOnly: true, includeRules: true, withCounts: false });
+    const resolved_default = resolveDefaultVatRate();
+    const defPolicy = policies.find(p => p.is_default) || policies[0] || null;
+    res.json({
+      default_policy_id: defPolicy ? defPolicy.id : (resolved_default.policy_id || null),
+      resolved_default,
+      policies
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// Tính thử / tra cứu % VAT theo chính sách, khách hàng và thời điểm áp dụng
+router.get('/vat-policies/resolve', ensureAuthenticated, (req, res) => {
+  try {
+    const { policy_id, policy_code, customer_id, effective_at } = req.query || {};
+    const resolved = resolveDefaultVatRate({
+      policyId: policy_id,
+      policyCode: policy_code,
+      customerOrId: customer_id,
+      effectiveAt: effective_at,
+      strictPolicy: true
+    });
+    res.json(resolved);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 2A. DANH SÁCH NGƯỜI GIỚI THIỆU / ĐỐI TÁC (HỢP NHẤT PARTNERS + CUSTOMERS + ORDERS)
+// ==========================================
+router.get('/referrers', ensureAuthenticated, (req, res) => {
+  try {
+    const default_referrer_commission_pct = getCommissionSettingPct('default_referrer_commission_pct', 5);
+    const default_partner_commission_pct = getCommissionSettingPct('default_partner_commission_pct', 8);
+    const salesOnly = isSalesUser(req);
+    const candidates = [];
+
+    if (hasPartnersTable()) {
+      const partnerRows = db.prepare(`
+        SELECT id AS partner_id, name, phone, bank_info, company_name, commission_pct
+        FROM partners
+        WHERE status = 'ACTIVE'
+          AND TRIM(COALESCE(name, '')) != ''
+        ORDER BY name ASC
+      `).all();
+      for (const p of partnerRows) {
+        const rawPct = Number(p.commission_pct);
+        candidates.push({
+          partner_id: p.partner_id,
+          name: String(p.name || '').trim(),
+          phone: String(p.phone || '').trim(),
+          bank_info: String(p.bank_info || '').trim(),
+          company_name: String(p.company_name || '').trim(),
+          commission_pct: Number.isFinite(rawPct) ? Math.min(50, Math.max(0, rawPct)) : default_partner_commission_pct,
+          source: 'PARTNER'
+        });
+      }
+    }
+
+    const custRows = db.prepare(`
+      SELECT TRIM(referrer_name) AS name,
+             TRIM(COALESCE(referrer_phone, '')) AS phone,
+             COALESCE(default_commission_pct, 0) AS commission_pct
+      FROM customers
+      WHERE TRIM(COALESCE(referrer_name, '')) != ''
+        ${salesOnly ? 'AND created_by_user_id = ?' : ''}
+      ORDER BY created_at DESC
+    `).all(...(salesOnly ? [req.user.id] : []));
+    for (const c of custRows) {
+      const rawPct = Number(c.commission_pct);
+      candidates.push({
+        partner_id: null,
+        name: String(c.name || '').trim(),
+        phone: String(c.phone || '').trim(),
+        bank_info: '',
+        company_name: '',
+        commission_pct: Number.isFinite(rawPct) ? Math.min(50, Math.max(0, rawPct)) : 0,
+        source: 'CUSTOMER'
+      });
+    }
+
+    const orderRows = db.prepare(`
+      SELECT TRIM(referrer_name) AS name,
+             TRIM(COALESCE(referrer_phone, '')) AS phone,
+             COALESCE(commission_pct, 0) AS commission_pct
+      FROM orders
+      WHERE TRIM(COALESCE(referrer_name, '')) != ''
+        AND COALESCE(status, '') != 'CANCELLED'
+        ${salesOnly ? 'AND created_by_user_id = ?' : ''}
+      ORDER BY created_at DESC
+    `).all(...(salesOnly ? [req.user.id] : []));
+    for (const o of orderRows) {
+      const rawPct = Number(o.commission_pct);
+      candidates.push({
+        partner_id: null,
+        name: String(o.name || '').trim(),
+        phone: String(o.phone || '').trim(),
+        bank_info: '',
+        company_name: '',
+        commission_pct: Number.isFinite(rawPct) ? Math.min(50, Math.max(0, rawPct)) : 0,
+        source: 'ORDER'
+      });
+    }
+
+    const referrers = [];
+    const byPhone = new Map();
+    const byName = new Map();
+
+    for (const item of candidates) {
+      const nName = normalizeRefName(item.name);
+      const nPhone = normalizeRefPhone(item.phone);
+      if (!nName) continue;
+
+      const existing = (nPhone && byPhone.get(nPhone)) || byName.get(nName);
+      if (existing) {
+        if (existing.source !== 'PARTNER') {
+          if (!existing.phone && item.phone) {
+            existing.phone = item.phone;
+            if (nPhone && !byPhone.has(nPhone)) byPhone.set(nPhone, existing);
+          }
+          if ((!existing.commission_pct || existing.commission_pct <= 0) && item.commission_pct > 0) {
+            existing.commission_pct = item.commission_pct;
+          }
+        }
+        continue;
+      }
+
+      referrers.push(item);
+      byName.set(nName, item);
+      if (nPhone && !byPhone.has(nPhone)) byPhone.set(nPhone, item);
+    }
+
+    referrers.sort((a, b) => {
+      const pa = a.source === 'PARTNER' ? 0 : 1;
+      const pb = b.source === 'PARTNER' ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+    });
+
+    res.json({
+      default_referrer_commission_pct,
+      default_partner_commission_pct,
+      referrers
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ==========================================
 // 2. API KHÁCH HÀNG (CUSTOMERS & CONTACTS)
 // ==========================================
@@ -234,15 +485,20 @@ router.get('/customers', (req, res) => {
     const tiersCfg = getTierConfig();
     const revMap = getMonthlyRevenueMap();
     const bankAccountsCtx = resolveBankAccountsMapForCustomers(customers.map(c => c.bank_account_id));
+    const vatPoliciesCtx = resolveVatPoliciesMapForCustomers(customers.map(c => c.vat_policy_id));
 
     const result = customers.map(c => {
       const { portal_pin_hash, ...safeCust } = c;
       const bankAccountId = c.bank_account_id || null;
+      const vatPolicyId = c.vat_policy_id || null;
       return {
         ...safeCust,
         bank_account_id: bankAccountId,
         selected_bank_account: bankAccountsCtx.getSelected(bankAccountId),
         resolved_bank_account: bankAccountsCtx.getResolved(bankAccountId),
+        vat_policy_id: vatPolicyId,
+        selected_vat_policy: vatPoliciesCtx.getSelected(vatPolicyId),
+        resolved_vat: vatPoliciesCtx.getResolved(vatPolicyId),
         has_portal_pin: !!portal_pin_hash,
         portal_disabled: Number(c.portal_disabled) === 1,
         portal_last_login: c.portal_last_login || null,
@@ -260,7 +516,7 @@ router.get('/customers', (req, res) => {
 
 router.post('/customers', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes, contacts } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, vat_policy_id, referrer_name, referrer_phone, default_commission_pct, notes, contacts } = req.body;
     const id = generateId('kh');
     const autoCode = code || `KH${Date.now().toString().slice(-4)}`;
     const showCod = (default_show_cod === 0 || default_show_cod === '0' || default_show_cod === false) ? 0 : 1;
@@ -283,15 +539,30 @@ router.post('/customers', (req, res) => {
       }
     }
 
+    const parsedVatPolicyId = (vat_policy_id !== undefined && vat_policy_id !== null && String(vat_policy_id).trim() !== '')
+      ? String(vat_policy_id).trim()
+      : null;
+
+    if (parsedVatPolicyId) {
+      ensureVatPoliciesSeeded();
+      const vatRow = db.prepare('SELECT id, is_active FROM vat_policies WHERE id = ?').get(parsedVatPolicyId);
+      if (!vatRow) {
+        return res.status(400).json({ error: 'Chính sách VAT đã chọn không tồn tại' });
+      }
+      if (Number(vatRow.is_active) !== 1) {
+        return res.status(400).json({ error: 'Chính sách VAT đã chọn hiện đang ngừng áp dụng' });
+      }
+    }
+
     const parsedCommPct = Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0));
     const { hashPin } = require('./portal');
     const pinHash = (portal_pin && String(portal_pin).trim().length >= 4) ? hashPin(String(portal_pin).trim()) : null;
 
     const insert = db.prepare(`
-      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes, created_by_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customers (id, code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin_hash, price_list_id, bank_account_id, vat_policy_id, referrer_name, referrer_phone, default_commission_pct, notes, created_by_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, parsedBankAccountId, String(referrer_name || '').trim(), String(referrer_phone || '').trim(), parsedCommPct, notes || '', req.user?.id || null);
+    insert.run(id, autoCode, name, phone || '', email || '', address || '', customer_group || 'RETAIL', tax_company || '', tax_code || '', tax_email || '', default_discount || 0, showCod, parsedReminder, parsedTier, pinHash, parsedPriceListId, parsedBankAccountId, parsedVatPolicyId, String(referrer_name || '').trim(), String(referrer_phone || '').trim(), parsedCommPct, notes || '', req.user?.id || null);
 
     // Lưu người liên hệ nếu có
     if (Array.isArray(contacts)) {
@@ -308,14 +579,14 @@ router.post('/customers', (req, res) => {
 
     res.json({ success: true, id, code: autoCode });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
 // Cập nhật thông tin khách hàng
 router.put('/customers/:id', (req, res) => {
   try {
-    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, referrer_name, referrer_phone, default_commission_pct, notes } = req.body;
+    const { code, name, phone, email, address, customer_group, tax_company, tax_code, tax_email, default_discount, default_show_cod, debt_reminder_days, tier_override, portal_pin, price_list_id, bank_account_id, vat_policy_id, referrer_name, referrer_phone, default_commission_pct, notes } = req.body;
     const existing = db.prepare('SELECT * FROM customers WHERE id = ?').get(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Không tìm thấy khách hàng' });
 
@@ -354,6 +625,24 @@ router.put('/customers/:id', (req, res) => {
       nextBankAccountId = cleanedBankId;
     }
 
+    let nextVatPolicyId = existing.vat_policy_id || null;
+    if (vat_policy_id !== undefined) {
+      const cleanedVatId = (vat_policy_id === null || String(vat_policy_id).trim() === '')
+        ? null
+        : String(vat_policy_id).trim();
+      if (cleanedVatId) {
+        ensureVatPoliciesSeeded();
+        const vatRow = db.prepare('SELECT id, is_active FROM vat_policies WHERE id = ?').get(cleanedVatId);
+        if (!vatRow) {
+          return res.status(400).json({ error: 'Chính sách VAT đã chọn không tồn tại' });
+        }
+        if (cleanedVatId !== (existing.vat_policy_id || null) && Number(vatRow.is_active) !== 1) {
+          return res.status(400).json({ error: 'Không thể chọn chính sách VAT đang ngừng áp dụng' });
+        }
+      }
+      nextVatPolicyId = cleanedVatId;
+    }
+
     let nextPinHash = existing.portal_pin_hash || null;
     if (portal_pin !== undefined && String(portal_pin).trim() !== '') {
       if (String(portal_pin).trim().length < 4) {
@@ -381,6 +670,7 @@ router.put('/customers/:id', (req, res) => {
         portal_pin_hash = ?,
         price_list_id = ?,
         bank_account_id = ?,
+        vat_policy_id = ?,
         referrer_name = COALESCE(?, referrer_name),
         referrer_phone = COALESCE(?, referrer_phone),
         default_commission_pct = COALESCE(?, default_commission_pct),
@@ -396,6 +686,7 @@ router.put('/customers/:id', (req, res) => {
       nextPinHash,
       nextPriceListId,
       nextBankAccountId,
+      nextVatPolicyId,
       referrer_name !== undefined ? String(referrer_name || '').trim() : null,
       referrer_phone !== undefined ? String(referrer_phone || '').trim() : null,
       default_commission_pct !== undefined ? Math.min(50, Math.max(0, parseFloat(default_commission_pct) || 0)) : null,
@@ -418,7 +709,7 @@ router.put('/customers/:id', (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -1299,10 +1590,13 @@ router.post('/orders', (req, res) => {
       recipient_name = '',
       recipient_phone = '',
       delivery_notes = '',
-      vat_rate = 8,
+      vat_rate,
+      vat_policy_id,
+      vat_effective_at,
       discount_amount = 0,
       deposit_amount = 0,
       show_cod_on_delivery,
+      partner_id,
       referrer_name,
       referrer_phone,
       commission_pct,
@@ -1332,9 +1626,32 @@ router.post('/orders', (req, res) => {
         return res.status(400).json({ error: 'Số lượng phải > 0 và đơn giá / giá vốn không được âm' });
       }
     }
-    if (Number(discount_amount) < 0 || Number(deposit_amount) < 0 || Number(shipping_fee) < 0 || Number(vat_rate) < 0) {
-      return res.status(400).json({ error: 'Chiết khấu, tiền cọc, phí ship và VAT không được âm' });
+    if (Number(discount_amount) < 0 || Number(deposit_amount) < 0 || Number(shipping_fee) < 0) {
+      return res.status(400).json({ error: 'Chiết khấu, tiền cọc và phí ship không được âm' });
     }
+
+    const cleanedVatPolicyId = (vat_policy_id !== undefined && vat_policy_id !== null && String(vat_policy_id).trim() !== '')
+      ? String(vat_policy_id).trim()
+      : null;
+    const hasExplicitVatEffectiveAt = vat_effective_at !== undefined && vat_effective_at !== null && String(vat_effective_at).trim() !== '';
+    if (hasExplicitVatEffectiveAt) {
+      const tsCheck = parseEffectiveTimestamp(vat_effective_at, { required: true });
+      if (!tsCheck.valid) {
+        return res.status(400).json({ error: tsCheck.error });
+      }
+    }
+    const vatResolution = resolveDefaultVatRate({
+      policyId: cleanedVatPolicyId,
+      customerOrId: customer_id,
+      effectiveAt: hasExplicitVatEffectiveAt ? vat_effective_at : undefined,
+      strictPolicy: true
+    });
+    const isVatRateOmitted = vat_rate === undefined || vat_rate === null || (typeof vat_rate === 'string' && vat_rate.trim() === '');
+    const parsedVatRate = isVatRateOmitted
+      ? vatResolution.vat_rate
+      : parseStrictVatRate(vat_rate);
+    const finalVatPolicyId = cleanedVatPolicyId || vatResolution.policy_id || null;
+    const finalVatEffectiveAt = vatResolution.effective_at;
 
     let total_selling = 0;
     let total_cost = 0;
@@ -1348,7 +1665,6 @@ router.post('/orders', (req, res) => {
 
     const parsedDiscount = Math.max(0, Math.round(parseFloat(discount_amount) || 0));
     const finalSellingAfterDiscount = Math.max(0, total_selling - parsedDiscount);
-    const parsedVatRate = Math.max(0, parseFloat(vat_rate) || 0);
     const vat_amount = Math.round((finalSellingAfterDiscount * parsedVatRate) / 100);
     const parsedShippingFee = Math.max(0, Math.round(parseFloat(shipping_fee) || 0));
     const payer = ['CUSTOMER', 'ADVANCE_COLLECT', 'SHOP'].includes(shipping_payer) ? shipping_payer : 'CUSTOMER';
@@ -1387,31 +1703,55 @@ router.post('/orders', (req, res) => {
       }
     }
 
-    // Hoa hồng người giới thiệu (tự kế thừa từ khách hàng nếu không truyền riêng; tính trên doanh thu trước VAT)
+    // Hoa hồng người giới thiệu (tự kế thừa từ khách hàng chỉ khi referrer_name === undefined; tính trên doanh thu trước VAT)
     const custRef = db.prepare('SELECT default_show_cod, referrer_name, referrer_phone, default_commission_pct FROM customers WHERE id = ?').get(customer_id) || {};
-    const finalRefName = String(referrer_name !== undefined ? referrer_name : (custRef.referrer_name || '')).trim();
-    const finalRefPhone = String(referrer_phone !== undefined ? referrer_phone : (custRef.referrer_phone || '')).trim();
-    const finalCommPct = Math.min(50, Math.max(0, parseFloat(commission_pct !== undefined ? commission_pct : (custRef.default_commission_pct || 0)) || 0));
-    const parsedCommAmt = (commission_amount !== undefined && commission_amount !== null && commission_amount !== '')
+    const inheritCustRef = referrer_name === undefined;
+    const finalRefName = String(inheritCustRef ? (custRef.referrer_name || '') : (referrer_name || '')).trim();
+    const finalRefPhone = String(referrer_phone !== undefined ? (referrer_phone || '') : (inheritCustRef ? (custRef.referrer_phone || '') : '')).trim();
+    const finalCommPct = Math.min(50, Math.max(0, parseFloat(commission_pct !== undefined ? commission_pct : (inheritCustRef ? (custRef.default_commission_pct || 0) : 0)) || 0));
+    const parsedCommAmt = (commission_amount !== undefined && commission_amount !== null && String(commission_amount).trim() !== '')
       ? Math.max(0, Math.round(Number(commission_amount) || 0))
-      : Math.round(finalSellingAfterDiscount * finalCommPct / 100);
+      : (finalCommPct > 0 ? Math.round(finalSellingAfterDiscount * finalCommPct / 100) : 0);
 
+    const partnersExists = hasPartnersTable();
+    const ordersHasPartnerId = hasOrdersPartnerIdColumn();
+    const rawPartnerId = (partner_id !== undefined && partner_id !== null) ? String(partner_id).trim() : '';
+    let finalPartnerId = null;
+    if (rawPartnerId) {
+      if (!partnersExists) {
+        return res.status(400).json({ error: 'Đối tác giới thiệu không tồn tại hoặc đã ngừng hoạt động' });
+      }
+      const pt = db.prepare('SELECT id, status FROM partners WHERE id = ?').get(rawPartnerId);
+      if (!pt || pt.status !== 'ACTIVE') {
+        return res.status(400).json({ error: 'Đối tác giới thiệu không hợp lệ hoặc đã tạm khóa' });
+      }
+      finalPartnerId = pt.id;
+    } else if (finalRefPhone) {
+      const matchedPt = findActivePartnerByPhone(finalRefPhone);
+      if (matchedPt) finalPartnerId = matchedPt.id;
+    }
+
+    const insertOrderCols = [
+      'id', 'code', 'type', 'customer_id', 'contact_id', 'status', 'delivery_deadline', 'delivery_time_text', 'shipping_address',
+      'shipping_fee', 'shipping_payer', 'shipping_method', 'tracking_code', 'recipient_name', 'recipient_phone', 'delivery_notes',
+      'vat_rate', 'vat_amount', 'vat_policy_id', 'vat_effective_at', 'discount_amount', 'total_selling', 'total_cost', 'gross_profit',
+      'deposit_amount', 'remaining_amount', 'payment_status', 'notes', 'created_by', 'created_by_user_id', 'show_cod_on_delivery',
+      ...(ordersHasPartnerId ? ['partner_id'] : []),
+      'referrer_name', 'referrer_phone', 'commission_pct', 'commission_amount', 'commission_status'
+    ];
+    const insertOrderPlaceholders = insertOrderCols.slice(0, -1).map(() => '?').join(', ') + ", 'UNPAID'";
     const insertOrder = db.prepare(`
-      INSERT INTO orders (
-        id, code, type, customer_id, contact_id, status, delivery_deadline, delivery_time_text, shipping_address,
-        shipping_fee, shipping_payer, shipping_method, tracking_code, recipient_name, recipient_phone, delivery_notes,
-        vat_rate, vat_amount, discount_amount, total_selling, total_cost, gross_profit,
-        deposit_amount, remaining_amount, payment_status, notes, created_by, created_by_user_id, show_cod_on_delivery,
-        referrer_name, referrer_phone, commission_pct, commission_amount, commission_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNPAID')
+      INSERT INTO orders (${insertOrderCols.join(', ')})
+      VALUES (${insertOrderPlaceholders})
     `);
 
     db.transaction(() => {
       insertOrder.run(
         id, code, type, customer_id, contact_id || null, initialStatus, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
         parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
-        parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost, gross_profit,
+        parsedVatRate, vat_amount, finalVatPolicyId, finalVatEffectiveAt, parsedDiscount, grand_total, total_cost, gross_profit,
         parsedDeposit, remaining_amount, payment_status, notes, req.user?.full_name || 'Dương Trần', req.user?.id || null, showCod,
+        ...(ordersHasPartnerId ? [finalPartnerId] : []),
         finalRefName, finalRefPhone, finalCommPct, parsedCommAmt
       );
 
@@ -1452,7 +1792,7 @@ router.post('/orders', (req, res) => {
 
     res.json({ success: true, id, code });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -1480,8 +1820,11 @@ router.put('/orders/:id', (req, res) => {
       recipient_phone = '',
       delivery_notes = '',
       show_cod_on_delivery,
-      vat_rate = 8,
+      vat_rate,
+      vat_policy_id,
+      vat_effective_at,
       discount_amount = 0,
+      partner_id,
       referrer_name,
       referrer_phone,
       commission_pct,
@@ -1511,8 +1854,43 @@ router.put('/orders/:id', (req, res) => {
         return res.status(400).json({ error: 'Số lượng phải > 0 và đơn giá / giá vốn không được âm' });
       }
     }
-    if (Number(discount_amount) < 0 || Number(shipping_fee) < 0 || Number(vat_rate) < 0) {
-      return res.status(400).json({ error: 'Chiết khấu, phí ship và VAT không được âm' });
+    if (Number(discount_amount) < 0 || Number(shipping_fee) < 0) {
+      return res.status(400).json({ error: 'Chiết khấu và phí ship không được âm' });
+    }
+
+    const parsedVatRate = (vat_rate === undefined)
+      ? Math.max(0, Number(order.vat_rate) || 0)
+      : parseStrictVatRate(vat_rate);
+
+    let nextVatPolicyId = order.vat_policy_id || null;
+    if (vat_policy_id !== undefined) {
+      const cleanedPolicyId = (vat_policy_id === null || String(vat_policy_id).trim() === '')
+        ? null
+        : String(vat_policy_id).trim();
+      if (cleanedPolicyId) {
+        ensureVatPoliciesSeeded();
+        const vpRow = db.prepare('SELECT id, is_active FROM vat_policies WHERE id = ?').get(cleanedPolicyId);
+        if (!vpRow) {
+          return res.status(400).json({ error: 'Chính sách VAT đã chọn không tồn tại' });
+        }
+        if (cleanedPolicyId !== (order.vat_policy_id || null) && Number(vpRow.is_active) !== 1) {
+          return res.status(400).json({ error: 'Không thể chọn chính sách VAT đang ngừng áp dụng' });
+        }
+      }
+      nextVatPolicyId = cleanedPolicyId;
+    }
+
+    let nextVatEffectiveAt = order.vat_effective_at || null;
+    if (vat_effective_at !== undefined) {
+      if (vat_effective_at === null || (typeof vat_effective_at === 'string' && vat_effective_at.trim() === '')) {
+        nextVatEffectiveAt = null;
+      } else {
+        const tsCheck = parseEffectiveTimestamp(vat_effective_at, { required: true });
+        if (!tsCheck.valid) {
+          return res.status(400).json({ error: tsCheck.error });
+        }
+        nextVatEffectiveAt = tsCheck.iso;
+      }
     }
 
     let total_selling = 0;
@@ -1527,7 +1905,6 @@ router.put('/orders/:id', (req, res) => {
 
     const parsedDiscount = Math.max(0, Math.round(parseFloat(discount_amount) || 0));
     const finalSellingAfterDiscount = Math.max(0, total_selling - parsedDiscount);
-    const parsedVatRate = Math.max(0, parseFloat(vat_rate) || 0);
     const vat_amount = Math.round((finalSellingAfterDiscount * parsedVatRate) / 100);
     const parsedShippingFee = Math.max(0, Math.round(parseFloat(shipping_fee) || 0));
     const payer = ['CUSTOMER', 'ADVANCE_COLLECT', 'SHOP'].includes(shipping_payer) ? shipping_payer : 'CUSTOMER';
@@ -1556,9 +1933,50 @@ router.put('/orders/:id', (req, res) => {
     const nextCommPct = commission_pct !== undefined
       ? Math.min(50, Math.max(0, parseFloat(commission_pct) || 0))
       : (Number(order.commission_pct) || 0);
-    const nextCommAmt = (commission_amount !== undefined && commission_amount !== null && commission_amount !== '')
-      ? Math.max(0, Math.round(Number(commission_amount) || 0))
-      : Math.round(finalSellingAfterDiscount * nextCommPct / 100);
+    let nextCommAmt;
+    if (commission_amount !== undefined && commission_amount !== null && String(commission_amount).trim() !== '') {
+      nextCommAmt = Math.max(0, Math.round(Number(commission_amount) || 0));
+    } else if (nextCommPct > 0) {
+      nextCommAmt = Math.round(finalSellingAfterDiscount * nextCommPct / 100);
+    } else if (commission_amount === undefined && commission_pct === undefined) {
+      nextCommAmt = Math.max(0, Math.round(Number(order.commission_amount) || 0));
+    } else {
+      nextCommAmt = 0;
+    }
+
+    const partnersExists = hasPartnersTable();
+    const ordersHasPartnerId = hasOrdersPartnerIdColumn();
+    const currentOrderPartnerId = ordersHasPartnerId ? (order.partner_id || null) : null;
+    let nextPartnerId = currentOrderPartnerId;
+
+    if (partner_id !== undefined) {
+      const reqPartnerId = partner_id === null ? '' : String(partner_id).trim();
+      if (!reqPartnerId) {
+        if (nextRefPhone) {
+          const matchedPt = findActivePartnerByPhone(nextRefPhone);
+          nextPartnerId = matchedPt ? matchedPt.id : null;
+        } else {
+          nextPartnerId = null;
+        }
+      } else {
+        if (!partnersExists) {
+          return res.status(400).json({ error: 'Đối tác giới thiệu không tồn tại' });
+        }
+        const pt = db.prepare('SELECT id, status FROM partners WHERE id = ?').get(reqPartnerId);
+        if (!pt) {
+          return res.status(400).json({ error: 'Đối tác giới thiệu không tồn tại' });
+        }
+        if (reqPartnerId !== currentOrderPartnerId && pt.status !== 'ACTIVE') {
+          return res.status(400).json({ error: 'Đối tác giới thiệu không hợp lệ hoặc đã tạm khóa' });
+        }
+        nextPartnerId = pt.id;
+      }
+    } else if (!nextRefName && !nextRefPhone) {
+      nextPartnerId = null;
+    } else if (!currentOrderPartnerId && referrer_phone !== undefined && nextRefPhone) {
+      const matchedPt = findActivePartnerByPhone(nextRefPhone);
+      if (matchedPt) nextPartnerId = matchedPt.id;
+    }
 
     db.transaction(() => {
       // Update bảng orders
@@ -1566,16 +1984,18 @@ router.put('/orders/:id', (req, res) => {
         UPDATE orders SET
           customer_id = ?, contact_id = ?, delivery_deadline = ?, delivery_time_text = ?, shipping_address = ?,
           shipping_fee = ?, shipping_payer = ?, shipping_method = ?, tracking_code = ?, recipient_name = ?, recipient_phone = ?, delivery_notes = ?,
-          vat_rate = ?, vat_amount = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
+          vat_rate = ?, vat_amount = ?, vat_policy_id = ?, vat_effective_at = ?, discount_amount = ?, total_selling = ?, total_cost = ?,
           gross_profit = ?, remaining_amount = ?, payment_status = ?, notes = ?, show_cod_on_delivery = ?,
+          ${ordersHasPartnerId ? 'partner_id = ?,' : ''}
           referrer_name = ?, referrer_phone = ?, commission_pct = ?, commission_amount = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(
         customer_id, contact_id || null, delivery_deadline || null, String(delivery_time_text || '').trim() || null, shipping_address || '',
         parsedShippingFee, payer, shipping_method || '', tracking_code || '', recipient_name || '', recipient_phone || '', delivery_notes || '',
-        parsedVatRate, vat_amount, parsedDiscount, grand_total, total_cost,
+        parsedVatRate, vat_amount, nextVatPolicyId, nextVatEffectiveAt, parsedDiscount, grand_total, total_cost,
         gross_profit, remaining_amount, payment_status, notes, showCodVal,
+        ...(ordersHasPartnerId ? [nextPartnerId] : []),
         nextRefName, nextRefPhone, nextCommPct, nextCommAmt,
         req.params.id
       );
@@ -1629,7 +2049,7 @@ router.put('/orders/:id', (req, res) => {
 
     res.json({ success: true, id: req.params.id, code: order.code });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -2311,12 +2731,16 @@ router.get('/finance/commissions', (req, res) => {
       LIMIT 300
     `).all(...params);
 
+    const partnerUnion = hasPartnersTable()
+      ? "UNION ALL SELECT name AS referrer_name, phone AS referrer_phone FROM partners WHERE status = 'ACTIVE' AND name IS NOT NULL AND TRIM(name) != ''"
+      : '';
     const referrers = db.prepare(`
-      SELECT DISTINCT TRIM(referrer_name) AS name, MAX(TRIM(referrer_phone)) AS phone
+      SELECT DISTINCT TRIM(referrer_name) AS name, MAX(TRIM(COALESCE(referrer_phone, ''))) AS phone
       FROM (
         SELECT referrer_name, referrer_phone FROM orders WHERE referrer_name IS NOT NULL AND TRIM(referrer_name) != ''
         UNION ALL
         SELECT referrer_name, referrer_phone FROM customers WHERE referrer_name IS NOT NULL AND TRIM(referrer_name) != ''
+        ${partnerUnion}
       )
       GROUP BY TRIM(referrer_name)
       ORDER BY name ASC

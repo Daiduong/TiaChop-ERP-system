@@ -7,6 +7,8 @@ window.Admin = {
   settings: {},
   bankAccounts: [],
   _bankCodeManual: false,
+  vatPolicies: [],
+  defaultVatPolicyId: null,
   prices: [],
   papers: [],
   currentPaperTypeFilter: 'ALL',
@@ -45,6 +47,7 @@ window.Admin = {
     this.loadPresets();
     this.loadSettings();
     this.loadBankAccounts();
+    this.loadVatPolicies();
     this.loadPrices();
     this.runChecks(true);
     this.loadPriceHistory();
@@ -58,6 +61,7 @@ window.Admin = {
     if (sub === 'presets') this.loadPresets();
     if (sub === 'papers') this.loadPapers();
     if (sub === 'bank-accounts' || sub === 'template') this.loadBankAccounts();
+    if (sub === 'vat-policies') this.loadVatPolicies();
     if (sub === 'telegram') this.loadTelegramConfig();
     if (sub === 'ai') { this.loadAIConfig(); this.loadAutopilotConfig(); }
     if (sub === 'channels') {
@@ -531,6 +535,392 @@ window.Admin = {
       await this.api(`/bank-accounts/${encodeURIComponent(id)}`, 'DELETE');
       await this.refreshAfterBankAccountMutation();
       alert('✅ Đã xóa tài khoản ngân hàng!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  // ================= CHÍNH SÁCH % VAT THEO NGÀY GIỜ =================
+  formatVatDateDisplay(isoStr) {
+    if (!isoStr) return 'Không giới hạn';
+    if (window.App && typeof App.parseVatEffectiveMs === 'function') {
+      const ms = App.parseVatEffectiveMs(isoStr);
+      if (Number.isFinite(ms)) {
+        const d = new Date(ms + 7 * 3600 * 1000);
+        const pad = n => String(n).padStart(2, '0');
+        return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+      }
+    }
+    return String(isoStr);
+  },
+
+  async loadVatPolicies() {
+    const listEl = document.getElementById('admin-vat-policies-list');
+    try {
+      const data = await this.api('/vat-policies');
+      this.vatPolicies = Array.isArray(data?.policies) ? data.policies : [];
+      this.defaultVatPolicyId = data?.default_policy_id || this.vatPolicies.find(p => p.is_default)?.id || null;
+      this.renderVatPolicies();
+      this.populateVatPreviewSelectors();
+    } catch (err) {
+      if (listEl) {
+        listEl.innerHTML = `<div style="padding:16px; color:var(--accent-rose);">Lỗi tải chính sách VAT: ${this.esc(err.message)}</div>`;
+      }
+    }
+  },
+
+  populateVatPreviewSelectors() {
+    const polSel = document.getElementById('vat-preview-policy-id');
+    if (polSel) {
+      const cur = polSel.value;
+      polSel.innerHTML = '<option value="">-- Theo KH / Mặc định hệ thống --</option>' +
+        (this.vatPolicies || []).filter(p => p.is_active).map(p =>
+          `<option value="${this.esc(p.id)}">${p.is_default ? '⭐ ' : ''}${this.esc(p.name)} (${this.esc(p.code)})</option>`
+        ).join('');
+      if (cur && [...polSel.options].some(o => o.value === cur)) polSel.value = cur;
+    }
+
+    const custSel = document.getElementById('vat-preview-customer-id');
+    if (custSel) {
+      const cur = custSel.value;
+      const customers = (window.App?.state?.customers || []);
+      custSel.innerHTML = '<option value="">-- Không chọn khách hàng --</option>' +
+        customers.map(c =>
+          `<option value="${this.esc(c.id)}">${this.esc(c.name)}${c.code ? ` (${this.esc(c.code)})` : ''}</option>`
+        ).join('');
+      if (cur && [...custSel.options].some(o => o.value === cur)) custSel.value = cur;
+    }
+
+    const dtEl = document.getElementById('vat-preview-effective-at');
+    if (dtEl && !dtEl.value && window.App?.formatVietnamDatetimeLocal) {
+      dtEl.value = App.formatVietnamDatetimeLocal(Date.now());
+    }
+  },
+
+  async runVatPolicyPreview() {
+    const resEl = document.getElementById('vat-preview-result');
+    if (!resEl) return;
+    const policyId = document.getElementById('vat-preview-policy-id')?.value || '';
+    const customerId = document.getElementById('vat-preview-customer-id')?.value || '';
+    const rawDt = document.getElementById('vat-preview-effective-at')?.value || '';
+    const effectiveAt = (window.App?.toVietnamIsoFromInput && rawDt) ? App.toVietnamIsoFromInput(rawDt) : rawDt;
+
+    const params = new URLSearchParams();
+    if (policyId) params.set('policy_id', policyId);
+    if (customerId) params.set('customer_id', customerId);
+    if (effectiveAt) params.set('effective_at', effectiveAt);
+
+    resEl.innerHTML = '<span style="color:var(--primary-light);">⏳ Đang tra cứu thuế suất áp dụng...</span>';
+    try {
+      const res = await fetch(`/api/vat-policies/resolve?${params.toString()}`);
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Không thể kiểm tra');
+      const sourceLabels = {
+        EXPLICIT: 'Chính sách chỉ định',
+        CUSTOMER: 'Chính sách riêng Khách hàng',
+        DEFAULT: 'Chính sách mặc định hệ thống',
+        SYSTEM_FALLBACK: 'Fallback hệ thống'
+      };
+      const ruleInfo = d.matched_rule
+        ? `Quy tắc: <strong>${this.esc(d.matched_rule.name || d.matched_rule.id)}</strong> (${this.formatVatDateDisplay(d.matched_rule.effective_from)} → ${this.formatVatDateDisplay(d.matched_rule.effective_to)}, Ưu tiên: ${d.matched_rule.priority})`
+        : 'Không có quy tắc lịch khớp thời điểm này → dùng Thuế suất dự phòng (Fallback)';
+      resEl.innerHTML = `
+        <div style="padding:8px 10px; border-radius:8px; background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.35); color:#e2e8f0;">
+          ✅ Thuế suất áp dụng: <strong style="color:#4ade80; font-size:15px;">${d.vat_rate}%</strong>
+          • Chính sách: <strong>${this.esc(d.policy_name || '—')}</strong> ${d.policy_code ? `(<code>${this.esc(d.policy_code)}</code>)` : ''}
+          • Nguồn: <span class="badge badge-confirmed" style="font-size:10.5px;">${this.esc(sourceLabels[d.policy_source] || d.policy_source)}</span>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">${ruleInfo} • Mốc tính: ${this.formatVatDateDisplay(d.effective_at)}</div>
+        </div>`;
+    } catch (err) {
+      resEl.innerHTML = `<span style="color:var(--accent-rose);">❌ ${this.esc(err.message)}</span>`;
+    }
+  },
+
+  renderVatPolicies() {
+    const listEl = document.getElementById('admin-vat-policies-list');
+    if (!listEl) return;
+    const policies = this.vatPolicies || [];
+    if (!policies.length) {
+      listEl.innerHTML = '<div style="text-align:center; padding:24px; color:var(--text-muted);">Chưa có chính sách VAT nào.</div>';
+      return;
+    }
+
+    listEl.innerHTML = policies.map(p => {
+      const isDef = !!p.is_default;
+      const isAct = !!p.is_active;
+      const curRate = p.current_resolved?.vat_rate ?? p.fallback_rate;
+      const rules = Array.isArray(p.rules) ? p.rules : [];
+      const custCount = Number(p.assigned_customers_count || 0);
+
+      const statusBadge = isDef
+        ? '<span class="badge badge-paid">⭐ Mặc định hệ thống</span>'
+        : (isAct
+          ? '<span class="badge badge-confirmed">✅ Đang áp dụng</span>'
+          : '<span class="badge badge-unpaid">⏸️ Ngừng áp dụng</span>');
+
+      const rulesRows = rules.length
+        ? rules.map(r => {
+            const isActiveWin = p.current_resolved?.matched_rule?.id === r.id;
+            return `
+              <tr style="${!r.is_active ? 'opacity:0.6;' : (isActiveWin ? 'background:rgba(34,197,94,0.08);' : '')}">
+                <td>
+                  <strong>${this.esc(r.name || 'Quy tắc theo lịch')}</strong>
+                  ${isActiveWin ? '<span class="badge badge-paid" style="font-size:10px; margin-left:4px;">Đang khớp</span>' : ''}
+                  ${r.note ? `<div style="font-size:11px; color:var(--text-dim);">${this.esc(r.note)}</div>` : ''}
+                </td>
+                <td style="text-align:center; font-weight:800; color:var(--primary-light);">${r.vat_rate}%</td>
+                <td style="font-size:12px;">${this.formatVatDateDisplay(r.effective_from)}</td>
+                <td style="font-size:12px;">${this.formatVatDateDisplay(r.effective_to)}</td>
+                <td style="text-align:center;">${Number(r.priority) || 0}</td>
+                <td style="text-align:center;">${r.is_active ? '<span class="badge badge-confirmed" style="font-size:10.5px;">Bật</span>' : '<span class="badge badge-unpaid" style="font-size:10.5px;">Tắt</span>'}</td>
+                <td class="cell-nowrap">
+                  <div style="display:flex; gap:5px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.openVatRuleModal('${this.esc(p.id)}', '${this.esc(r.id)}')">✏️ Sửa</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.toggleVatRuleActive('${this.esc(p.id)}', '${this.esc(r.id)}')">${r.is_active ? '⏸️' : '▶️'}</button>
+                    <button type="button" class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="Admin.deleteVatPolicyRule('${this.esc(p.id)}', '${this.esc(r.id)}')">🗑️</button>
+                  </div>
+                </td>
+              </tr>`;
+          }).join('')
+        : '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:12px; font-size:12px;">Chưa có quy tắc theo ngày giờ — luôn áp dụng Fallback ' + p.fallback_rate + '%.</td></tr>';
+
+      return `
+        <div style="background:var(--bg-surface); border:1px solid ${isDef ? 'rgba(56,189,248,0.45)' : 'var(--border-subtle)'}; border-radius:10px; padding:14px; ${!isAct ? 'opacity:0.72;' : ''}">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:15px;">${this.esc(p.name)}</strong>
+                <code style="font-size:11.5px; color:var(--primary-light);">${this.esc(p.code)}</code>
+                ${statusBadge}
+                <span class="badge badge-quote">Hiện tại: <strong>${curRate}%</strong></span>
+                <span class="badge badge-draft">Fallback: ${p.fallback_rate}%</span>
+                <span class="badge ${custCount > 0 ? 'badge-confirmed' : 'badge-draft'}">${custCount} KH</span>
+              </div>
+              ${p.description ? `<div style="font-size:12px; color:var(--text-muted); margin-top:4px;">${this.esc(p.description)}</div>` : ''}
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${isAct && !isDef ? `<button type="button" class="btn btn-primary btn-sm" onclick="Admin.setDefaultVatPolicy('${this.esc(p.id)}')">⭐ Đặt mặc định</button>` : ''}
+              <button type="button" class="btn btn-accent btn-sm" onclick="Admin.openVatRuleModal('${this.esc(p.id)}')">+ Thêm Quy Tắc Ngày Giờ</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.openVatPolicyModal('${this.esc(p.id)}')">✏️ Sửa</button>
+              ${!isDef ? `<button type="button" class="btn btn-secondary btn-sm" onclick="Admin.toggleVatPolicyActive('${this.esc(p.id)}')">${isAct ? '⏸️ Tạm ngưng' : '▶️ Kích hoạt'}</button>` : ''}
+              ${!isDef ? `<button type="button" class="btn btn-secondary btn-sm" style="color:var(--accent-rose);" onclick="Admin.deleteVatPolicy('${this.esc(p.id)}')">🗑️ Xóa</button>` : ''}
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="data-table" style="margin-bottom:0; font-size:12.5px;">
+              <thead>
+                <tr>
+                  <th>Tên Quy Tắc</th>
+                  <th style="text-align:center;">% VAT</th>
+                  <th>Từ (≥)</th>
+                  <th>Đến Trước (&lt;)</th>
+                  <th style="text-align:center;">Ưu Tiên</th>
+                  <th style="text-align:center;">TT</th>
+                  <th>Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody>${rulesRows}</tbody>
+            </table>
+          </div>
+        </div>`;
+    }).join('');
+  },
+
+  openVatPolicyModal(id = null) {
+    const p = id ? (this.vatPolicies || []).find(x => x.id === id) : null;
+    document.getElementById('modal-vat-policy-title').textContent = p
+      ? `✏️ Sửa Chính Sách VAT [${p.code}]`
+      : '+ Thêm Chính Sách VAT';
+    document.getElementById('vp-id').value = p?.id || '';
+    document.getElementById('vp-code').value = p?.code || '';
+    document.getElementById('vp-name').value = p?.name || '';
+    document.getElementById('vp-desc').value = p?.description || '';
+    document.getElementById('vp-fallback-rate').value = p ? p.fallback_rate : 8;
+    document.getElementById('vp-sort-order').value = p ? (p.sort_order || 0) : 0;
+
+    const defChk = document.getElementById('vp-is-default');
+    const actChk = document.getElementById('vp-is-active');
+    if (defChk) {
+      defChk.checked = p ? !!p.is_default : ((this.vatPolicies || []).length === 0);
+      defChk.disabled = !!(p && p.is_default);
+    }
+    if (actChk) {
+      actChk.checked = p ? !!p.is_active : true;
+      actChk.disabled = !!(p && p.is_default);
+    }
+    document.getElementById('modal-vat-policy').classList.add('active');
+  },
+
+  async refreshAfterVatPolicyMutation() {
+    const tasks = [this.loadVatPolicies(), this.loadSettings()];
+    if (window.App?.loadVatPolicyOptions) tasks.push(window.App.loadVatPolicyOptions());
+    if (window.App?.loadSettings) tasks.push(window.App.loadSettings());
+    if (window.App?.loadCustomers) tasks.push(window.App.loadCustomers());
+    await Promise.all(tasks);
+    if (window.App?.triggerPricingCalculation) {
+      await window.App.triggerPricingCalculation();
+    }
+    if (window.App?.refreshCskhVatLabel) {
+      window.App.refreshCskhVatLabel();
+    }
+  },
+
+  async saveVatPolicy() {
+    const id = (document.getElementById('vp-id')?.value || '').trim();
+    const payload = {
+      code: (document.getElementById('vp-code')?.value || '').trim().toUpperCase(),
+      name: (document.getElementById('vp-name')?.value || '').trim(),
+      description: (document.getElementById('vp-desc')?.value || '').trim(),
+      fallback_rate: Number(document.getElementById('vp-fallback-rate')?.value),
+      sort_order: parseInt(document.getElementById('vp-sort-order')?.value, 10) || 0,
+      is_default: !!document.getElementById('vp-is-default')?.checked,
+      is_active: !!document.getElementById('vp-is-active')?.checked
+    };
+    if (!payload.code || !payload.name || Number.isNaN(payload.fallback_rate)) {
+      return alert('Vui lòng nhập đầy đủ Mã, Tên và Thuế suất dự phòng (%)!');
+    }
+    try {
+      if (id) await this.api(`/vat-policies/${encodeURIComponent(id)}`, 'PUT', payload);
+      else await this.api('/vat-policies', 'POST', payload);
+      if (window.App?.closeModals) App.closeModals();
+      await this.refreshAfterVatPolicyMutation();
+      alert(id ? '✅ Đã cập nhật chính sách VAT!' : '✅ Đã tạo chính sách VAT mới!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async setDefaultVatPolicy(id) {
+    const p = (this.vatPolicies || []).find(x => x.id === id);
+    if (!confirm(`Đặt chính sách "${p ? p.name : id}" làm chính sách VAT mặc định hệ thống?`)) return;
+    try {
+      await this.api(`/vat-policies/${encodeURIComponent(id)}/set-default`, 'POST', {});
+      await this.refreshAfterVatPolicyMutation();
+      alert('✅ Đã đổi chính sách VAT mặc định hệ thống!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async toggleVatPolicyActive(id) {
+    const p = (this.vatPolicies || []).find(x => x.id === id);
+    if (!p) return;
+    const nextActive = !p.is_active;
+    if (!nextActive && Number(p.assigned_customers_count || 0) > 0) {
+      if (!confirm(`Chính sách này đang gắn cho ${p.assigned_customers_count} khách hàng.\nNếu tạm ngưng, các khách đó sẽ tự động dùng chính sách mặc định hệ thống.\n\nTiếp tục tạm ngưng?`)) return;
+    }
+    try {
+      await this.api(`/vat-policies/${encodeURIComponent(id)}`, 'PUT', { is_active: nextActive });
+      await this.refreshAfterVatPolicyMutation();
+      alert(nextActive ? '✅ Đã kích hoạt lại chính sách VAT!' : '⏸️ Đã tạm ngưng chính sách VAT!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async deleteVatPolicy(id) {
+    const p = (this.vatPolicies || []).find(x => x.id === id);
+    if (!p) return;
+    const warn = Number(p.assigned_customers_count || 0) > 0
+      ? `\n\nLưu ý: ${p.assigned_customers_count} khách hàng đang chọn chính sách này sẽ tự động chuyển về chính sách mặc định hệ thống.`
+      : '';
+    if (!confirm(`Xóa chính sách VAT "${p.name}" (${p.code})?${warn}`)) return;
+    try {
+      await this.api(`/vat-policies/${encodeURIComponent(id)}`, 'DELETE');
+      await this.refreshAfterVatPolicyMutation();
+      alert('✅ Đã xóa chính sách VAT!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  openVatRuleModal(policyId, ruleId = null) {
+    const p = (this.vatPolicies || []).find(x => x.id === policyId);
+    if (!p) return alert('Không tìm thấy chính sách VAT!');
+    const r = ruleId ? (p.rules || []).find(x => x.id === ruleId) : null;
+
+    document.getElementById('modal-vat-rule-title').textContent = r
+      ? `✏️ Sửa Quy Tắc VAT [${p.code}]`
+      : `+ Thêm Quy Tắc VAT Theo Ngày Giờ [${p.code}]`;
+    document.getElementById('vpr-policy-id').value = p.id;
+    document.getElementById('vpr-id').value = r?.id || '';
+    document.getElementById('vpr-policy-label').textContent = `${p.name} (${p.code})`;
+    document.getElementById('vpr-name').value = r?.name || '';
+    document.getElementById('vpr-vat-rate').value = r ? r.vat_rate : p.fallback_rate;
+    document.getElementById('vpr-effective-from').value = (r?.effective_from && window.App?.formatVietnamDatetimeLocal)
+      ? App.formatVietnamDatetimeLocal(r.effective_from)
+      : '';
+    document.getElementById('vpr-effective-to').value = (r?.effective_to && window.App?.formatVietnamDatetimeLocal)
+      ? App.formatVietnamDatetimeLocal(r.effective_to)
+      : '';
+    document.getElementById('vpr-priority').value = r ? (r.priority || 0) : 0;
+    document.getElementById('vpr-is-active').checked = r ? !!r.is_active : true;
+    document.getElementById('vpr-note').value = r?.note || '';
+
+    document.getElementById('modal-vat-rule').classList.add('active');
+  },
+
+  async saveVatPolicyRule() {
+    const policyId = (document.getElementById('vpr-policy-id')?.value || '').trim();
+    const ruleId = (document.getElementById('vpr-id')?.value || '').trim();
+    if (!policyId) return;
+
+    const rawFrom = (document.getElementById('vpr-effective-from')?.value || '').trim();
+    const rawTo = (document.getElementById('vpr-effective-to')?.value || '').trim();
+    const effective_from = rawFrom ? (window.App?.toVietnamIsoFromInput ? App.toVietnamIsoFromInput(rawFrom) : rawFrom) : null;
+    const effective_to = rawTo ? (window.App?.toVietnamIsoFromInput ? App.toVietnamIsoFromInput(rawTo) : rawTo) : null;
+
+    const payload = {
+      name: (document.getElementById('vpr-name')?.value || '').trim(),
+      vat_rate: Number(document.getElementById('vpr-vat-rate')?.value),
+      effective_from,
+      effective_to,
+      priority: parseInt(document.getElementById('vpr-priority')?.value, 10) || 0,
+      is_active: !!document.getElementById('vpr-is-active')?.checked,
+      note: (document.getElementById('vpr-note')?.value || '').trim()
+    };
+
+    if (Number.isNaN(payload.vat_rate)) {
+      return alert('Vui lòng nhập Thuế suất VAT (%) hợp lệ từ 0 đến 100!');
+    }
+
+    try {
+      if (ruleId) {
+        await this.api(`/vat-policies/${encodeURIComponent(policyId)}/rules/${encodeURIComponent(ruleId)}`, 'PUT', payload);
+      } else {
+        await this.api(`/vat-policies/${encodeURIComponent(policyId)}/rules`, 'POST', payload);
+      }
+      if (window.App?.closeModals) App.closeModals();
+      await this.refreshAfterVatPolicyMutation();
+      alert(ruleId ? '✅ Đã cập nhật quy tắc VAT!' : '✅ Đã thêm quy tắc VAT mới!');
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async toggleVatRuleActive(policyId, ruleId) {
+    const p = (this.vatPolicies || []).find(x => x.id === policyId);
+    const r = p?.rules?.find(x => x.id === ruleId);
+    if (!r) return;
+    try {
+      await this.api(`/vat-policies/${encodeURIComponent(policyId)}/rules/${encodeURIComponent(ruleId)}`, 'PUT', {
+        is_active: !r.is_active
+      });
+      await this.refreshAfterVatPolicyMutation();
+    } catch (e) {
+      alert('❌ ' + e.message);
+    }
+  },
+
+  async deleteVatPolicyRule(policyId, ruleId) {
+    const p = (this.vatPolicies || []).find(x => x.id === policyId);
+    const r = p?.rules?.find(x => x.id === ruleId);
+    if (!confirm(`Xóa quy tắc "${r?.name || `${r?.vat_rate}%`}" khỏi chính sách ${p?.code || ''}?`)) return;
+    try {
+      await this.api(`/vat-policies/${encodeURIComponent(policyId)}/rules/${encodeURIComponent(ruleId)}`, 'DELETE');
+      await this.refreshAfterVatPolicyMutation();
+      alert('✅ Đã xóa quy tắc VAT!');
     } catch (e) {
       alert('❌ ' + e.message);
     }

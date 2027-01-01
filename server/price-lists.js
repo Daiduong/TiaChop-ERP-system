@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const router = express.Router();
 const { db } = require('./db');
 const { requireRole } = require('./auth');
+const { resolveDefaultVatRate } = require('./vat_policies');
 
 // Thứ tự nhóm nghiệp vụ chuẩn
 const CATEGORY_ORDER = [
@@ -1473,7 +1474,7 @@ router.get('/price-lists/:id/print-offset', requireRole('ADMIN'), (req, res) => 
           <div class="info-box" style="margin-top:8px;">
             <div class="ib-title">📋 QUY ĐỊNH CHUNG &amp; THÔNG TIN ĐẶT IN</div>
             <div class="ib-grid">
-              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>chưa bao gồm 8% thuế GTGT (VAT)</strong> và phí thiết kế (nếu chưa có file in).</div>
+              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>${(() => { const r = resolveDefaultVatRate().vat_rate; return r > 0 ? `chưa bao gồm ${r}% thuế GTGT (VAT)` : 'áp dụng thuế GTGT (VAT 0%)'; })()}</strong> và phí thiết kế (nếu chưa có file in).</div>
               <div>• <strong>Thời gian giao hàng:</strong> Tiêu chuẩn <strong>${esc(pdCfg.standard_text)}</strong> (có hỗ trợ In Nhanh KTS <strong>${esc(pdCfg.rush_text)}</strong> cho đơn gấp).</div>
               <div>• <strong>Định dạng file in:</strong> Nhận file PDF, AI, Corel (CDR), PSD hệ màu CMYK, đã convert font chữ và chừa tràn lề 2–3mm.</div>
               <div>• <strong>Hỗ trợ đặt hàng nhanh:</strong> Hotline / Zalo <strong>${esc(companyHotline)}</strong> • Email: <strong>${esc(companyEmail)}</strong>.</div>
@@ -1849,7 +1850,7 @@ router.get('/price-lists/:id/print-large-format', requireRole('ADMIN'), (req, re
           <div class="info-box" style="margin-top:10px;">
             <div class="ib-title">📋 4. QUY ĐỊNH CHUNG &amp; LƯU Ý ĐẶT IN QUẢNG CÁO</div>
             <div class="ib-grid">
-              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>chưa bao gồm 8% thuế GTGT (VAT)</strong> và phí thiết kế (nếu chưa có file in).</div>
+              <div>• <strong>Thuế VAT:</strong> Đơn giá trên <strong>${(() => { const r = resolveDefaultVatRate().vat_rate; return r > 0 ? `chưa bao gồm ${r}% thuế GTGT (VAT)` : 'áp dụng thuế GTGT (VAT 0%)'; })()}</strong> và phí thiết kế (nếu chưa có file in).</div>
               <div>• <strong>Giá trị đơn tối thiểu:</strong> Diện tích tính tiền tối thiểu <strong>${min_m2_per_pcs} m² / tấm</strong>, đơn tối thiểu <strong>${fmt(min_order_price)} đ / đơn</strong>.</div>
               <div>• <strong>Thời gian giao hàng:</strong> Đơn in quảng cáo thông thường giao <strong>${esc(pdCfg.rush_text)}</strong> đến 2 ngày làm việc (tùy khối lượng thi công).</div>
               <div>• <strong>Liên hệ báo giá dự án / số lượng lớn:</strong> Hotline / Zalo <strong>${esc(companyHotline)}</strong> • Email: <strong>${esc(companyEmail)}</strong>.</div>

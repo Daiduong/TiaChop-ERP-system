@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=20261219_5">
+  <link rel="stylesheet" href="/css/style.css?v=20261231_1">
   <link rel="stylesheet" href="/css/mobile.css">
   <meta name="theme-color" content="#0f172a">
   <link rel="icon" type="image/png" href="/assets/logo.png?v=2">
@@ -1503,7 +1503,7 @@
                         <option value="100">💰 Thanh toán 100%</option>
                       </select>
                       <label style="display:flex; align-items:center; gap:4px; cursor:pointer; white-space:nowrap;">
-                        <input type="checkbox" id="cskh-qr-vat-chk" checked> VAT 8%
+                        <input type="checkbox" id="cskh-qr-vat-chk" checked> <span id="cskh-qr-vat-label">VAT 8%</span>
                       </label>
                     </div>
                     <button type="button" id="btn-ai-quote-vietqr" class="btn btn-accent btn-sm" onclick="App.sendAIQuoteWithVietQR()" style="width:100%; font-size:11.5px; font-weight:700;">
@@ -2676,6 +2676,7 @@
               <div class="admin-nav-group-btns">
                 <button class="filter-btn" data-admin-sub="prices">💲 Bảng Giá Vật Tư</button>
                 <button class="filter-btn" data-admin-sub="pricecheck">✅ Kiểm Tra Giá</button>
+                <button class="filter-btn" data-admin-sub="vat-policies">🧾 Chính Sách VAT</button>
                 <button class="filter-btn" data-admin-sub="tiers">💎 Phân Hạng &amp; Portal</button>
                 <button class="filter-btn" data-admin-sub="commissions">🤝 Hoa Hồng &amp; Đối Tác</button>
               </div>
@@ -3345,6 +3346,59 @@
             </div>
           </div>
 
+          <!-- QUẢN LÝ CHÍNH SÁCH % VAT THEO NGÀY GIỜ (CHỈ ADMIN) -->
+          <div class="card-panel admin-sub" id="admin-sub-vat-policies" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h2 class="panel-title">🧾 Chính Sách % VAT Mặc Định Theo Ngày Giờ</h2>
+                <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
+                  Thiết lập thuế suất VAT mặc định theo chính sách và khoảng thời gian hiệu lực <code>[Từ, Đến)</code> (giờ Việt Nam UTC+07:00), gán riêng cho từng khách hàng khi cần.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.loadVatPolicies()">🔄 Làm mới</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="Admin.openVatPolicyModal()">+ Thêm Chính Sách VAT</button>
+              </div>
+            </div>
+
+            <div style="background: rgba(56, 189, 248, 0.08); border-left: 4px solid var(--primary); padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.55;">
+              💡 <strong>Quy tắc xác định tự động:</strong> Chính sách chỉ định / Chính sách riêng của Khách hàng → Chính sách mặc định hệ thống. Trong chính sách, quy tắc khớp khoảng nửa mở <code>[effective_from, effective_to)</code> có độ ưu tiên cao nhất (<code>priority</code> cao → bắt đầu gần nhất) sẽ được chọn; nếu không có quy tắc nào khớp sẽ dùng <strong>Fallback %</strong>. Đơn hàng đã lưu trước đó luôn giữ nguyên % VAT lịch sử.
+            </div>
+
+            <!-- Live Datetime VAT Preview / Tester -->
+            <div style="padding:12px 14px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--border-subtle); margin-bottom:16px;">
+              <div style="font-size:13px; font-weight:700; color:var(--primary-light); margin-bottom:8px;">🧪 Kiểm Tra Nhanh % VAT Theo Chính Sách &amp; Ngày Giờ (Server Resolve)</div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px; align-items:end;">
+                <div>
+                  <label class="form-label" for="vat-preview-policy-id" style="font-size:11.5px;">Chính sách VAT (tùy chọn)</label>
+                  <select id="vat-preview-policy-id" class="form-control form-control-sm">
+                    <option value="">-- Theo KH / Mặc định hệ thống --</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="form-label" for="vat-preview-customer-id" style="font-size:11.5px;">Khách hàng (tùy chọn)</label>
+                  <select id="vat-preview-customer-id" class="form-control form-control-sm">
+                    <option value="">-- Không chọn khách hàng --</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="form-label" for="vat-preview-effective-at" style="font-size:11.5px;">Thời điểm kiểm tra (Giờ VN +07:00)</label>
+                  <input type="datetime-local" id="vat-preview-effective-at" class="form-control form-control-sm">
+                </div>
+                <div>
+                  <button type="button" id="btn-vat-preview-run" class="btn btn-primary btn-sm" style="width:100%;" onclick="Admin.runVatPolicyPreview()">🔍 Kiểm Tra Thuế Suất</button>
+                </div>
+              </div>
+              <div id="vat-preview-result" style="margin-top:8px; font-size:12.5px; color:var(--text-muted);">
+                Chọn thời điểm bất kỳ để kiểm tra chính xác % VAT mà hệ thống sẽ áp dụng.
+              </div>
+            </div>
+
+            <div id="admin-vat-policies-list" style="display:flex; flex-direction:column; gap:14px;">
+              <div style="text-align:center; padding:24px; color:var(--text-muted);">Đang tải danh sách chính sách VAT...</div>
+            </div>
+          </div>
+
           <!-- PRINT TEMPLATE -->
           <div class="admin-sub" id="admin-sub-template" style="display:none;">
             <div style="display:grid; grid-template-columns: 1.1fr 1fr; gap:24px;">
@@ -3733,11 +3787,12 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20261225_1';
+      var v = '20270101_2';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',
         '/js/customer-picker.js',
+        '/js/referrer-picker.js',
         '/js/calculator.js',
         '/js/orders.js',
         '/js/suppliers.js',

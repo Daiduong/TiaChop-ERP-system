@@ -478,16 +478,159 @@ Object.assign(App, {
   // ==========================================
   // MODAL ĐƠN HÀNG (CREATE / EDIT)
   // ==========================================
+  initOrderReferrerPicker() {
+    if (!window.ReferrerPicker) return;
+    window.ReferrerPicker.attach('form-order-referrer-name', {
+      placeholder: 'Chọn hoặc nhập tên (VD: Anh Minh / Chị Lan...)',
+      onSelect: (item) => {
+        const refN = document.getElementById('form-order-referrer-name');
+        const refP = document.getElementById('form-order-referrer-phone');
+        const commP = document.getElementById('form-order-commission-pct');
+        if (refN) refN.value = item?.name || '';
+        if (refP) refP.value = item?.phone || item?.bank_info || '';
+        if (commP) commP.value = window.ReferrerPicker.resolveCommissionPct(item);
+        this._selectedReferrerPartnerId = item?.partner_id || null;
+        this._orderReferrerManual = true;
+        this._orderCommissionManual = false;
+        window.ReferrerPicker.sync('form-order-referrer-name');
+        this.calculateOrderTotals();
+      },
+      onClear: () => {
+        const refN = document.getElementById('form-order-referrer-name');
+        const refP = document.getElementById('form-order-referrer-phone');
+        const commP = document.getElementById('form-order-commission-pct');
+        const commA = document.getElementById('form-order-commission-amount');
+        if (refN) refN.value = '';
+        if (refP) refP.value = '';
+        if (commP) commP.value = 0;
+        if (commA) commA.value = 0;
+        this._selectedReferrerPartnerId = null;
+        this._orderReferrerManual = true;
+        this._orderCommissionManual = false;
+        window.ReferrerPicker.sync('form-order-referrer-name');
+        this.calculateOrderTotals();
+      }
+    });
+  },
+
+  onOrderReferrerInput(field) {
+    this._selectedReferrerPartnerId = null;
+    this._orderReferrerManual = true;
+    if (field === 'name' && window.ReferrerPicker) {
+      window.ReferrerPicker.sync('form-order-referrer-name');
+    }
+  },
+
+  onOrderCommissionPctInput() {
+    this._orderReferrerManual = true;
+    this._orderCommissionManual = false;
+    if (!this._orderVatManual && this.state.orderModalMode !== 'EDIT') {
+      this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt || Date.now() });
+      return;
+    }
+
+    this.calculateOrderTotals();
+  },
+
+  onOrderCommissionAmountInput() {
+    this._orderReferrerManual = true;
+    this._orderCommissionManual = true;
+    if (!this._orderVatManual && this.state.orderModalMode !== 'EDIT') {
+      this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt || Date.now() });
+      return;
+    }
+
+    this.calculateOrderTotals();
+  },
+
+  _resolveOrderManualCommissionFlag(o) {
+    let itemSubtotal = 0;
+    document.querySelectorAll('#order-items-container .order-item-row').forEach(r => {
+      const qty = parseInt(r.querySelector('.item-qty')?.value) || 1;
+      const unitPrice = parseFloat(r.querySelector('.item-price')?.value) || 0;
+      itemSubtotal += (unitPrice * qty);
+    });
+    const discountAmt = parseFloat(document.getElementById('form-order-discount')?.value) || 0;
+    const afterDiscount = Math.max(0, itemSubtotal - discountAmt);
+    const commAmt = Number(o?.commission_amount) || 0;
+    const commPct = Number(o?.commission_pct) || 0;
+    this._orderCommissionManual = commAmt > 0 && (commPct === 0 || Math.round(commAmt) !== Math.round(afterDiscount * commPct / 100));
+    const commA = document.getElementById('form-order-commission-amount');
+    if (commA && this._orderCommissionManual) {
+      commA.value = Math.round(commAmt);
+    }
+  },
+
+  applyResolvedOrderVat({ customHintPrefix = '', effectiveAt = undefined } = {}) {
+    const customerId = document.getElementById('form-order-customer')?.value || '';
+    const effectiveTs = effectiveAt !== undefined ? effectiveAt : (this.state.orderVatEffectiveAt || Date.now());
+    const resolved = (typeof this.resolveVatLocal === 'function')
+      ? this.resolveVatLocal({ customerId, effectiveAt: effectiveTs })
+      : {
+          vat_rate: 8,
+          policy_id: null,
+          policy_name: 'Mặc định',
+          policy_source: 'DEFAULT',
+          match_type: 'SYSTEM_FALLBACK',
+          matched_rule: null,
+          effective_at: (typeof this.formatVietnamIsoClient === 'function' ? this.formatVietnamIsoClient(Date.now()) : null)
+        };
+
+    this.state.orderVatPolicyId = resolved?.policy_id || null;
+    this.state.orderVatEffectiveAt = resolved?.effective_at
+      || (typeof this.formatVietnamIsoClient === 'function' ? this.formatVietnamIsoClient(resolved?.effective_at_ms || effectiveTs) : null);
+
+    if (typeof this.setOrderVatRateSelect === 'function') {
+      this.setOrderVatRateSelect(resolved.vat_rate);
+    } else {
+      const vatSel = document.getElementById('form-order-vat-rate');
+      if (vatSel) vatSel.value = resolved.vat_rate;
+    }
+
+    const hintEl = document.getElementById('form-order-vat-hint');
+    if (hintEl) {
+      const esc = (s) => this.escapeHtml(s);
+      const srcLabel = resolved.policy_source === 'EXPLICIT'
+        ? 'Chính sách đã chọn'
+        : (resolved.policy_source === 'CUSTOMER' ? 'Chính sách riêng KH' : 'Mặc định hệ thống');
+      const rulePart = resolved.matched_rule
+        ? ` • Quy tắc: ${esc(resolved.matched_rule.name || `${resolved.vat_rate}%`)}`
+        : '';
+      const prefix = customHintPrefix || this._copyVatHintPrefix || '';
+      hintEl.style.color = 'var(--text-muted)';
+      hintEl.innerHTML = `${prefix ? `<span style="color:var(--accent-amber);">${esc(prefix)}</span> ` : ''}🧾 Tự động: <strong>${resolved.vat_rate}%</strong> (${esc(resolved.policy_name || 'Mặc định')} • ${srcLabel}${rulePart})`;
+    }
+
+    this.calculateOrderTotals();
+    return resolved;
+  },
+
+  onOrderVatRateManualChange() {
+    this._orderVatManual = true;
+    this._copyVatHintPrefix = null;
+    const rate = parseFloat(document.getElementById('form-order-vat-rate')?.value);
+    const hintEl = document.getElementById('form-order-vat-hint');
+    if (hintEl) {
+      hintEl.style.color = 'var(--accent-amber)';
+      hintEl.textContent = `✏️ Đang chọn thủ công: ${Number.isFinite(rate) ? rate : 0}% (không tự đổi khi đổi khách hàng).`;
+    }
+    this.calculateOrderTotals();
+  },
+
   openNewOrderModal(prefill = {}) {
     this.state.orderModalMode = 'CREATE';
     this.state.editingOrderId = null;
+    this._selectedReferrerPartnerId = null;
+    this._orderReferrerManual = false;
+    this._orderCommissionManual = false;
+    this._orderVatManual = false;
+    this._copyVatHintPrefix = null;
     document.getElementById('modal-order-title').textContent = '+ Tạo Đơn Hàng / Báo Giá Mới (30s)';
     document.getElementById('modal-order').querySelector('.btn-primary').textContent = '💾 Lưu Đơn Hàng';
 
     // Reset Form
     document.getElementById('order-form').reset();
     document.getElementById('form-order-discount').value = 0;
-    document.getElementById('form-order-vat-rate').value = 8;
     document.getElementById('form-order-shipping-fee').value = 0;
     document.getElementById('form-order-shipping-payer').value = 'CUSTOMER';
     document.getElementById('form-order-shipping-method').value = 'Ahamove';
@@ -503,10 +646,21 @@ Object.assign(App, {
     this.toggleQuickContact(false);
     this.toggleQuickCustomer(false);
 
+    const nowIso = typeof this.formatVietnamIsoClient === 'function' ? this.formatVietnamIsoClient(now.getTime()) : null;
+    this.state.orderVatPolicyId = prefill.vat_policy_id || null;
+    this.state.orderVatEffectiveAt = prefill.vat_effective_at || nowIso;
+
     // Populate Customers dropdown
     const searchEl = document.getElementById('form-order-customer-search');
     if (searchEl) searchEl.value = '';
     this.populateCustomerSelect();
+    if (prefill.customer_id) {
+      const custSel = document.getElementById('form-order-customer');
+      if (custSel) custSel.value = prefill.customer_id;
+    }
+    this.initOrderReferrerPicker();
+    if (window.ReferrerPicker) window.ReferrerPicker.sync('form-order-referrer-name');
+    if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
 
     // Populate Items
     const container = document.getElementById('order-items-container');
@@ -518,7 +672,19 @@ Object.assign(App, {
       this.addOrderItemRow(); // 1 default row
     }
 
-    this.calculateOrderTotals();
+    if (prefill.vat_rate !== undefined && prefill.vat_rate !== null) {
+      this._orderVatManual = true;
+      if (typeof this.setOrderVatRateSelect === 'function') this.setOrderVatRateSelect(prefill.vat_rate);
+      else document.getElementById('form-order-vat-rate').value = prefill.vat_rate;
+      const hintEl = document.getElementById('form-order-vat-hint');
+      if (hintEl) {
+        hintEl.style.color = 'var(--text-muted)';
+        hintEl.textContent = `🧾 Áp dụng % VAT được truyền sẵn: ${prefill.vat_rate}%`;
+      }
+      this.calculateOrderTotals();
+    } else {
+      this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt });
+    }
     document.getElementById('modal-order').classList.add('active');
   },
 
@@ -541,6 +707,11 @@ Object.assign(App, {
       // Chuyển sang mode EDIT
       this.state.orderModalMode = 'EDIT';
       this.state.editingOrderId = orderId;
+      this._selectedReferrerPartnerId = null;
+      this._orderReferrerManual = false;
+      this._orderCommissionManual = false;
+      this._orderVatManual = true; // Bảo vệ % VAT lịch sử trước khi gọi onCustomerSelected
+      this._copyVatHintPrefix = null;
 
       document.getElementById('modal-order-title').textContent = `✏️ Sửa Đơn Hàng [${o.code}]`;
       document.getElementById('modal-order').querySelector('.btn-primary').textContent = '💾 Cập Nhật Đơn Hàng';
@@ -557,7 +728,7 @@ Object.assign(App, {
       document.getElementById('form-order-type').value = o.type || 'ORDER';
       document.getElementById('form-order-customer').value = o.customer_id || '';
 
-      // Trigger để load contacts của khách hàng
+      // Trigger để load contacts của khách hàng (giữ nguyên VAT lịch sử nhờ _orderVatManual = true)
       this.onCustomerSelected(o.customer_id);
       await new Promise(r => setTimeout(r, 50));
 
@@ -579,7 +750,16 @@ Object.assign(App, {
           : true;
       }
       document.getElementById('form-order-discount').value = o.discount_amount || 0;
-      document.getElementById('form-order-vat-rate').value = o.vat_rate ?? 0;
+      this.state.orderVatPolicyId = o.vat_policy_id || null;
+      this.state.orderVatEffectiveAt = o.vat_effective_at || null;
+      const histVatRate = o.vat_rate ?? 0;
+      if (typeof this.setOrderVatRateSelect === 'function') this.setOrderVatRateSelect(histVatRate);
+      else document.getElementById('form-order-vat-rate').value = histVatRate;
+      const hintEl = document.getElementById('form-order-vat-hint');
+      if (hintEl) {
+        hintEl.style.color = 'var(--text-muted)';
+        hintEl.textContent = `🔒 Giữ nguyên % VAT đã lưu của đơn (${histVatRate}%) — chỉ thay đổi khi bạn chỉnh tay.`;
+      }
       // Ô deposit ẩn khi edit (không tạo giao dịch mới tự động)
       document.getElementById('form-order-deposit').value = 0;
       document.getElementById('form-order-notes').value = o.notes || '';
@@ -587,6 +767,9 @@ Object.assign(App, {
       const refP = document.getElementById('form-order-referrer-phone'); if (refP) refP.value = o.referrer_phone || '';
       const commP = document.getElementById('form-order-commission-pct'); if (commP) commP.value = o.commission_pct || 0;
       const commA = document.getElementById('form-order-commission-amount'); if (commA) commA.value = o.commission_amount || 0;
+      this._selectedReferrerPartnerId = o.partner_id || null;
+      this._orderReferrerManual = !!(o.referrer_name || o.referrer_phone || Number(o.commission_pct) > 0 || Number(o.commission_amount) > 0);
+      this._orderCommissionManual = true; // Bảo vệ commA khỏi bị addOrderItemRow -> calculateOrderTotals ghi đè trước khi tính xong subtotal
 
       // Điền items
       const container = document.getElementById('order-items-container');
@@ -597,6 +780,10 @@ Object.assign(App, {
         this.addOrderItemRow();
       }
 
+      this._resolveOrderManualCommissionFlag(o);
+      this.initOrderReferrerPicker();
+      if (window.ReferrerPicker) window.ReferrerPicker.sync('form-order-referrer-name');
+      if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
       this.calculateOrderTotals();
       document.getElementById('modal-order').classList.add('active');
     } catch (err) {
@@ -616,6 +803,11 @@ Object.assign(App, {
       // Chế độ TẠO MỚI hoàn toàn (không ghi đè đơn gốc)
       this.state.orderModalMode = 'CREATE';
       this.state.editingOrderId = null;
+      this._selectedReferrerPartnerId = null;
+      this._orderReferrerManual = false;
+      this._orderCommissionManual = false;
+      this._orderVatManual = false;
+      this._copyVatHintPrefix = null;
 
       document.getElementById('modal-order-title').textContent = `📋 Copy Đơn Hàng (từ ${o.code})`;
       document.getElementById('modal-order').querySelector('.btn-primary').textContent = '💾 Lưu Đơn Hàng Mới';
@@ -626,6 +818,9 @@ Object.assign(App, {
       this.toggleQuickContact(false);
       this.toggleQuickCustomer(false);
       this.populateCustomerSelect();
+      const copyNowIso = typeof this.formatVietnamIsoClient === 'function' ? this.formatVietnamIsoClient(Date.now()) : null;
+      this.state.orderVatPolicyId = null;
+      this.state.orderVatEffectiveAt = copyNowIso;
 
       await new Promise(r => setTimeout(r, 50));
 
@@ -656,13 +851,15 @@ Object.assign(App, {
           : true;
       }
       document.getElementById('form-order-discount').value = o.discount_amount || 0;
-      document.getElementById('form-order-vat-rate').value = o.vat_rate ?? 8;
       document.getElementById('form-order-deposit').value = 0;
       document.getElementById('form-order-notes').value = o.notes || '';
       const refN = document.getElementById('form-order-referrer-name'); if (refN) refN.value = o.referrer_name || '';
       const refP = document.getElementById('form-order-referrer-phone'); if (refP) refP.value = o.referrer_phone || '';
       const commP = document.getElementById('form-order-commission-pct'); if (commP) commP.value = o.commission_pct || 0;
       const commA = document.getElementById('form-order-commission-amount'); if (commA) commA.value = o.commission_amount || 0;
+      this._selectedReferrerPartnerId = o.partner_id || null;
+      this._orderReferrerManual = !!(o.referrer_name || o.referrer_phone || Number(o.commission_pct) > 0 || Number(o.commission_amount) > 0);
+      this._orderCommissionManual = true; // Bảo vệ commA khỏi bị addOrderItemRow -> calculateOrderTotals ghi đè trước khi tính xong subtotal
 
       const container = document.getElementById('order-items-container');
       container.innerHTML = '';
@@ -672,6 +869,19 @@ Object.assign(App, {
         this.addOrderItemRow();
       }
 
+      const resolvedCopyVat = this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt });
+      if (o.vat_rate !== undefined && o.vat_rate !== null && Number(o.vat_rate) !== Number(resolvedCopyVat.vat_rate)) {
+        this._copyVatHintPrefix = `Đơn gốc ${o.code} dùng VAT ${o.vat_rate}% →`;
+        this.applyResolvedOrderVat({
+          customHintPrefix: this._copyVatHintPrefix,
+          effectiveAt: this.state.orderVatEffectiveAt
+        });
+      }
+
+      this._resolveOrderManualCommissionFlag(o);
+      this.initOrderReferrerPicker();
+      if (window.ReferrerPicker) window.ReferrerPicker.sync('form-order-referrer-name');
+      if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
       this.calculateOrderTotals();
       document.getElementById('modal-order').classList.add('active');
     } catch (err) {
@@ -800,13 +1010,19 @@ Object.assign(App, {
 
   onCustomerSelected(customerId) {
     if (window.CustomerPicker) CustomerPicker.sync('form-order-customer');
+    this._copyVatHintPrefix = null;
     const contactSelect = document.getElementById('form-order-contact');
     const addressInput = document.getElementById('form-order-address');
     const discountInput = document.getElementById('form-order-discount');
 
     contactSelect.innerHTML = '<option value="">-- Chọn người đặt (hoặc để trống) --</option>';
 
-    if (!customerId) return;
+    if (!customerId) {
+      if (!this._orderVatManual && this.state.orderModalMode !== 'EDIT') {
+        this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt || Date.now() });
+      }
+      return;
+    }
 
     const customer = this.state.customers.find(c => c.id === customerId);
     if (!customer) return;
@@ -831,14 +1047,31 @@ Object.assign(App, {
       showCodCheckbox.checked = customer.default_show_cod ? true : false;
     }
 
-    // Tự động điền Người giới thiệu & % HH mặc định của khách hàng khi tạo đơn mới
+    // Tự động điền Người giới thiệu & % HH mặc định của khách hàng khi tạo đơn mới (không ghi đè dữ liệu người dùng đã nhập)
     if (this.state.orderModalMode !== 'EDIT') {
       const refN = document.getElementById('form-order-referrer-name');
       const refP = document.getElementById('form-order-referrer-phone');
       const commP = document.getElementById('form-order-commission-pct');
-      if (refN) refN.value = customer.referrer_name || '';
-      if (refP) refP.value = customer.referrer_phone || '';
-      if (commP) commP.value = customer.default_commission_pct || 0;
+      const commA = document.getElementById('form-order-commission-amount');
+      const allEmpty = !(refN?.value || '').trim()
+        && !(refP?.value || '').trim()
+        && (Number(commP?.value) || 0) === 0
+        && (Number(commA?.value) || 0) === 0
+        && !this._orderCommissionManual;
+      const custHasRef = !!(customer.referrer_name || '').trim();
+      if ((!this._orderReferrerManual && !this._orderCommissionManual) || (allEmpty && custHasRef)) {
+        if (refN) refN.value = customer.referrer_name || '';
+        if (refP) refP.value = customer.referrer_phone || '';
+        if (commP) commP.value = customer.default_commission_pct || 0;
+        this._selectedReferrerPartnerId = null;
+        this._orderCommissionManual = false;
+        if (window.ReferrerPicker) window.ReferrerPicker.sync('form-order-referrer-name');
+      }
+    }
+
+    if (!this._orderVatManual && this.state.orderModalMode !== 'EDIT') {
+      this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt || Date.now() });
+      return;
     }
 
     this.calculateOrderTotals();
@@ -1026,6 +1259,11 @@ Object.assign(App, {
     `;
 
     container.insertAdjacentHTML('beforeend', rowHtml);
+    if (!this._orderVatManual && this.state.orderModalMode !== 'EDIT') {
+      this.applyResolvedOrderVat({ effectiveAt: this.state.orderVatEffectiveAt || Date.now() });
+      return;
+    }
+
     this.calculateOrderTotals();
   },
 
@@ -1088,7 +1326,7 @@ Object.assign(App, {
     const shippingPayer = document.getElementById('form-order-shipping-payer')?.value || 'CUSTOMER';
 
     const afterDiscount = Math.max(0, subtotal - discountAmount);
-    const vatAmount = (afterDiscount * vatRate) / 100;
+    const vatAmount = Math.round((afterDiscount * vatRate) / 100);
     // Khách trả hoặc Shop ứng trước gom thu thì cộng vào Grand Total; Shop trả (Freeship) thì không cộng vào khách
     const shippingFeeToAdd = (shippingPayer === 'CUSTOMER' || shippingPayer === 'ADVANCE_COLLECT') ? Math.max(0, shippingFee) : 0;
     const grandTotal = afterDiscount + vatAmount + shippingFeeToAdd;
@@ -1121,7 +1359,7 @@ Object.assign(App, {
     const commPct = Math.max(0, parseFloat(document.getElementById('form-order-commission-pct')?.value) || 0);
     const commAmtEl = document.getElementById('form-order-commission-amount');
     const commCalc = Math.round(afterDiscount * commPct / 100);
-    if (commAmtEl && document.activeElement !== commAmtEl) {
+    if (commAmtEl && !this._orderCommissionManual && document.activeElement !== commAmtEl) {
       commAmtEl.value = commCalc;
     }
     const displayComm = commAmtEl ? (Number(commAmtEl.value) || 0) : commCalc;
@@ -1153,7 +1391,10 @@ Object.assign(App, {
     const recipientPhone = document.getElementById('form-order-recipient-phone')?.value || '';
     const showCodOnDelivery = document.getElementById('form-order-show-cod') ? (document.getElementById('form-order-show-cod').checked ? 1 : 0) : 1;
     const discount = parseFloat(document.getElementById('form-order-discount').value) || 0;
-    const vatRate = parseFloat(document.getElementById('form-order-vat-rate').value) || 0;
+    const vatRateRaw = document.getElementById('form-order-vat-rate')?.value;
+    const vatRate = Number.isFinite(parseFloat(vatRateRaw)) ? parseFloat(vatRateRaw) : 0;
+    const vatPolicyId = this.state.orderVatPolicyId || null;
+    const vatEffectiveAt = this.state.orderVatEffectiveAt || null;
     const deposit = parseFloat(document.getElementById('form-order-deposit').value) || 0;
     const notes = document.getElementById('form-order-notes').value;
 
@@ -1208,6 +1449,9 @@ Object.assign(App, {
         show_cod_on_delivery: showCodOnDelivery,
         discount_amount: discount,
         vat_rate: vatRate,
+        vat_policy_id: vatPolicyId || null,
+        vat_effective_at: vatEffectiveAt,
+        partner_id: this._selectedReferrerPartnerId || null,
         referrer_name: (document.getElementById('form-order-referrer-name')?.value || '').trim(),
         referrer_phone: (document.getElementById('form-order-referrer-phone')?.value || '').trim(),
         commission_pct: parseFloat(document.getElementById('form-order-commission-pct')?.value) || 0,
@@ -1239,6 +1483,10 @@ Object.assign(App, {
         alert(`${verb} [${data.code}] thành công!`);
         this.state.orderModalMode = 'CREATE';
         this.state.editingOrderId = null;
+        this._selectedReferrerPartnerId = null;
+        this._orderReferrerManual = false;
+        this._orderCommissionManual = false;
+        if (typeof this.loadReferrers === 'function') Promise.resolve(this.loadReferrers()).catch(() => {});
         this.closeModals();
         // Đợi modal đóng xong rồi mới switch tab & load lại danh sách
         setTimeout(() => {
