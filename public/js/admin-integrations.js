@@ -200,9 +200,35 @@ Object.assign(Admin, {
       const promptEl = document.getElementById('ai-conf-prompt');
       if (promptEl) promptEl.value = cfg.gemini_system_prompt || '';
 
+      const orKeyEl = document.getElementById('ai-conf-or-key');
+      if (orKeyEl) {
+        orKeyEl.value = '';
+        orKeyEl.placeholder = cfg.has_openrouter_key
+          ? `Đã lưu (${cfg.openrouter_key_masked}) — để trống nếu giữ nguyên`
+          : 'Dán mã OpenRouter API Key (sk-or-v1-...)';
+      }
+      const orModelEl = document.getElementById('ai-conf-or-model');
+      if (orModelEl) orModelEl.value = cfg.openrouter_model || 'google/gemini-2.5-flash';
+      const orImgEl = document.getElementById('ai-conf-or-image-model');
+      if (orImgEl) orImgEl.value = cfg.openrouter_image_model || 'google/gemini-2.5-flash-image-preview';
+      const orFbEl = document.getElementById('ai-conf-or-fallback');
+      if (orFbEl) orFbEl.checked = cfg.openrouter_fallback_enabled !== false;
+      const primEl = document.getElementById('ai-conf-primary-provider');
+      if (primEl) primEl.value = cfg.ai_primary_provider || 'GEMINI';
+
       const badge = document.getElementById('admin-ai-status-badge');
       if (badge) {
-        if (cfg.has_api_key) {
+        if (cfg.has_api_key && cfg.has_openrouter_key) {
+          badge.textContent = cfg.ai_primary_provider === 'OPENROUTER'
+            ? `🟣 OpenRouter Chính (${cfg.openrouter_model})`
+            : `🟢 Gemini + 🔄 OpenRouter Fallback`;
+          badge.style.background = '#dcfce7';
+          badge.style.color = '#166534';
+        } else if (cfg.has_openrouter_key) {
+          badge.textContent = `🟣 OpenRouter (${cfg.openrouter_model})`;
+          badge.style.background = '#f3e8ff';
+          badge.style.color = '#6b21a8';
+        } else if (cfg.has_api_key) {
           badge.textContent = `🟢 Đã kết nối (${cfg.gemini_model})`;
           badge.style.background = '#dcfce7';
           badge.style.color = '#166534';
@@ -223,12 +249,18 @@ Object.assign(Admin, {
       await this.api('/ai-config', 'PUT', {
         gemini_api_key: document.getElementById('ai-conf-api-key')?.value.trim() || '',
         gemini_model: document.getElementById('ai-conf-model')?.value || 'gemini-4-hydrogen',
-        gemini_system_prompt: document.getElementById('ai-conf-prompt')?.value.trim() || ''
+        gemini_system_prompt: document.getElementById('ai-conf-prompt')?.value.trim() || '',
+        openrouter_api_key: document.getElementById('ai-conf-or-key')?.value.trim() || '',
+        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'google/gemini-2.5-flash',
+        openrouter_image_model: document.getElementById('ai-conf-or-image-model')?.value.trim() || 'google/gemini-2.5-flash-image-preview',
+        openrouter_fallback_enabled: document.getElementById('ai-conf-or-fallback')?.checked !== false,
+        ai_primary_provider: document.getElementById('ai-conf-primary-provider')?.value || 'GEMINI'
       });
-      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã lưu cấu hình Google AI Studio (Gemini) thành công!</span>`;
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã lưu cấu hình AI (Gemini &amp; OpenRouter) thành công!</span>`;
       await this.loadAIConfig();
     } catch (err) {
-      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${esc(err.message)}</span>`;
     }
   },
 
@@ -237,13 +269,32 @@ Object.assign(Admin, {
     if (feedback) feedback.innerHTML = `<span style="color:var(--primary-light);">⏳ Đang gọi thử Google Gemini API...</span>`;
     try {
       const data = await this.api('/ai-test', 'POST', {
+        provider: 'GEMINI',
         gemini_api_key: document.getElementById('ai-conf-api-key')?.value.trim() || '',
         gemini_model: document.getElementById('ai-conf-model')?.value || 'gemini-4-hydrogen'
       });
       const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
-      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối thành công (${esc(data.model)}):</span> <em>"${esc(data.reply)}"</em>`;
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối Gemini thành công (${esc(data.model)}):</span> <em>"${esc(data.reply)}"</em>`;
     } catch (err) {
-      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${err.message}</span>`;
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${esc(err.message)}</span>`;
+    }
+  },
+
+  async testOpenRouterConfig() {
+    const feedback = document.getElementById('ai-conf-feedback');
+    if (feedback) feedback.innerHTML = `<span style="color:#c084fc;">⏳ Đang gọi thử OpenRouter API...</span>`;
+    try {
+      const data = await this.api('/ai-test', 'POST', {
+        provider: 'OPENROUTER',
+        openrouter_api_key: document.getElementById('ai-conf-or-key')?.value.trim() || '',
+        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'google/gemini-2.5-flash'
+      });
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối OpenRouter thành công (${esc(data.model)}):</span> <em>"${esc(data.reply)}"</em>`;
+    } catch (err) {
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ OpenRouter: ${esc(err.message)}</span>`;
     }
   },
 

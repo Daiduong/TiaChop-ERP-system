@@ -9,6 +9,7 @@ const { decryptSecret } = require('./crypto_vault');
 const { logAudit } = require('./audit');
 const wp = require('./wordpress');
 const { assertSafePublicUrlAsync } = require('./middleware');
+const aiProvider = require('./ai_provider');
 
 const router = express.Router();
 
@@ -126,7 +127,7 @@ function getSeoSettings() {
     gsc_site_url: String(m.seo_gsc_site_url || 'https://www.intiachop.com/'),
     wp_site_url: String(m.wp_site_url || 'https://www.intiachop.com').replace(/\/+$/, ''),
     wp_default_category_id: String(m.wp_default_category_id || ''),
-    has_gemini_key: !!decryptSecret(m.gemini_api_key || ''),
+    has_gemini_key: !!(decryptSecret(m.gemini_api_key || '') || aiProvider.getOpenRouterConfig().has_openrouter_key),
     gemini_api_key: decryptSecret(m.gemini_api_key || ''),
     gemini_model: String(m.gemini_model || 'gemini-2.5-flash'),
     telegram_bot_token: decryptSecret(m.telegram_bot_token || ''),
@@ -166,32 +167,35 @@ function assertSafePublicUrl(rawUrl) {
 
 async function callGeminiWithFallback(prompt) {
   const cfg = getSeoSettings();
-  if (!cfg.gemini_api_key) {
-    throw new Error('Chưa cấu hình Gemini API Key trong Admin → Trợ Lý AI.');
-  }
-  const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
-  const models = [...new Set([cfg.gemini_model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
-  let lastErr = null;
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const resp = await ai.models.generateContent({ model, contents: prompt });
-        const text = String(resp?.text || '').trim();
-        if (text) return text;
-      } catch (err) {
-        lastErr = err;
-        const msg = String(err?.message || err || '');
-        const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
-        if (transient && attempt === 0) {
-          await new Promise(r => setTimeout(r, 1000));
-          continue;
+  const out = await aiProvider.generateTextWithFallback({
+    prompt,
+    geminiRunner: async () => {
+      const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+      const models = [...new Set([cfg.gemini_model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+      let lastErr = null;
+      for (const model of models) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const resp = await ai.models.generateContent({ model, contents: prompt });
+            const text = String(resp?.text || '').trim();
+            if (text) return text;
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err?.message || err || '');
+            const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
+            if (transient && attempt === 0) {
+              await new Promise(r => setTimeout(r, 1000));
+              continue;
+            }
+            if (transient) break;
+            throw err;
+          }
         }
-        if (transient) break;
-        throw err;
       }
+      throw lastErr || new Error('AI Gemini tạm quá tải (503). Vui lòng thử lại sau ít giây.');
     }
-  }
-  throw lastErr || new Error('AI Gemini tạm quá tải (503). Vui lòng thử lại sau ít giây.');
+  });
+  return out.text;
 }
 
 async function notifyTelegramSeo(text) {

@@ -16,6 +16,7 @@ const gdrive = require('./gdrive');
 const wordpress = require('./wordpress');
 const { assertSafePublicUrlAsync } = require('./middleware');
 const { requireRole } = require('./auth');
+const aiProvider = require('./ai_provider');
 const telegramBot = require('./telegram_bot');
 
 const router = express.Router();
@@ -268,7 +269,6 @@ const DEMAND_ANALYSIS_SCHEMA = {
 };
 
 async function runDemandAnalysis() {
-  const { ai, model } = getGeminiClient();
   const cfg = getFanpageSettings();
   const biz = gatherRealBusinessDemandData();
   const vnNow = getVnNow();
@@ -289,14 +289,24 @@ ${biz.recentPosts.length ? biz.recentPosts.map(p => `- ${p.title}`).join('\n') :
 
 Hãy phân tích nhu cầu thật và đề xuất 4 chủ đề bài đăng Fanpage Facebook có khả năng ra đơn tốt nhất lúc này.`;
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: prompt,
-    response_format: { type: 'text', mime_type: 'application/json', schema: DEMAND_ANALYSIS_SCHEMA },
-    store: false
+  const out = await aiProvider.generateTextWithFallback({
+    prompt: `${prompt}\n\nTrả về DUY NHẤT JSON { "market_summary": "", "hot_products": [], "customer_pain_points": [], "suggested_topics": [{ "topic": "", "angle": "", "media_type": "IMAGE"|"VIDEO" }] }.`,
+    jsonMode: true,
+    geminiRunner: async () => {
+      const { ai, model } = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model,
+        input: prompt,
+        response_format: { type: 'text', mime_type: 'application/json', schema: DEMAND_ANALYSIS_SCHEMA },
+        store: false
+      });
+      return (interaction.output_text || '{}').trim();
+    }
   });
 
-  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  const raw = String(out.text || '{}').replace(/```(?:json)?|```/gi, '').trim();
+  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+  const parsed = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
   const payload = { analyzed_at: new Date().toISOString(), ...parsed };
   db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('fanpage_ai_last_analysis_json', JSON.stringify(payload));
   logAgent('ANALYST', 'Phân tích nhu cầu khách hàng', parsed.market_summary || 'Đã đề xuất chủ đề mới');
@@ -410,7 +420,6 @@ const POST_DRAFT_SCHEMA = {
 };
 
 async function runCopywriter({ topic = '', angle = '', mediaType = 'IMAGE', demandInsight = '', revisionHint = '', pillarCode = '' } = {}) {
-  const { ai, model } = getGeminiClient();
   const cfg = getFanpageSettings();
   const hotline = cfg.company_hotline || '0917 667 937';
   const company = cfg.company_name || 'In Tia Chớp';
@@ -437,14 +446,24 @@ Yêu cầu tối ưu thuật toán Facebook để TĂNG VIEW & TĂNG LIKE:
 5. Viết media_suggestion bằng tiếng Việt thật cụ thể, dễ làm ngay tại xưởng (VD: nên chụp ảnh thành phẩm góc 45 độ trên bàn gỗ hay quay clip cận cảnh máy bế/máy in 10 giây, cần giữ điểm nhấn gì để hút mắt người lướt Facebook).
 6. Viết image_prompt và video_prompt bằng tiếng Anh sắc nét (phong cách studio thương mại ngành in) để dùng trực tiếp với AI tạo ảnh/video.`;
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: prompt,
-    response_format: { type: 'text', mime_type: 'application/json', schema: POST_DRAFT_SCHEMA },
-    store: false
+  const out = await aiProvider.generateTextWithFallback({
+    prompt: `${prompt}\n\nTrả về DUY NHẤT JSON { "title": "", "content": "", "hashtags": "", "media_suggestion": "", "image_prompt": "", "video_prompt": "" }.`,
+    jsonMode: true,
+    geminiRunner: async () => {
+      const { ai, model } = getGeminiClient();
+      const interaction = await ai.interactions.create({
+        model,
+        input: prompt,
+        response_format: { type: 'text', mime_type: 'application/json', schema: POST_DRAFT_SCHEMA },
+        store: false
+      });
+      return (interaction.output_text || '{}').trim();
+    }
   });
 
-  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  const raw = String(out.text || '{}').replace(/```(?:json)?|```/gi, '').trim();
+  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+  const parsed = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
   const footer = String(cfg.fanpage_ai_contact_footer || '').trim();
   let finalContent = String(parsed.content || '').trim();
   let firstComment = '';
@@ -464,39 +483,57 @@ Yêu cầu tối ưu thuật toán Facebook để TĂNG VIEW & TĂNG LIKE:
 // 4. NHÂN VIÊN AI #3: DESIGNER TẠO ẢNH (gemini-nano-banana-2.1)
 // ==========================================
 async function runImageDesigner(imagePrompt, postId) {
-  const { ai } = getGeminiClient('v1beta');
-  const imageModels = ['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image'];
+  const orCfg = aiProvider.getOpenRouterConfig();
   let lastErr = null;
   let imgObj = null;
 
-  for (const imgModel of imageModels) {
-    try {
-      const interaction = await ai.interactions.create({
-        model: imgModel,
-        response_modalities: ['image'],
-        input: imagePrompt
-      });
-      imgObj = interaction.output_image || null;
-      if (!imgObj && Array.isArray(interaction.steps)) {
-        for (const step of interaction.steps) {
-          if (step.type === 'model_output' && Array.isArray(step.content)) {
-            const hit = step.content.find(c => c.type === 'image' && c.data);
-            if (hit) { imgObj = hit; break; }
+  const tryOpenRouterImg = async () => {
+    const res = await aiProvider.callOpenRouterImage({ prompt: imagePrompt });
+    return { data: res.buffer.toString('base64'), mime_type: res.mimeType, provider: 'OPENROUTER' };
+  };
+
+  if (orCfg.ai_primary_provider === 'OPENROUTER' && orCfg.has_openrouter_key) {
+    imgObj = await tryOpenRouterImg();
+  } else if (orCfg.gemini_api_key) {
+    const { ai } = getGeminiClient('v1beta');
+    const imageModels = ['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image'];
+    for (const imgModel of imageModels) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: imgModel,
+          response_modalities: ['image'],
+          input: imagePrompt
+        });
+        imgObj = interaction.output_image || null;
+        if (!imgObj && Array.isArray(interaction.steps)) {
+          for (const step of interaction.steps) {
+            if (step.type === 'model_output' && Array.isArray(step.content)) {
+              const hit = step.content.find(c => c.type === 'image' && c.data);
+              if (hit) { imgObj = hit; break; }
+            }
           }
         }
+        if (imgObj && imgObj.data) break;
+      } catch (e) {
+        lastErr = e;
       }
-      if (imgObj && imgObj.data) break;
-    } catch (e) {
-      lastErr = e;
-      // Nếu lỗi 429 Free Tier thì thử model nhẹ hơn
-      if (!String(e.message || '').includes('429')) throw e;
+    }
+  }
+
+  // Tự động chuyển sang OpenRouter Image nếu Gemini Free Tier chặn (limit = 0 / 429 / lỗi)
+  if ((!imgObj || !imgObj.data) && orCfg.has_openrouter_key && orCfg.openrouter_fallback_enabled) {
+    try {
+      console.warn(`🔄 [Fanpage AI Designer] Gemini tạo ảnh không khả dụng (${lastErr?.message || 'trống'}) → tự động chuyển sang OpenRouter (${orCfg.openrouter_image_model})`);
+      imgObj = await tryOpenRouterImg();
+    } catch (orErr) {
+      lastErr = orErr;
     }
   }
 
   if (!imgObj || !imgObj.data) {
     const rawMsg = String(lastErr?.message || '');
     if (rawMsg.includes('Free Tier') || rawMsg.includes('429')) {
-      throw new Error('API Key Google AI Studio đang ở gói Miễn phí (Free Tier) nên Google khóa tạo ảnh tự động (limit = 0). Bạn hãy bật Billing tại https://aistudio.google.com (~700đ/ảnh) HOẶC bấm nút "📁 Tải Ảnh/Video" trên thẻ bài để gắn ảnh thật tại xưởng nhé!');
+      throw new Error('API Key Google AI Studio đang ở gói Miễn phí (Free Tier) nên Google khóa tạo ảnh tự động (limit = 0). Bạn hãy nhập OpenRouter API Key trong Admin → Trợ Lý AI để tự động chuyển sang OpenRouter, HOẶC bấm nút "📁 Tải Ảnh/Video" trên thẻ bài để gắn ảnh thật tại xưởng nhé!');
     }
     throw new Error(rawMsg || 'AI Designer không trả về dữ liệu ảnh. Vui lòng thử lại.');
   }
@@ -505,7 +542,7 @@ async function runImageDesigner(imagePrompt, postId) {
   const fileName = `img_${postId}_${Date.now()}.${ext}`;
   fs.writeFileSync(path.join(MEDIA_DIR, fileName), Buffer.from(imgObj.data, 'base64'));
   const url = `/uploads/fanpage/${fileName}`;
-  logAgent('DESIGNER', 'Tạo ảnh quảng cáo AI', fileName);
+  logAgent('DESIGNER', `Tạo ảnh quảng cáo AI${imgObj.provider === 'OPENROUTER' ? ' (OpenRouter)' : ''}`, fileName);
   return url;
 }
 
@@ -957,15 +994,18 @@ async function syncAndAutoReplyComments({ force = false } = {}) {
           const commenterName = cmt.from?.name || 'anh/chị';
           let replyText = `Dạ ${company} cảm ơn ${commenterName} đã quan tâm ạ! Em xin phép nhắn tin tư vấn & báo giá chi tiết hoặc anh/chị gọi nhanh Hotline/Zalo ${hotline} để được hỗ trợ ngay nhé!`;
 
-          if (ai) {
+          if (ai || aiProvider.getOpenRouterConfig().has_openrouter_key) {
             try {
-              const gen = await ai.interactions.create({
-                model: 'gemini-3.5-flash-lite',
-                input: `Bạn là nhân viên CSKH Fanpage ${ch.name || company}. Khách tên "${commenterName}" vừa bình luận dưới bài "${post.title}": "${cmt.message}". Hãy viết 1 câu trả lời bình luận ngắn gọn (1-2 câu tiếng Việt thân thiện, xưng em, gọi anh/chị), giải đáp nhanh và mời nhắn tin hoặc gọi Zalo ${hotline} để nhận báo giá tận xưởng.`,
-                store: false
+              const cmtPrompt = `Bạn là nhân viên CSKH Fanpage ${ch.name || company}. Khách tên "${commenterName}" vừa bình luận dưới bài "${post.title}": "${cmt.message}". Hãy viết 1 câu trả lời bình luận ngắn gọn (1-2 câu tiếng Việt thân thiện, xưng em, gọi anh/chị), giải đáp nhanh và mời nhắn tin hoặc gọi Zalo ${hotline} để nhận báo giá tận xưởng.`;
+              const gen = await aiProvider.generateTextWithFallback({
+                prompt: cmtPrompt,
+                geminiRunner: async () => {
+                  const rGen = await ai.interactions.create({ model: 'gemini-3.5-flash-lite', input: cmtPrompt, store: false });
+                  return (rGen.output_text || '').trim();
+                }
               });
-              if (gen.output_text && gen.output_text.trim().length >= 10) {
-                replyText = gen.output_text.trim();
+              if (gen.text && gen.text.trim().length >= 10) {
+                replyText = gen.text.trim();
               }
             } catch (_) {}
           }

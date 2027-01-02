@@ -6,6 +6,7 @@ const { calculateOptimalPrice } = require('./pricing');
 const supplierPricing = require('./supplier_pricing');
 const { decryptSecret } = require('./crypto_vault');
 const { logAudit } = require('./audit');
+const aiProvider = require('./ai_provider');
 
 const router = express.Router();
 
@@ -28,30 +29,35 @@ function getAiCfg() {
 
 async function callGemini(contents) {
   const cfg = getAiCfg();
-  if (!cfg.apiKey) throw new Error('Chưa cấu hình Gemini API Key trong Admin → Trợ Lý AI.');
-  const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
-  const models = [...new Set([cfg.model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
-  let lastErr = null;
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const resp = await ai.models.generateContent({ model, contents });
-        const text = String(resp?.text || '').trim();
-        if (text) return text;
-      } catch (err) {
-        lastErr = err;
-        const msg = String(err?.message || err || '');
-        const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
-        if (transient && attempt === 0) {
-          await new Promise(r => setTimeout(r, 1000));
-          continue;
+  const out = await aiProvider.generateTextWithFallback({
+    contents,
+    geminiRunner: async () => {
+      const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
+      const models = [...new Set([cfg.model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+      let lastErr = null;
+      for (const model of models) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const resp = await ai.models.generateContent({ model, contents });
+            const text = String(resp?.text || '').trim();
+            if (text) return text;
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err?.message || err || '');
+            const transient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
+            if (transient && attempt === 0) {
+              await new Promise(r => setTimeout(r, 1000));
+              continue;
+            }
+            if (transient) break;
+            throw err;
+          }
         }
-        if (transient) break;
-        throw err;
       }
+      throw lastErr || new Error('AI Gemini đang tạm quá tải.');
     }
-  }
-  throw lastErr || new Error('AI Gemini đang tạm quá tải.');
+  });
+  return out.text;
 }
 
 async function notifyTg(text) {

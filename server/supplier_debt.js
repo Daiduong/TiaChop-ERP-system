@@ -1309,19 +1309,15 @@ const WORKSHOP_EXTRACT_SCHEMA = {
 async function parseWorkshopWithGemini({ base64, mimeType, rawText }) {
   const { getAIConfig } = require('./ai_assistant');
   const { GoogleGenAI } = require('@google/genai');
+  const aiProvider = require('./ai_provider');
   const cfg = getAIConfig();
-  if (!cfg.gemini_api_key) {
-    throw new Error('Chưa cấu hình Google AI Studio API Key trong Quản Trị Hệ Thống → Trợ Lý AI Gemini (cần API Key để đọc Ảnh/PDF/Tin nhắn Zalo tự động).');
-  }
-
-  const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
   const promptText = `Hãy trích xuất chính xác toàn bộ các dòng lệnh in / hạng mục tính tiền từ bảng kê đối soát công nợ của xưởng in dưới đây.
 Quy tắc:
 - Chỉ lấy các dòng chi tiết sản phẩm/lệnh in, KHÔNG lấy dòng Tổng cộng / Đã thanh toán / Còn lại.
 - Nếu có cột Quy cách / Kích thước / Chất liệu / Gia công / Ghi chú, hãy trích xuất đầy đủ vào trường specs.
 - Số tiền (amount) phải là số nguyên VNĐ chính xác (VD: 1.250.000 -> 1250000, 450k -> 450000).
 - Nếu có ngày (DD/MM/YYYY), chuyển sang YYYY-MM-DD.
-- Trả về đúng JSON theo schema yêu cầu.${rawText ? `\n\nNội dung bảng kê:\n"""\n${rawText}\n"""` : ''}`;
+- Trả về DUY NHẤT JSON dạng { "rows": [{ "date": "YYYY-MM-DD", "order_code": "", "item_name": "", "specs": "", "quantity": 0, "amount": 0 }] }.${rawText ? `\n\nNội dung bảng kê:\n"""\n${rawText}\n"""` : ''}`;
 
   const input = base64 && mimeType
     ? [
@@ -1330,18 +1326,35 @@ Quy tắc:
       ]
     : promptText;
 
-  const interaction = await ai.interactions.create({
-    model: cfg.gemini_model || 'gemini-4-hydrogen',
-    input,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: WORKSHOP_EXTRACT_SCHEMA
-    },
-    store: false
+  const fallbackContents = base64 && mimeType
+    ? [{ text: promptText }, { inlineData: { mimeType, data: base64 } }]
+    : promptText;
+
+  const out = await aiProvider.generateTextWithFallback({
+    contents: fallbackContents,
+    jsonMode: true,
+    geminiRunner: async () => {
+      const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+      const interaction = await ai.interactions.create({
+        model: cfg.gemini_model || 'gemini-4-hydrogen',
+        input,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: WORKSHOP_EXTRACT_SCHEMA
+        },
+        store: false
+      });
+      return (interaction.output_text || '{}').trim();
+    }
   });
 
-  const parsed = JSON.parse((interaction.output_text || '{}').trim());
+  let raw = String(out.text || '{}').trim();
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) raw = fenced[1].trim();
+  const s = raw.indexOf('{');
+  const e = raw.lastIndexOf('}');
+  const parsed = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
   return (parsed.rows || [])
     .filter(r => parseMoneyVal(r.amount) > 0)
     .map((r, idx) => ({

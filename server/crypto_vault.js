@@ -8,6 +8,7 @@ const KEY_FILE = path.join(__dirname, '..', 'data', '.vault.key');
 
 const SENSITIVE_SETTING_KEYS = [
   'gemini_api_key',
+  'openrouter_api_key',
   'telegram_bot_token',
   'vietqr_webhook_secret',
   'wp_app_password',

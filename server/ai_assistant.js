@@ -6,6 +6,7 @@ const { db } = require('./db');
 const { requireRole } = require('./auth');
 const { calculateOptimalPrice } = require('./pricing');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
+const aiProvider = require('./ai_provider');
 const { resolveDefaultVatRate } = require('./vat_policies');
 
 const ALLOWED_MODELS = [
@@ -78,12 +79,20 @@ function formatVnd(n) {
 router.get('/ai-config', requireRole('ADMIN'), (req, res) => {
   try {
     const cfg = getAIConfig();
+    const orCfg = aiProvider.getOpenRouterConfig();
     res.json({
       has_api_key: !!cfg.gemini_api_key,
       api_key_masked: maskKey(cfg.gemini_api_key),
       gemini_model: cfg.gemini_model,
       gemini_system_prompt: cfg.gemini_system_prompt || DEFAULT_SYSTEM_PROMPT,
-      allowed_models: ALLOWED_MODELS
+      allowed_models: ALLOWED_MODELS,
+      has_openrouter_key: orCfg.has_openrouter_key,
+      openrouter_key_masked: maskKey(orCfg.openrouter_api_key),
+      openrouter_model: orCfg.openrouter_model,
+      openrouter_image_model: orCfg.openrouter_image_model,
+      openrouter_fallback_enabled: orCfg.openrouter_fallback_enabled,
+      ai_primary_provider: orCfg.ai_primary_provider,
+      recommended_openrouter_models: aiProvider.RECOMMENDED_OPENROUTER_MODELS
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -92,7 +101,11 @@ router.get('/ai-config', requireRole('ADMIN'), (req, res) => {
 
 router.put('/ai-config', requireRole('ADMIN'), (req, res) => {
   try {
-    const { gemini_api_key, gemini_model, gemini_system_prompt } = req.body || {};
+    const {
+      gemini_api_key, gemini_model, gemini_system_prompt,
+      openrouter_api_key, openrouter_model, openrouter_image_model,
+      openrouter_fallback_enabled, ai_primary_provider
+    } = req.body || {};
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
 
     db.transaction(() => {
@@ -109,6 +122,14 @@ router.put('/ai-config', requireRole('ADMIN'), (req, res) => {
       }
     })();
 
+    aiProvider.saveOpenRouterConfig({
+      openrouter_api_key,
+      openrouter_model,
+      openrouter_image_model,
+      openrouter_fallback_enabled,
+      ai_primary_provider
+    });
+
     res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -117,6 +138,22 @@ router.put('/ai-config', requireRole('ADMIN'), (req, res) => {
 
 router.post('/ai-test', requireRole('ADMIN'), async (req, res) => {
   try {
+    const provider = String(req.body?.provider || 'GEMINI').toUpperCase();
+    if (provider === 'OPENROUTER') {
+      const orCfg = aiProvider.getOpenRouterConfig();
+      const orKey = (req.body?.openrouter_api_key && String(req.body.openrouter_api_key).trim()) || orCfg.openrouter_api_key;
+      const orModel = (req.body?.openrouter_model && String(req.body.openrouter_model).trim()) || orCfg.openrouter_model;
+      if (!orKey) {
+        return res.status(400).json({ error: 'Vui lòng nhập OpenRouter API Key trước khi kiểm tra' });
+      }
+      const out = await aiProvider.callOpenRouterChat({
+        apiKey: orKey,
+        model: orModel,
+        prompt: 'Trả lời ngắn gọn trong 1 câu tiếng Việt: xác nhận kết nối OpenRouter cho ERP In Tia Chớp thành công.'
+      });
+      return res.json({ success: true, provider: 'OPENROUTER', model: out.model, reply: out.text });
+    }
+
     const cfg = getAIConfig();
     const apiKey = (req.body?.gemini_api_key && String(req.body.gemini_api_key).trim()) || cfg.gemini_api_key;
     const model = (req.body?.gemini_model && ALLOWED_MODELS.includes(req.body.gemini_model))
@@ -136,9 +173,9 @@ router.post('/ai-test', requireRole('ADMIN'), async (req, res) => {
 
     const reply = (interaction.output_text || '').trim();
     if (!reply) throw new Error('Gemini không trả về nội dung phản hồi');
-    res.json({ success: true, model, reply });
+    res.json({ success: true, provider: 'GEMINI', model, reply });
   } catch (err) {
-    res.status(400).json({ error: err.message || 'Lỗi kết nối Google AI Studio' });
+    res.status(400).json({ error: err.message || 'Lỗi kết nối AI' });
   }
 });
 
@@ -399,8 +436,9 @@ function normalizeNoSelfQuoteMissingInfo(parsed, normalizedItems) {
 
 async function analyzeConversationWithGemini(messages, fallbackAnalyzer, options = {}) {
   const cfg = getAIConfig();
+  const orCfg = aiProvider.getOpenRouterConfig();
   const noSelfQuote = Boolean(options && options.noSelfQuote);
-  if (!cfg.gemini_api_key && !geminiClientFactory) {
+  if (!cfg.gemini_api_key && !orCfg.has_openrouter_key && !geminiClientFactory) {
     return { source: 'RULES', ai_configured: false, data: fallbackAnalyzer() };
   }
 
@@ -441,24 +479,55 @@ Hãy phân tích đoạn chat trên và trả về đúng JSON theo schema yêu 
 QUAN TRỌNG: Nếu khách nhắn đặt nhiều món hoặc gửi nhiều file in khác nhau (VD: Menu Card 5 món 30 tờ, Menu Card 12 món 5 tờ, Tag giáng sinh, Thiệp, Tentcard...), BẮT BUỘC tách từng món thành 1 phần tử riêng biệt trong mảng "items" (mỗi món có tên, kích thước, số lượng, đơn vị, quy cách riêng — KHÔNG gộp chung nhiều món vào 1 dòng!). Nếu khách chỉ đặt 1 món thì mảng "items" chứa đúng 1 phần tử đó.`;
 
   try {
-    const ai = geminiClientFactory ? geminiClientFactory(cfg) : new GoogleGenAI({ apiKey: cfg.gemini_api_key });
     const systemInstruction = noSelfQuote
       ? NO_SELF_QUOTE_SYSTEM_PROMPT
       : (cfg.gemini_system_prompt || DEFAULT_SYSTEM_PROMPT);
-    const interaction = await ai.interactions.create({
-      model: cfg.gemini_model,
-      system_instruction: systemInstruction,
-      input: prompt,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: QUOTE_EXTRACTION_SCHEMA
-      },
-      store: false
-    });
 
-    const rawText = (interaction.output_text || '').trim();
-    const parsed = JSON.parse(rawText);
+    let rawText = '';
+    if (geminiClientFactory) {
+      const ai = geminiClientFactory(cfg);
+      const interaction = await ai.interactions.create({
+        model: cfg.gemini_model,
+        system_instruction: systemInstruction,
+        input: prompt,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: QUOTE_EXTRACTION_SCHEMA
+        },
+        store: false
+      });
+      rawText = (interaction.output_text || '').trim();
+    } else {
+      const schemaPrompt = `${prompt}\n\nTrả về DUY NHẤT JSON hợp lệ gồm các trường: detected (boolean), product_name, print_group, width_mm, height_mm, quantity, unit, paper_code, sides, lamination, die_cut, is_rush, customer_phone, specs, items (mảng từng món), missing_info (mảng các thông tin còn thiếu), reply_draft (tin nhắn trả lời khách).`;
+      const resAi = await aiProvider.generateTextWithFallback({
+        prompt: schemaPrompt,
+        systemPrompt: systemInstruction,
+        jsonMode: true,
+        geminiRunner: async () => {
+          const ai = new GoogleGenAI({ apiKey: cfg.gemini_api_key });
+          const interaction = await ai.interactions.create({
+            model: cfg.gemini_model,
+            system_instruction: systemInstruction,
+            input: prompt,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: QUOTE_EXTRACTION_SCHEMA
+            },
+            store: false
+          });
+          return (interaction.output_text || '').trim();
+        }
+      });
+      rawText = resAi.text || '';
+    }
+
+    const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) rawText = fenced[1].trim();
+    const sIdx = rawText.indexOf('{');
+    const eIdx = rawText.lastIndexOf('}');
+    const parsed = JSON.parse(sIdx >= 0 && eIdx > sIdx ? rawText.slice(sIdx, eIdx + 1) : rawText);
 
     // Tự động tính giá thực tế cho TỪNG hạng mục bằng hệ thống bảng giá ERP
     const rawItems = (Array.isArray(parsed.items) && parsed.items.length > 0)

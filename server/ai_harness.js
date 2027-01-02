@@ -5,6 +5,7 @@
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { getAIConfig } = require('./ai_assistant');
+const aiProvider = require('./ai_provider');
 
 // ==========================================
 // 1. KHỞI TẠO SCHEMA SQLITE CHO HARNESS
@@ -99,10 +100,9 @@ async function learnFromHumanEdit({ originalContent, editedContent, scope = 'FAN
   if (Math.abs(orig.length - edit.length) < 12 && orig.slice(0, 80) === edit.slice(0, 80)) return null;
 
   const aiCfg = getAIConfig();
-  if (!aiCfg.gemini_api_key) return null;
+  if (!aiCfg.gemini_api_key && !aiProvider.getOpenRouterConfig().has_openrouter_key) return null;
 
   try {
-    const ai = new GoogleGenAI({ apiKey: aiCfg.gemini_api_key });
     const existingRules = getActiveMemoryRules(scope, 10).map(r => `- ${r.rule_text}`).join('\n');
     const prompt = `So sánh bản bài viết Fanpage do AI tạo và bản đã được chủ shop chỉnh sửa trước khi duyệt:
 
@@ -115,15 +115,25 @@ ${edit.slice(0, 1200)}
 Các quy tắc đã nhớ trước đó (không lặp lại):
 ${existingRules || '(Chưa có)'}
 
-Hãy rút ra TỐI ĐA 1 quy tắc ngắn gọn, tổng quát về phong cách/giọng văn/cấu trúc mà chủ shop ưa thích để AI áp dụng cho các bài sau. Nếu chỉ sửa lỗi chính tả nhỏ hoặc thay ngày/giá cụ thể thì đặt has_style_lesson = false.`;
+Hãy rút ra TỐI ĐA 1 quy tắc ngắn gọn, tổng quát về phong cách/giọng văn/cấu trúc mà chủ shop ưa thích để AI áp dụng cho các bài sau. Nếu chỉ sửa lỗi chính tả nhỏ hoặc thay ngày/giá cụ thể thì đặt has_style_lesson = false. Trả về JSON { "has_style_lesson": boolean, "rule_text": string }.`;
 
-    const res = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: prompt,
-      response_format: { type: 'text', mime_type: 'application/json', schema: LEARN_DIFF_SCHEMA },
-      store: false
+    const out = await aiProvider.generateTextWithFallback({
+      prompt,
+      jsonMode: true,
+      geminiRunner: async () => {
+        const ai = new GoogleGenAI({ apiKey: aiCfg.gemini_api_key });
+        const res = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: prompt,
+          response_format: { type: 'text', mime_type: 'application/json', schema: LEARN_DIFF_SCHEMA },
+          store: false
+        });
+        return (res.output_text || '{}').trim();
+      }
     });
-    const parsed = JSON.parse((res.output_text || '{}').trim());
+    const raw = String(out.text || '{}').replace(/```(?:json)?|```/gi, '').trim();
+    const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+    const parsed = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
     if (parsed.has_style_lesson && parsed.rule_text && parsed.rule_text.trim().length >= 8) {
       return addMemoryRule({ rule_text: parsed.rule_text.trim(), scope, source: 'AUTO_LEARNED' });
     }
@@ -206,9 +216,8 @@ async function evaluatePostGuardrail({ title, content, hashtags, contactFooter, 
   let revisionHint = '';
 
   const aiCfg = getAIConfig();
-  if (useAiReviewer && aiCfg.gemini_api_key) {
+  if (useAiReviewer && (aiCfg.gemini_api_key || aiProvider.getOpenRouterConfig().has_openrouter_key)) {
     try {
-      const ai = new GoogleGenAI({ apiKey: aiCfg.gemini_api_key });
       const memBlock = getActiveMemoryRules('FANPAGE', 10).map((r, i) => `${i + 1}. ${r.rule_text}`).join('\n');
       const prompt = `Bạn là Nhân viên AI QA/Guardrail kiểm duyệt bài đăng Facebook cho Công ty In Tia Chớp trước khi trình Giám đốc duyệt.
 Tiêu đề: ${title}
@@ -217,15 +226,25 @@ ${content}
 Hashtags: ${hashtags}
 
 ${memBlock ? `Quy tắc chủ shop đã dạy:\n${memBlock}\n` : ''}
-Hãy chấm điểm (0-100) theo tiêu chí: 2 dòng mở đầu có thu hút không, có đúng nghiệp vụ in ấn không, có tuân thủ quy tắc chủ shop không, có tự nhiên không sáo rỗng không. Nếu điểm < 80 đặt verdict = REVISE và nêu rõ revision_hint.`;
+Hãy chấm điểm (0-100) theo tiêu chí: 2 dòng mở đầu có thu hút không, có đúng nghiệp vụ in ấn không, có tuân thủ quy tắc chủ shop không, có tự nhiên không sáo rỗng không. Nếu điểm < 80 đặt verdict = REVISE và nêu rõ revision_hint. Trả về JSON { "score": number, "verdict": "PASS"|"REVISE", "issues": [], "revision_hint": "" }.`;
 
-      const res = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        input: prompt,
-        response_format: { type: 'text', mime_type: 'application/json', schema: GUARDRAIL_SCHEMA },
-        store: false
+      const out = await aiProvider.generateTextWithFallback({
+        prompt,
+        jsonMode: true,
+        geminiRunner: async () => {
+          const ai = new GoogleGenAI({ apiKey: aiCfg.gemini_api_key });
+          const res = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: prompt,
+            response_format: { type: 'text', mime_type: 'application/json', schema: GUARDRAIL_SCHEMA },
+            store: false
+          });
+          return (res.output_text || '{}').trim();
+        }
       });
-      const aiReview = JSON.parse((res.output_text || '{}').trim());
+      const raw = String(out.text || '{}').replace(/```(?:json)?|```/gi, '').trim();
+      const s = raw.indexOf('{'), e = raw.lastIndexOf('}');
+      const aiReview = JSON.parse(s >= 0 && e > s ? raw.slice(s, e + 1) : raw);
       if (typeof aiReview.score === 'number') {
         finalScore = Math.min(det.score, Math.round((det.score * 0.4) + (aiReview.score * 0.6)));
       }

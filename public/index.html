@@ -3041,6 +3041,57 @@
               <textarea class="form-control" id="ai-conf-prompt" rows="6" placeholder="Nhập quy tắc xưng hô, chính sách giao hàng, chiết khấu để AI soạn báo giá đúng chuẩn In Tia Chớp..."></textarea>
             </div>
 
+            <!-- OPENROUTER FALLBACK / PRIMARY -->
+            <div style="margin-top:16px; padding:14px; border-radius:10px; background:rgba(168,85,247,0.07); border:1px solid rgba(168,85,247,0.3);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <div>
+                  <strong style="font-size:13.5px; color:#c084fc;">🔄 Dự Phòng / Chạy Bằng OpenRouter (Khi Token Gemini Free Hết Hạn Mức Hoặc Bị Khóa)</strong>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+                    Tự động chuyển sang OpenRouter cho toàn bộ tính năng AI (CSKH, Báo giá, BI Copilot, Vision, SEO AI, Sales AI, Fanpage AI, Tạo ảnh AI, Đọc bảng giá xưởng) khi Gemini Free báo lỗi quota/429/403. Lấy key tại <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" style="color:#c084fc; text-decoration:underline;">openrouter.ai/keys</a>.
+                  </div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.testOpenRouterConfig()">⚡ Kiểm Tra OpenRouter</button>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">OpenRouter API Key</label>
+                  <input type="password" class="form-control" id="ai-conf-or-key" autocomplete="off" placeholder="Dán mã OpenRouter API Key (sk-or-v1-...)">
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Chế Độ Điều Phối AI</label>
+                  <select class="form-control" id="ai-conf-primary-provider">
+                    <option value="GEMINI">Ưu tiên Gemini Free → Tự chuyển OpenRouter khi lỗi (Khuyên dùng)</option>
+                    <option value="OPENROUTER">Chạy trực tiếp bằng OpenRouter cho mọi tính năng AI</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label">Model OpenRouter (Text / JSON / Đọc Ảnh &amp; PDF)</label>
+                  <input type="text" class="form-control" id="ai-conf-or-model" list="ai-or-model-suggestions" placeholder="VD: google/gemini-2.5-flash">
+                  <datalist id="ai-or-model-suggestions">
+                    <option value="google/gemini-2.5-flash">Google Gemini 2.5 Flash (Nhanh, rẻ, đọc ảnh/PDF)</option>
+                    <option value="google/gemini-2.5-flash-lite">Google Gemini 2.5 Flash Lite (Siêu tiết kiệm)</option>
+                    <option value="openai/gpt-4o-mini">OpenAI GPT-4o Mini (Ổn định, hỗ trợ ảnh)</option>
+                    <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 (Giá rất rẻ, viết tiếng Việt tốt)</option>
+                    <option value="anthropic/claude-3.5-sonnet">Anthropic Claude 3.5 Sonnet (Viết bài SEO/Sales cực hay)</option>
+                    <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B Instruct (:free trên OpenRouter)</option>
+                  </datalist>
+                </div>
+                <div class="form-group">
+                  <label class="form-label">Model Tạo Ảnh OpenRouter (AI Fanpage Designer)</label>
+                  <input type="text" class="form-control" id="ai-conf-or-image-model" placeholder="VD: google/gemini-2.5-flash-image-preview">
+                </div>
+              </div>
+
+              <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; cursor:pointer; margin-top:4px;">
+                <input type="checkbox" id="ai-conf-or-fallback" checked style="width:16px; height:16px;">
+                <span>Tự động chuyển sang OpenRouter khi token Gemini Free không chạy được (hết quota / 429 / Free Tier limit)</span>
+              </label>
+            </div>
+
             <div id="ai-conf-feedback" style="margin-top:10px; font-size:12.5px;"></div>
 
             <!-- ZERO-TOUCH AI PRINT AUTOPILOT (VIETQR WEBHOOK + AUTO-ROUTING) -->
@@ -3787,7 +3838,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20270101_2';
+      var v = '20270102_1';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',

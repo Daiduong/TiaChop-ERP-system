@@ -3,6 +3,7 @@ const ExcelJS = require('exceljs');
 const { GoogleGenAI } = require('@google/genai');
 const { db } = require('./db');
 const { decryptSecret } = require('./crypto_vault');
+const aiProvider = require('./ai_provider');
 
 function parseNum(v) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -296,10 +297,6 @@ function getGeminiConfig() {
 
 async function extractItemsWithAI(rawText, supplierName = '', sourceLabel = '') {
   const cfg = getGeminiConfig();
-  if (!cfg.apiKey) {
-    throw new Error('Chưa cấu hình Gemini API Key trong Admin → Trợ Lý AI nên chưa thể dùng AI đọc bảng giá tự do.');
-  }
-  const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
   const snippet = String(rawText || '').slice(0, 32000);
   const prompt = `Bạn là chuyên gia bóc tách bảng giá xưởng in ấn tại Việt Nam.
 Hãy đọc nội dung bảng giá từ nguồn "${sourceLabel}" của xưởng "${supplierName}" dưới đây và trích xuất thành danh sách JSON chuẩn.
@@ -326,38 +323,37 @@ QUY TẮC BẮT BUỘC:
 NỘI DUNG BẢNG GIÁ:
 ${snippet}`;
 
-  const primaryModel = cfg.model || 'gemini-2.5-flash';
-  const fallbackModels = [...new Set([primaryModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
-  let resp = null;
-  let lastErr = null;
+  const out = await aiProvider.generateTextWithFallback({
+    prompt,
+    geminiRunner: async () => {
+      const ai = new GoogleGenAI({ apiKey: cfg.apiKey });
+      const primaryModel = cfg.model || 'gemini-2.5-flash';
+      const fallbackModels = [...new Set([primaryModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'])];
+      let lastErr = null;
 
-  for (const model of fallbackModels) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        resp = await ai.models.generateContent({ model, contents: prompt });
-        lastErr = null;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const msg = String(err?.message || err || '');
-        const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
-        if (isTransient && attempt === 0) {
-          await new Promise(r => setTimeout(r, 1200));
-          continue;
+      for (const model of fallbackModels) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const resp = await ai.models.generateContent({ model, contents: prompt });
+            const txt = String(resp?.text || '').trim();
+            if (txt) return txt;
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err?.message || err || '');
+            const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
+            if (isTransient && attempt === 0) {
+              await new Promise(r => setTimeout(r, 1200));
+              continue;
+            }
+            if (isTransient) break;
+            throw err;
+          }
         }
-        if (isTransient) break; // chuyển sang model dự phòng kế tiếp
-        throw err;
       }
+      throw lastErr || new Error('Không gọi được AI Gemini');
     }
-    if (resp) break;
-  }
-  if (!resp) {
-    const rawMsg = String(lastErr?.message || '');
-    if (/503|UNAVAILABLE|high demand|overloaded/i.test(rawMsg)) {
-      throw new Error('Máy chủ AI Gemini đang tạm quá tải (503). Hệ thống đã tự thử chuyển model dự phòng nhưng chưa phản hồi — vui lòng bấm thử lại sau 5–10 giây nhé!');
-    }
-    throw lastErr || new Error('Không gọi được AI Gemini');
-  }
+  });
+  const resp = { text: out.text };
   let txt = (resp.text || '').trim();
   const fenced = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced) txt = fenced[1].trim();
