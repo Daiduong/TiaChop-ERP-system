@@ -208,9 +208,9 @@ Object.assign(Admin, {
           : 'Dán mã OpenRouter API Key (sk-or-v1-...)';
       }
       const orModelEl = document.getElementById('ai-conf-or-model');
-      if (orModelEl) orModelEl.value = cfg.openrouter_model || 'google/gemini-2.5-flash';
+      if (orModelEl) orModelEl.value = cfg.openrouter_model || 'openrouter/auto';
       const orImgEl = document.getElementById('ai-conf-or-image-model');
-      if (orImgEl) orImgEl.value = cfg.openrouter_image_model || 'google/gemini-2.5-flash-image-preview';
+      if (orImgEl) orImgEl.value = cfg.openrouter_image_model || 'google/gemini-3.1-flash-image';
       const orFbEl = document.getElementById('ai-conf-or-fallback');
       if (orFbEl) orFbEl.checked = cfg.openrouter_fallback_enabled !== false;
       const primEl = document.getElementById('ai-conf-primary-provider');
@@ -251,8 +251,8 @@ Object.assign(Admin, {
         gemini_model: document.getElementById('ai-conf-model')?.value || 'gemini-4-hydrogen',
         gemini_system_prompt: document.getElementById('ai-conf-prompt')?.value.trim() || '',
         openrouter_api_key: document.getElementById('ai-conf-or-key')?.value.trim() || '',
-        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'google/gemini-2.5-flash',
-        openrouter_image_model: document.getElementById('ai-conf-or-image-model')?.value.trim() || 'google/gemini-2.5-flash-image-preview',
+        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'openrouter/auto',
+        openrouter_image_model: document.getElementById('ai-conf-or-image-model')?.value.trim() || 'google/gemini-3.1-flash-image',
         openrouter_fallback_enabled: document.getElementById('ai-conf-or-fallback')?.checked !== false,
         ai_primary_provider: document.getElementById('ai-conf-primary-provider')?.value || 'GEMINI'
       });
@@ -288,13 +288,34 @@ Object.assign(Admin, {
       const data = await this.api('/ai-test', 'POST', {
         provider: 'OPENROUTER',
         openrouter_api_key: document.getElementById('ai-conf-or-key')?.value.trim() || '',
-        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'google/gemini-2.5-flash'
+        openrouter_model: document.getElementById('ai-conf-or-model')?.value.trim() || 'openrouter/auto'
       });
       const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
       if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Kết nối OpenRouter thành công (${esc(data.model)}):</span> <em>"${esc(data.reply)}"</em>`;
     } catch (err) {
       const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
       if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ OpenRouter: ${esc(err.message)}</span>`;
+    }
+  },
+
+  async refreshOpenRouterModels() {
+    const feedback = document.getElementById('ai-conf-feedback');
+    if (feedback) feedback.innerHTML = `<span style="color:#c084fc;">⏳ Đang tải danh sách model đang hoạt động từ OpenRouter...</span>`;
+    try {
+      const data = await this.api('/openrouter-models');
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      const dlText = document.getElementById('ai-or-model-suggestions');
+      if (dlText && Array.isArray(data.text_models)) {
+        dlText.innerHTML = data.text_models.map(m => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join('');
+      }
+      const dlImg = document.getElementById('ai-or-image-model-suggestions');
+      if (dlImg && Array.isArray(data.image_models)) {
+        dlImg.innerHTML = data.image_models.map(m => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join('');
+      }
+      if (feedback) feedback.innerHTML = `<span style="color:#16a34a; font-weight:600;">✅ Đã cập nhật ${(data.text_models || []).length} model Text/Vision &amp; ${(data.image_models || []).length} model Tạo ảnh mới nhất từ OpenRouter (bấm vào ô Model để chọn).</span>`;
+    } catch (err) {
+      const esc = (s) => (window.App?.escapeHtml ? window.App.escapeHtml(s) : String(s ?? ''));
+      if (feedback) feedback.innerHTML = `<span style="color:#dc2626; font-weight:600;">❌ ${esc(err.message)}</span>`;
     }
   },
 

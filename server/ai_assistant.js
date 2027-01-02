@@ -136,6 +136,15 @@ router.put('/ai-config', requireRole('ADMIN'), (req, res) => {
   }
 });
 
+router.get('/openrouter-models', requireRole('ADMIN'), async (req, res) => {
+  try {
+    const out = await aiProvider.fetchAvailableOpenRouterModels();
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post('/ai-test', requireRole('ADMIN'), async (req, res) => {
   try {
     const provider = String(req.body?.provider || 'GEMINI').toUpperCase();

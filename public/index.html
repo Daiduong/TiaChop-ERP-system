@@ -3050,7 +3050,10 @@
                     Tự động chuyển sang OpenRouter cho toàn bộ tính năng AI (CSKH, Báo giá, BI Copilot, Vision, SEO AI, Sales AI, Fanpage AI, Tạo ảnh AI, Đọc bảng giá xưởng) khi Gemini Free báo lỗi quota/429/403. Lấy key tại <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" style="color:#c084fc; text-decoration:underline;">openrouter.ai/keys</a>.
                   </div>
                 </div>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.testOpenRouterConfig()">⚡ Kiểm Tra OpenRouter</button>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.refreshOpenRouterModels()">🔄 Tải Model Mới Nhất</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="Admin.testOpenRouterConfig()">⚡ Kiểm Tra OpenRouter</button>
+                </div>
               </div>
 
               <div class="form-row">
@@ -3070,19 +3073,24 @@
               <div class="form-row">
                 <div class="form-group">
                   <label class="form-label">Model OpenRouter (Text / JSON / Đọc Ảnh &amp; PDF)</label>
-                  <input type="text" class="form-control" id="ai-conf-or-model" list="ai-or-model-suggestions" placeholder="VD: google/gemini-2.5-flash">
+                  <input type="text" class="form-control" id="ai-conf-or-model" list="ai-or-model-suggestions" placeholder="VD: openrouter/auto">
                   <datalist id="ai-or-model-suggestions">
-                    <option value="google/gemini-2.5-flash">Google Gemini 2.5 Flash (Nhanh, rẻ, đọc ảnh/PDF)</option>
-                    <option value="google/gemini-2.5-flash-lite">Google Gemini 2.5 Flash Lite (Siêu tiết kiệm)</option>
-                    <option value="openai/gpt-4o-mini">OpenAI GPT-4o Mini (Ổn định, hỗ trợ ảnh)</option>
-                    <option value="deepseek/deepseek-chat-v3-0324">DeepSeek V3 (Giá rất rẻ, viết tiếng Việt tốt)</option>
-                    <option value="anthropic/claude-3.5-sonnet">Anthropic Claude 3.5 Sonnet (Viết bài SEO/Sales cực hay)</option>
-                    <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B Instruct (:free trên OpenRouter)</option>
+                    <option value="openrouter/auto">OpenRouter Auto (Tự chọn model đang chạy tốt)</option>
+                    <option value="openrouter/free">OpenRouter Free (Tự chọn model miễn phí)</option>
+                    <option value="google/gemini-3.1-flash">Google Gemini 3.1 Flash</option>
+                    <option value="google/gemini-3.1-flash-lite">Google Gemini 3.1 Flash Lite</option>
+                    <option value="openai/gpt-4o-mini">OpenAI GPT-4o Mini</option>
+                    <option value="anthropic/claude-3.5-sonnet">Anthropic Claude 3.5 Sonnet</option>
                   </datalist>
                 </div>
                 <div class="form-group">
                   <label class="form-label">Model Tạo Ảnh OpenRouter (AI Fanpage Designer)</label>
-                  <input type="text" class="form-control" id="ai-conf-or-image-model" placeholder="VD: google/gemini-2.5-flash-image-preview">
+                  <input type="text" class="form-control" id="ai-conf-or-image-model" list="ai-or-image-model-suggestions" placeholder="VD: google/gemini-3.1-flash-image">
+                  <datalist id="ai-or-image-model-suggestions">
+                    <option value="google/gemini-3.1-flash-image">Google Gemini 3.1 Flash Image (Nano Banana 2)</option>
+                    <option value="google/gemini-3.1-flash-lite-image">Google Gemini 3.1 Flash Lite Image</option>
+                    <option value="google/gemini-2.5-flash-image">Google Gemini 2.5 Flash Image</option>
+                  </datalist>
                 </div>
               </div>
 
@@ -3838,7 +3846,7 @@
   <script>
     // Cache-buster theo phiên bản (cho phép trình duyệt cache JS để tải nhanh 3-5x, chỉ đổi mã khi cập nhật code)
     (function() {
-      var v = '20270102_1';
+      var v = '20270102_2';
       var scripts = [
         '/js/app.js',
         '/js/print-parser.js',

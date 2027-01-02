@@ -3,16 +3,17 @@ const { db } = require('./db');
 const { encryptSecret, decryptSecret } = require('./crypto_vault');
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const DEFAULT_OPENROUTER_MODEL = 'google/gemini-2.5-flash';
-const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-2.5-flash-image-preview';
+const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/auto';
+const DEFAULT_OPENROUTER_IMAGE_MODEL = 'google/gemini-3.1-flash-image';
 
 const RECOMMENDED_OPENROUTER_MODELS = [
-  { id: 'google/gemini-2.5-flash', label: 'Google Gemini 2.5 Flash (Nhanh, rẻ, hỗ trợ đọc ảnh/PDF)' },
-  { id: 'google/gemini-2.5-flash-lite', label: 'Google Gemini 2.5 Flash Lite (Siêu tiết kiệm)' },
+  { id: 'openrouter/auto', label: 'OpenRouter Auto (Tự chọn model tốt nhất đang hoạt động — không bao giờ lỗi thời)' },
+  { id: 'openrouter/free', label: 'OpenRouter Free Router (Tự chọn model miễn phí đang hoạt động)' },
+  { id: 'google/gemini-3.1-flash', label: 'Google Gemini 3.1 Flash (Nhanh, rẻ, đọc ảnh/PDF)' },
+  { id: 'google/gemini-3.1-flash-lite', label: 'Google Gemini 3.1 Flash Lite (Siêu tiết kiệm)' },
   { id: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o Mini (Ổn định, hỗ trợ ảnh)' },
-  { id: 'deepseek/deepseek-chat-v3-0324', label: 'DeepSeek V3 (Giá rất rẻ, viết tiếng Việt tốt)' },
-  { id: 'anthropic/claude-3.5-sonnet', label: 'Anthropic Claude 3.5 Sonnet (Viết bài SEO/Sales cực hay)' },
-  { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B Instruct (:free trên OpenRouter)' }
+  { id: 'anthropic/claude-3.5-sonnet', label: 'Anthropic Claude 3.5 Sonnet (Viết bài SEO/Sales)' }
 ];
 
 (function initOpenRouterSettings() {
@@ -22,6 +23,12 @@ const RECOMMENDED_OPENROUTER_MODELS = [
   ins.run('openrouter_image_model', DEFAULT_OPENROUTER_IMAGE_MODEL);
   ins.run('openrouter_fallback_enabled', '1');
   ins.run('ai_primary_provider', 'GEMINI'); // GEMINI (ưu tiên free -> fallback OpenRouter) | OPENROUTER (chạy thẳng OpenRouter)
+
+  // Tự nâng cấp model mặc định cũ đã ngừng phục vụ trên OpenRouter
+  try {
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'openrouter_model' AND value IN ('google/gemini-2.5-flash', 'google/gemini-2.5-flash-lite')").run(DEFAULT_OPENROUTER_MODEL);
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'openrouter_image_model' AND value = 'google/gemini-2.5-flash-image-preview'").run(DEFAULT_OPENROUTER_IMAGE_MODEL);
+  } catch (_) {}
 })();
 
 function getOpenRouterConfig() {
@@ -158,8 +165,8 @@ async function callOpenRouterChat({
   const targetModel = String(model || cfg.openrouter_model || DEFAULT_OPENROUTER_MODEL).trim();
   const messages = convertContentsToOpenRouterMessages(contents !== undefined ? contents : prompt, systemPrompt);
 
-  const doFetch = async (withJsonFormat) => {
-    const body = { model: targetModel, messages };
+  const doFetch = async (modelId, withJsonFormat) => {
+    const body = { model: modelId, messages };
     if (withJsonFormat) body.response_format = { type: 'json_object' };
 
     const controller = new AbortController();
@@ -185,20 +192,64 @@ async function callOpenRouterChat({
       }
       const text = extractOpenRouterText(data);
       if (!text) throw new Error('OpenRouter không trả về nội dung phản hồi');
-      return { text, model: data.model || targetModel, provider: 'OPENROUTER' };
+      return { text, model: data.model || modelId, provider: 'OPENROUTER' };
     } finally {
       clearTimeout(timer);
     }
   };
 
   try {
-    return await doFetch(!!jsonMode);
+    return await doFetch(targetModel, !!jsonMode);
   } catch (err) {
+    const msg = String(err?.message || '');
+    // Nếu model đã bị gỡ/ngừng phục vụ trên OpenRouter -> tự fallback sang openrouter/auto
+    if (targetModel !== DEFAULT_OPENROUTER_MODEL && (err.status === 404 || /no longer available|no provider serves|no endpoints found|not a valid model/i.test(msg))) {
+      console.warn(`🔄 [OpenRouter] Model "${targetModel}" không còn khả dụng → tự động chuyển sang ${DEFAULT_OPENROUTER_MODEL}`);
+      try {
+        return await doFetch(DEFAULT_OPENROUTER_MODEL, !!jsonMode);
+      } catch (autoErr) {
+        if (jsonMode && autoErr.status === 400) return await doFetch(DEFAULT_OPENROUTER_MODEL, false);
+        throw autoErr;
+      }
+    }
     // Một số model OpenRouter không hỗ trợ response_format: json_object -> thử lại không dùng response_format
     if (jsonMode && err.status === 400) {
-      return await doFetch(false);
+      return await doFetch(targetModel, false);
     }
     throw err;
+  }
+}
+
+async function fetchAvailableOpenRouterModels(timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(OPENROUTER_MODELS_URL, { signal: controller.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data?.data)) {
+      throw new Error(`Không tải được danh sách model OpenRouter (HTTP ${res.status})`);
+    }
+    const textModels = [
+      { id: 'openrouter/auto', name: 'OpenRouter Auto (Tự chọn model đang chạy tốt)' },
+      { id: 'openrouter/free', name: 'OpenRouter Free (Tự chọn model miễn phí)' }
+    ];
+    const imageModels = [];
+    for (const m of data.data) {
+      if (!m?.id) continue;
+      const outMods = m.architecture?.output_modalities || [];
+      const isImg = outMods.includes('image') || /image|flux|dall-e/i.test(m.id);
+      if (isImg) {
+        imageModels.push({ id: m.id, name: m.name || m.id });
+      } else {
+        textModels.push({ id: m.id, name: m.name || m.id });
+      }
+    }
+    return {
+      text_models: textModels.slice(0, 80),
+      image_models: imageModels.slice(0, 40)
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -337,5 +388,6 @@ module.exports = {
   convertContentsToOpenRouterMessages,
   callOpenRouterChat,
   callOpenRouterImage,
+  fetchAvailableOpenRouterModels,
   generateTextWithFallback
 };
